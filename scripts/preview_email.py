@@ -326,17 +326,12 @@ def render_previews(
     output_dir.mkdir(parents=True, exist_ok=True)
     settings = SimpleNamespace(
         use_email=False,
-        communication_services_connection_string=None,
-        communication_services_endpoint=None,
+        mail_enabled=False,
+        mail_timeout_s=30,
         email_sender_address=None,
-        feedback_ui_enabled=True,
-        feedback_base_url="https://azbrief.example",
     )
     paths = []
-    with (
-        patch("src.email.service.get_settings", return_value=settings),
-        patch("src.agent.history.get_retirement_countdown", return_value=[]),
-    ):
+    with patch("src.email.service.get_settings", return_value=settings):
         service = EmailService()
         for language in languages:
             items = build_demo_items(language, resource_count=resource_count)

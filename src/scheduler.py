@@ -1,4 +1,4 @@
-"""Scheduled digest control-plane run — entry point for the Container Apps Job.
+"""Scheduled digest control-plane run — entry point for the App Service triggered WebJob.
 
 The job owns RSS selection, checkpointing, and digest delivery. Each update's
 model-mediated analysis runs behind the Foundry Hosted Agent endpoint, so this
@@ -7,6 +7,11 @@ process never constructs the LangGraph runtime itself.
 The start point comes from the durable checkpoint and the watermark is written
 back only when the run completes, so a failed execution (exit code 1) leaves the
 window in place for the next one.
+
+The WebJob (``webjobs/triggered/azbrief-digest-dispatcher``) starts this module on a short
+NCRONTAB cadence. With ``SCHEDULE_DISPATCH_ENABLED=true`` each start only claims a *due*
+schedule occurrence through the ETag-protected lease, so overlapping starts (a scaled-out plan,
+a slow previous run) cannot analyse the same window twice.
 
     python -m src.scheduler
 """
@@ -114,8 +119,8 @@ async def dispatch_scheduled_digest(
 
 
 def main() -> None:
-    """Console entry point for the Container Apps Job."""
-    os.environ.setdefault("AZBRIEF_RUNTIME", "scheduler-job")
+    """Console entry point for the App Service triggered WebJob."""
+    os.environ.setdefault("AZBRIEF_RUNTIME", "scheduler-webjob")
     setup_logging(file_enabled=False)
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
     dispatch_enabled = (

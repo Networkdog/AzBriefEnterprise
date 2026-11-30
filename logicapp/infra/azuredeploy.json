@@ -1,0 +1,926 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.46.1.21595",
+      "templateHash": "4479715762775965523"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region for the shared Logic App Standard mail relay."
+      }
+    },
+    "logicAppName": {
+      "type": "string",
+      "defaultValue": "logic-az01-stg-cloudwiz-msp-mail-01",
+      "minLength": 3,
+      "maxLength": 56,
+      "metadata": {
+        "description": "Name of the shared Logic App Standard resource."
+      }
+    },
+    "workflowPlanName": {
+      "type": "string",
+      "defaultValue": "wsp-az01-stg-cloudwiz-msp-mail-01",
+      "metadata": {
+        "description": "Name of the Workflow Standard (WS1) plan created when existingWorkflowPlanId is empty."
+      }
+    },
+    "workflowPlanSku": {
+      "type": "string",
+      "defaultValue": "WS1",
+      "allowedValues": [
+        "WS1",
+        "WS2",
+        "WS3"
+      ],
+      "metadata": {
+        "description": "Workflow Standard SKU tier size."
+      }
+    },
+    "existingWorkflowPlanId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional existing Workflow Standard (WS1+) or Windows App Service Plan ARM ID. Note: Linux App Service Plans are not supported by Logic App Standard."
+      }
+    },
+    "managedIdentityName": {
+      "type": "string",
+      "defaultValue": "id-az01-stg-cloudwiz-msp-mail-01",
+      "metadata": {
+        "description": "Dedicated User-Assigned Managed Identity name for the shared mail relay."
+      }
+    },
+    "existingManagedIdentityId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional existing User-Assigned Managed Identity ARM ID."
+      }
+    },
+    "existingStorageAccountId": {
+      "type": "string",
+      "metadata": {
+        "description": "Resource ID of the shared Storage Account (allowSharedKeyAccess=false, private endpoints enabled)."
+      }
+    },
+    "existingLogAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional resource ID of the shared Log Analytics Workspace (law-*)."
+      }
+    },
+    "skipDiagnosticSettings": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Skip creating diag-<logicAppName> when Azure Policy DINE already streams to the workspace."
+      }
+    },
+    "logicAppPublicNetworkAccess": {
+      "type": "string",
+      "defaultValue": "Disabled",
+      "allowedValues": [
+        "Disabled",
+        "Enabled"
+      ],
+      "metadata": {
+        "description": "Public network access on Logic App and SCM (Disabled by default for KT Policy compliance)."
+      }
+    },
+    "allowedIpCidrs": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Allowed IPv4 CIDRs when logicAppPublicNetworkAccess is Enabled."
+      }
+    },
+    "vnetIntegrationSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Dedicated subnet (/28+, delegated to Microsoft.Web/serverFarms) for Logic App VNet integration."
+      }
+    },
+    "vnetRouteAllEnabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Route all outbound traffic (including Microsoft Graph) through the integrated VNet."
+      }
+    },
+    "privateEndpointSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Shared Private Endpoint subnet (sbn-*-pe) for inbound pe-sites-<logicAppName>."
+      }
+    },
+    "privateEndpointResourceGroup": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Resource Group where the inbound Private Endpoint is created (defaults to current RG)."
+      }
+    },
+    "enableLogicAppPrivateEndpoint": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Create inbound sites Private Endpoint on privateEndpointSubnetId."
+      }
+    },
+    "sitesPrivateDnsZoneId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional local privatelink.azurewebsites.net DNS zone ID. Leave empty when KT Hub DINE manages DNS."
+      }
+    },
+    "mailAllowedSenders": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Comma-separated allow-listed sender mailbox addresses (fail-closed when empty)."
+      }
+    },
+    "mailDefaultSender": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional default sender mailbox used when a caller omits senderAddress."
+      }
+    },
+    "mailAllowedCallers": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional comma-separated allow-listed callerApp identifiers (e.g. azbrief,azfirewallagent,armbackup). Empty allows any authenticated caller."
+      }
+    },
+    "callerEntraClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional Microsoft Entra Client ID to require Easy Auth Bearer tokens on the HTTP trigger."
+      }
+    },
+    "assignDataPlaneRbac": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Assign Storage data-plane RBAC inside ARM (false by default for Contributor operators)."
+      }
+    },
+    "tags": {
+      "type": "object",
+      "defaultValue": {
+        "Application": "shared-mail-relay",
+        "Environment": "stg",
+        "Service": "OG084902",
+        "ServiceGrade": "C"
+      }
+    }
+  },
+  "variables": {
+    "copy": [
+      {
+        "name": "inboundIpRules",
+        "count": "[length(parameters('allowedIpCidrs'))]",
+        "input": {
+          "name": "[format('allow-client-{0}', add(copyIndex('inboundIpRules'), 1))]",
+          "ipAddress": "[if(contains(string(parameters('allowedIpCidrs')[copyIndex('inboundIpRules')]), '/'), string(parameters('allowedIpCidrs')[copyIndex('inboundIpRules')]), format('{0}/32', string(parameters('allowedIpCidrs')[copyIndex('inboundIpRules')])))]",
+          "action": "Allow",
+          "priority": "[add(100, mul(copyIndex('inboundIpRules'), 10))]"
+        }
+      }
+    ],
+    "createPlan": "[empty(parameters('existingWorkflowPlanId'))]",
+    "createIdentity": "[empty(parameters('existingManagedIdentityId'))]",
+    "miParts": "[split(parameters('existingManagedIdentityId'), '/')]",
+    "miSubId": "[if(variables('createIdentity'), subscription().subscriptionId, variables('miParts')[2])]",
+    "miRgName": "[if(variables('createIdentity'), resourceGroup().name, variables('miParts')[4])]",
+    "existingMiName": "[if(variables('createIdentity'), '', last(variables('miParts')))]",
+    "storageParts": "[split(parameters('existingStorageAccountId'), '/')]",
+    "storageSubId": "[variables('storageParts')[2]]",
+    "storageRgName": "[variables('storageParts')[4]]",
+    "storageAccountName": "[last(variables('storageParts'))]",
+    "blobServiceUri": "[format('https://{0}.blob.{1}', variables('storageAccountName'), environment().suffixes.storage)]",
+    "queueServiceUri": "[format('https://{0}.queue.{1}', variables('storageAccountName'), environment().suffixes.storage)]",
+    "tableServiceUri": "[format('https://{0}.table.{1}', variables('storageAccountName'), environment().suffixes.storage)]",
+    "identityTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', parameters('managedIdentityName'))), parameters('tags'))]",
+    "planTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', parameters('workflowPlanName'))), parameters('tags'))]",
+    "logicAppTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', parameters('logicAppName'))), parameters('tags'))]",
+    "effectiveIdentityId": "[if(variables('createIdentity'), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')))]",
+    "effectiveIdentityName": "[if(variables('createIdentity'), parameters('managedIdentityName'), variables('existingMiName'))]",
+    "restrictInboundIps": "[or(equals(parameters('logicAppPublicNetworkAccess'), 'Disabled'), not(empty(parameters('allowedIpCidrs'))))]",
+    "createPe": "[and(and(parameters('enableLogicAppPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), equals(parameters('logicAppPublicNetworkAccess'), 'Disabled'))]",
+    "effectivePeRg": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), resourceGroup().name)]",
+    "uniqueSuffix": "[uniqueString(subscription().subscriptionId, resourceGroup().id, parameters('logicAppName'))]"
+  },
+  "resources": [
+    {
+      "condition": "[variables('createIdentity')]",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[parameters('managedIdentityName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('identityTags')]"
+    },
+    {
+      "condition": "[variables('createPlan')]",
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-12-01",
+      "name": "[parameters('workflowPlanName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('planTags')]",
+      "sku": {
+        "name": "[parameters('workflowPlanSku')]",
+        "tier": "WorkflowStandard"
+      },
+      "properties": {
+        "targetWorkerCount": 1,
+        "maximumElasticWorkerCount": 1
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[parameters('logicAppName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('logicAppTags')]",
+      "kind": "functionapp,workflowapp",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', variables('effectiveIdentityId'))]": {}
+        }
+      },
+      "properties": {
+        "serverFarmId": "[if(variables('createPlan'), resourceId('Microsoft.Web/serverfarms', parameters('workflowPlanName')), parameters('existingWorkflowPlanId'))]",
+        "httpsOnly": true,
+        "clientAffinityEnabled": false,
+        "publicNetworkAccess": "[parameters('logicAppPublicNetworkAccess')]",
+        "keyVaultReferenceIdentity": "[variables('effectiveIdentityId')]",
+        "virtualNetworkSubnetId": "[if(empty(parameters('vnetIntegrationSubnetId')), null(), parameters('vnetIntegrationSubnetId'))]",
+        "vnetRouteAllEnabled": "[and(not(empty(parameters('vnetIntegrationSubnetId'))), parameters('vnetRouteAllEnabled'))]",
+        "siteConfig": {
+          "netFrameworkVersion": "v6.0",
+          "functionsRuntimeScaleMonitoringEnabled": true,
+          "http20Enabled": true,
+          "ftpsState": "Disabled",
+          "minTlsVersion": "1.2",
+          "scmMinTlsVersion": "1.2",
+          "publicNetworkAccess": "[parameters('logicAppPublicNetworkAccess')]",
+          "remoteDebuggingEnabled": false,
+          "use32BitWorkerProcess": false,
+          "vnetRouteAllEnabled": "[and(not(empty(parameters('vnetIntegrationSubnetId'))), parameters('vnetRouteAllEnabled'))]",
+          "ipSecurityRestrictions": "[variables('inboundIpRules')]",
+          "ipSecurityRestrictionsDefaultAction": "[if(variables('restrictInboundIps'), 'Deny', 'Allow')]",
+          "scmIpSecurityRestrictions": "[variables('inboundIpRules')]",
+          "scmIpSecurityRestrictionsDefaultAction": "[if(variables('restrictInboundIps'), 'Deny', 'Allow')]",
+          "scmIpSecurityRestrictionsUseMain": false,
+          "appSettings": [
+            {
+              "name": "APP_KIND",
+              "value": "workflowApp"
+            },
+            {
+              "name": "AzureFunctionsJobHost__extensionBundle__id",
+              "value": "Microsoft.Azure.Functions.ExtensionBundle.Workflows"
+            },
+            {
+              "name": "AzureFunctionsJobHost__extensionBundle__version",
+              "value": "[1.*, 2.0.0)"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "node"
+            },
+            {
+              "name": "WEBSITE_NODE_DEFAULT_VERSION",
+              "value": "~20"
+            },
+            {
+              "name": "AzureWebJobsStorage__credential",
+              "value": "managedIdentity"
+            },
+            {
+              "name": "AzureWebJobsStorage__managedIdentityResourceId",
+              "value": "[variables('effectiveIdentityId')]"
+            },
+            {
+              "name": "AzureWebJobsStorage__clientId",
+              "value": "[if(variables('createIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)]"
+            },
+            {
+              "name": "AzureWebJobsStorage__blobServiceUri",
+              "value": "[variables('blobServiceUri')]"
+            },
+            {
+              "name": "AzureWebJobsStorage__queueServiceUri",
+              "value": "[variables('queueServiceUri')]"
+            },
+            {
+              "name": "AzureWebJobsStorage__tableServiceUri",
+              "value": "[variables('tableServiceUri')]"
+            },
+            {
+              "name": "AZURE_CLIENT_ID",
+              "value": "[if(variables('createIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)]"
+            },
+            {
+              "name": "MAIL_MANAGED_IDENTITY_RESOURCE_ID",
+              "value": "[variables('effectiveIdentityId')]"
+            },
+            {
+              "name": "MAIL_ALLOWED_SENDERS",
+              "value": "[parameters('mailAllowedSenders')]"
+            },
+            {
+              "name": "MAIL_DEFAULT_SENDER",
+              "value": "[parameters('mailDefaultSender')]"
+            },
+            {
+              "name": "MAIL_ALLOWED_CALLERS",
+              "value": "[parameters('mailAllowedCallers')]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName'))]",
+        "[resourceId('Microsoft.Web/serverfarms', parameters('workflowPlanName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}/{1}', parameters('logicAppName'), 'scm')]",
+      "properties": {
+        "allow": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}/{1}', parameters('logicAppName'), 'ftp')]",
+      "properties": {
+        "allow": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+      ]
+    },
+    {
+      "condition": "[not(empty(parameters('callerEntraClientId')))]",
+      "type": "Microsoft.Web/sites/config",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}/{1}', parameters('logicAppName'), 'authsettingsV2')]",
+      "properties": {
+        "platform": {
+          "enabled": true,
+          "runtimeVersion": "~1"
+        },
+        "globalValidation": {
+          "requireAuthentication": true,
+          "unauthenticatedClientAction": "Return401"
+        },
+        "identityProviders": {
+          "azureActiveDirectory": {
+            "enabled": true,
+            "registration": {
+              "clientId": "[parameters('callerEntraClientId')]",
+              "openIdIssuer": "[format('{0}{1}/v2.0', environment().authentication.loginEndpoint, tenant().tenantId)]"
+            },
+            "validation": {
+              "allowedAudiences": [
+                "[format('api://{0}', parameters('callerEntraClientId'))]",
+                "[parameters('callerEntraClientId')]"
+              ]
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+      ]
+    },
+    {
+      "condition": "[and(not(empty(parameters('existingLogAnalyticsWorkspaceId'))), not(parameters('skipDiagnosticSettings')))]",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]",
+      "name": "[format('diag-{0}', parameters('logicAppName'))]",
+      "properties": {
+        "workspaceId": "[parameters('existingLogAnalyticsWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+      ]
+    },
+    {
+      "condition": "[variables('createPe')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('logic-mail-pe-{0}', variables('uniqueSuffix'))]",
+      "subscriptionId": "[subscription().subscriptionId]",
+      "resourceGroup": "[variables('effectivePeRg')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "privateEndpointSubnetId": {
+            "value": "[parameters('privateEndpointSubnetId')]"
+          },
+          "createWebAppPrivateEndpoint": {
+            "value": true
+          },
+          "webAppId": {
+            "value": "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+          },
+          "webAppName": {
+            "value": "[parameters('logicAppName')]"
+          },
+          "sitesPrivateDnsZoneId": {
+            "value": "[parameters('sitesPrivateDnsZoneId')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "15539036716667372095"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {}
+            },
+            "privateEndpointSubnetId": {
+              "type": "string"
+            },
+            "createWebAppPrivateEndpoint": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "webAppId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "webAppName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "sitesPrivateDnsZoneId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "storageGroupsToCreate": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "Subset of Storage sub-resources (blob, table, queue) that still need Private Endpoints."
+              }
+            },
+            "storageAccountId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "storageAccountName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "blobPrivateDnsZoneId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "tablePrivateDnsZoneId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "queuePrivateDnsZoneId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "createKeyVaultPrivateEndpoint": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "keyVaultId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "keyVaultName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "vaultPrivateDnsZoneId": {
+              "type": "string",
+              "defaultValue": ""
+            }
+          },
+          "variables": {
+            "deployWebAppPe": "[and(and(and(parameters('createWebAppPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), not(empty(parameters('webAppId')))), not(empty(parameters('webAppName'))))]",
+            "deployStoragePe": "[and(and(and(not(empty(parameters('privateEndpointSubnetId'))), not(empty(parameters('storageAccountId')))), not(empty(parameters('storageAccountName')))), not(empty(parameters('storageGroupsToCreate'))))]",
+            "deployKeyVaultPe": "[and(and(and(parameters('createKeyVaultPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), not(empty(parameters('keyVaultId')))), not(empty(parameters('keyVaultName'))))]",
+            "storageDnsZoneMap": {
+              "blob": "[parameters('blobPrivateDnsZoneId')]",
+              "table": "[parameters('tablePrivateDnsZoneId')]",
+              "queue": "[parameters('queuePrivateDnsZoneId')]"
+            },
+            "webAppPeName": "[take(format('pe-sites-{0}', parameters('webAppName')), 80)]",
+            "webAppPeTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('webAppPeName'))), parameters('tags'))]",
+            "kvPeName": "[take(format('pe-vault-{0}', parameters('keyVaultName')), 80)]",
+            "kvPeTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('kvPeName'))), parameters('tags'))]"
+          },
+          "resources": [
+            {
+              "condition": "[variables('deployWebAppPe')]",
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2024-05-01",
+              "name": "[variables('webAppPeName')]",
+              "location": "[parameters('location')]",
+              "tags": "[variables('webAppPeTags')]",
+              "properties": {
+                "subnet": {
+                  "id": "[parameters('privateEndpointSubnetId')]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[take(format('{0}-conn', variables('webAppPeName')), 80)]",
+                    "properties": {
+                      "privateLinkServiceId": "[parameters('webAppId')]",
+                      "groupIds": [
+                        "sites"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "condition": "[and(variables('deployWebAppPe'), not(empty(parameters('sitesPrivateDnsZoneId'))))]",
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}/{1}', variables('webAppPeName'), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "sites",
+                    "properties": {
+                      "privateDnsZoneId": "[parameters('sitesPrivateDnsZoneId')]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateEndpoints', variables('webAppPeName'))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "storagePes",
+                "count": "[length(parameters('storageGroupsToCreate'))]"
+              },
+              "condition": "[variables('deployStoragePe')]",
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2024-05-01",
+              "name": "[take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80)]",
+              "location": "[parameters('location')]",
+              "tags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80))), parameters('tags'))]",
+              "properties": {
+                "subnet": {
+                  "id": "[parameters('privateEndpointSubnetId')]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[take(format('pe-{0}-{1}-conn', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80)]",
+                    "properties": {
+                      "privateLinkServiceId": "[parameters('storageAccountId')]",
+                      "groupIds": [
+                        "[parameters('storageGroupsToCreate')[copyIndex()]]"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "copy": {
+                "name": "storagePeDnsGroups",
+                "count": "[length(parameters('storageGroupsToCreate'))]"
+              },
+              "condition": "[and(variables('deployStoragePe'), not(empty(variables('storageDnsZoneMap')[parameters('storageGroupsToCreate')[copyIndex()]])))]",
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}/{1}', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "[parameters('storageGroupsToCreate')[copyIndex()]]",
+                    "properties": {
+                      "privateDnsZoneId": "[variables('storageDnsZoneMap')[parameters('storageGroupsToCreate')[copyIndex()]]]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateEndpoints', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80))]"
+              ]
+            },
+            {
+              "condition": "[variables('deployKeyVaultPe')]",
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2024-05-01",
+              "name": "[variables('kvPeName')]",
+              "location": "[parameters('location')]",
+              "tags": "[variables('kvPeTags')]",
+              "properties": {
+                "subnet": {
+                  "id": "[parameters('privateEndpointSubnetId')]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[take(format('{0}-conn', variables('kvPeName')), 80)]",
+                    "properties": {
+                      "privateLinkServiceId": "[parameters('keyVaultId')]",
+                      "groupIds": [
+                        "vault"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "condition": "[and(variables('deployKeyVaultPe'), not(empty(parameters('vaultPrivateDnsZoneId'))))]",
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}/{1}', variables('kvPeName'), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "vault",
+                    "properties": {
+                      "privateDnsZoneId": "[parameters('vaultPrivateDnsZoneId')]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateEndpoints', variables('kvPeName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "webAppPrivateEndpointId": {
+              "type": "string",
+              "value": "[if(variables('deployWebAppPe'), resourceId('Microsoft.Network/privateEndpoints', variables('webAppPeName')), '')]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignDataPlaneRbac')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('logic-mail-st-rbac-{0}', variables('uniqueSuffix'))]",
+      "subscriptionId": "[variables('storageSubId')]",
+      "resourceGroup": "[variables('storageRgName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "storageAccountName": {
+            "value": "[variables('storageAccountName')]"
+          },
+          "containerName": {
+            "value": "logic-mail-relay"
+          },
+          "tableName": {
+            "value": "logicmailrelaystate"
+          },
+          "queuePrefix": {
+            "value": "logic-mail-"
+          },
+          "principalId": "[if(variables('createIdentity'), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').principalId), createObject('value', reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').principalId))]",
+          "assignRbac": {
+            "value": true
+          },
+          "resourceScopedRbac": {
+            "value": false
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "6989825129873806072"
+            }
+          },
+          "parameters": {
+            "storageAccountName": {
+              "type": "string"
+            },
+            "containerName": {
+              "type": "string"
+            },
+            "tableName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "queuePrefix": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "queueRoles": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "principalId": {
+              "type": "string"
+            },
+            "assignRbac": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "resourceScopedRbac": {
+              "type": "bool",
+              "defaultValue": true
+            }
+          },
+          "variables": {
+            "blobDataContributorRoleId": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+            "tableDataContributorRoleId": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
+            "queueDataContributorRoleId": "974c5e8b-45b9-4653-ba55-5f855dd0fb88"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('containerName'))]",
+              "properties": {
+                "publicAccess": "None"
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('tableName')))]",
+              "type": "Microsoft.Storage/storageAccounts/tableServices/tables",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('tableName'))]"
+            },
+            {
+              "copy": {
+                "name": "queues",
+                "count": "[length(parameters('queueRoles'))]"
+              },
+              "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', format('{0}{1}', parameters('queuePrefix'), parameters('queueRoles')[copyIndex()]))]"
+            },
+            {
+              "condition": "[and(parameters('assignRbac'), parameters('resourceScopedRbac'))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]"
+              ]
+            },
+            {
+              "condition": "[and(parameters('assignRbac'), not(parameters('resourceScopedRbac')))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[and(and(parameters('assignRbac'), not(parameters('resourceScopedRbac'))), not(empty(parameters('tableName'))))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), variables('tableDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('tableDataContributorRoleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[and(and(parameters('assignRbac'), not(parameters('resourceScopedRbac'))), not(empty(parameters('queuePrefix'))))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), variables('queueDataContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('queueDataContributorRoleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "logicAppName": {
+      "type": "string",
+      "value": "[parameters('logicAppName')]"
+    },
+    "logicAppResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Web/sites', parameters('logicAppName'))]"
+    },
+    "logicAppHostName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Web/sites', parameters('logicAppName')), '2023-12-01').defaultHostName]"
+    },
+    "managedIdentityId": {
+      "type": "string",
+      "value": "[variables('effectiveIdentityId')]"
+    },
+    "managedIdentityName": {
+      "type": "string",
+      "value": "[variables('effectiveIdentityName')]"
+    },
+    "managedIdentityClientId": {
+      "type": "string",
+      "value": "[if(variables('createIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)]"
+    },
+    "principalId": {
+      "type": "string",
+      "value": "[if(variables('createIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').principalId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').principalId)]"
+    },
+    "logicAppPrivateEndpointId": {
+      "type": "string",
+      "value": "[if(variables('createPe'), reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectivePeRg')), 'Microsoft.Resources/deployments', format('logic-mail-pe-{0}', variables('uniqueSuffix'))), '2025-04-01').outputs.webAppPrivateEndpointId.value, '')]"
+    }
+  }
+}

@@ -58,7 +58,7 @@ def test_email_and_archive_presentation_share_narrative_and_legacy_impact_rules(
     )
     before = result.model_dump_json()
     display = report_presentation(result.model_dump())
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         service = EmailService()
         content = (
             service.build_email_content(item["update"], result)
@@ -115,7 +115,7 @@ def test_environment_section_combines_evidence_without_losing_resource_contracts
 def test_email_combines_environment_and_resources_in_one_section(kind, language):
     item = build_demo_items(language)[0]
     result = item["result"]
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         service = EmailService()
         content = (
             service.build_email_content(item["update"], result, language)
@@ -250,7 +250,7 @@ def test_email_places_references_and_glossary_next_to_related_prose(kind, langua
         }
     ]
     original = result.model_dump()
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         service = EmailService()
         content = (
             service.build_email_content(item["update"], result, language)
@@ -298,7 +298,7 @@ def test_original_english_title_and_localized_announcement_summary_are_separate(
     result.update_title = "This translated model title must not replace the source title"
     summary = result.one_line_summary
     result.one_line_summary = summary.replace(" ", "\n", 1)
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         service = EmailService()
         content = (
             service.build_email_content(item["update"], result, language)
@@ -319,8 +319,8 @@ def test_original_english_title_and_localized_announcement_summary_are_separate(
 
 @pytest.fixture
 def report_markup():
-    """Return the actual renderer output without consulting tenant planning history."""
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    """Return the actual renderer output without retirement countdown side-effects."""
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         service = EmailService()
 
         def render(kind: str, language: str) -> str:
@@ -425,7 +425,7 @@ def test_digest_has_working_contents_and_separates_skipped_counts(report_markup,
 )
 @pytest.mark.parametrize("date_range", ["2026-09-15", "2026-09-07 ~ 2026-09-13"])
 def test_digest_title_does_not_assume_a_delivery_schedule(language, expected_title, date_range):
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         content = EmailService().build_digest_content(
             build_demo_items(language), date_range, language
         )
@@ -719,15 +719,13 @@ def test_resource_summary_starts_after_twenty_rows(count):
 def _render_resource_report(item: dict, kind: str, language: str) -> dict:
     settings = SimpleNamespace(
         use_email=False,
-        communication_services_connection_string=None,
-        communication_services_endpoint=None,
+        mail_enabled=False,
+        mail_timeout_s=30,
         email_sender_address=None,
-        feedback_ui_enabled=False,
-        feedback_base_url="",
     )
     with (
         patch("src.email.service.get_settings", return_value=settings),
-        patch("src.agent.history.get_retirement_countdown", return_value=[]),
+        patch("src.email.service.extract_retirement_countdowns", return_value=[]),
     ):
         service = EmailService()
         if kind == "single":
@@ -1034,7 +1032,7 @@ def test_preview_resource_option_generates_complete_fixed_synthetic_identity_evi
 
 
 def test_resource_preview_option_preserves_all_twelve_offline_outputs(tmp_path):
-    with patch("src.email.service.get_email_client_class") as transport:
+    with patch("src.email.service.GraphMailTransport") as transport:
         files = render_previews(tmp_path, ["ko", "en", "ja"], resource_count=327)
     transport.assert_not_called()
     assert len(files) == 12
@@ -1142,8 +1140,8 @@ def test_countdown_uses_zero_padded_days_and_a_two_column_list(language):
             (None, "", "not_started"),
         )
     ]
-    with patch("src.agent.history.get_retirement_countdown", return_value=records):
-        markup = EmailService()._build_retirement_countdown_html(language)
+    with patch("src.email.service.extract_retirement_countdowns", return_value=records):
+        markup = EmailService()._build_retirement_countdown_html([], language)
     soup = BeautifulSoup(markup, "html.parser")
     rows = soup.select(".azb-countdown tr")
     assert len(rows) == 4
@@ -1163,7 +1161,7 @@ def test_countdown_uses_zero_padded_days_and_a_two_column_list(language):
 
 
 def test_empty_digest_has_an_explicit_empty_state_and_zero_counts():
-    with patch("src.agent.history.get_retirement_countdown", return_value=[]):
+    with patch("src.email.service.extract_retirement_countdowns", return_value=[]):
         markup = EmailService().build_digest_content([], language="en")["html_content"]
     soup = BeautifulSoup(markup, "html.parser")
     assert get_labels("en")["digest_no_updates"] in soup.get_text()
@@ -1202,7 +1200,7 @@ def test_email_text_palette_meets_normal_text_contrast():
 
 
 def test_offline_preview_produces_style_stripped_fallbacks(tmp_path):
-    with patch("src.email.service.get_email_client_class") as transport:
+    with patch("src.email.service.GraphMailTransport") as transport:
         files = render_previews(tmp_path, ["ko", "en", "ja"])
     transport.assert_not_called()
     assert len(files) == 12

@@ -2,7 +2,7 @@
 
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `admin`
 
-Container Apps의 EasyAuth가 검증한 Entra principal을 인가하고, 원격 스크립트 없이 server-rendered
+App Service Easy Auth가 검증한 Entra principal을 인가하고, 원격 스크립트 없이 server-rendered
 관리 콘솔과 제한된 운영 API를 제공합니다. 고정 Pretendard 글꼴 외에는 로컬 자산만 사용합니다.
 Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
 이동할 수 있지만, reader 인가는 `src/archive/auth.py`의 별도 allow-list 계약을 따릅니다.
@@ -19,24 +19,24 @@ Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
 
 ## 요청 흐름
 
-1. Container Apps auth sidecar가 제시된 Entra token을 검증하고 inbound 위조 header를 제거합니다.
+1. App Service Easy Auth가 Entra 세션을 검증합니다. admin·archive 경로는 인증이 필수(`RedirectToLoginPage`)이므로 익명 요청은 이 코드에 도달하지 못해 header를 위조할 수 없습니다.
 2. `extract_principal()`이 `X-MS-CLIENT-PRINCIPAL*`에서 object ID, UPN/email, group을 읽습니다.
 3. `require_admin()`이 기능 활성화, 인증 여부, 명시적 allow-list를 차례로 검사합니다.
 4. `/admin`은 요청마다 CSP nonce를 만들고 `Cache-Control: no-store`로 HTML을 반환합니다.
 5. 수동 실행은 기간, 최근 N개, 번호, URL을 `RunSelection`으로 검증한 뒤 공용
   `orchestrator.start_run()`을 호출하며 예약 checkpoint는 갱신하지 않습니다. 기본값은 이메일
   미발송이고 명시적으로 선택한 경우에만 digest를 전달합니다. 드라이런과 전달은 상호 배타적입니다.
-6. 추가한 매일 UTC 시각은 private Admin 구성에 저장됩니다. Scheduler Job은 ETag lease로 만기
+6. 추가한 매일 UTC 시각은 private Admin 구성에 저장됩니다. Scheduler WebJob은 ETag lease로 만기
   슬롯 하나를 선점한 경우에만 분석 런타임을 초기화합니다.
 7. `AdminReadinessCollector`는 ARM과 Foundry 조회를 병렬 실행하고 실패를 개별 빨간 체크와 조치
   문구로 변환합니다. 하나의 provider 오류가 `/api/admin/status` 전체를 실패시키지 않습니다.
 8. Agent check는 latest version이 존재하는 것만으로 통과하지 않습니다. Hosted는
   `HostedAgentDefinition`/`ACTIVE`, 6개 specialist는 `PromptAgentDefinition`/`ACTIVE`여야 합니다.
 
-EasyAuth는 browser session cookie로 인증한 상태 변경 요청(`POST`/`PUT`/`DELETE`)에 CSRF 검사를
+Easy Auth는 browser session cookie로 인증한 상태 변경 요청(`POST`/`PUT`/`DELETE`)에 CSRF 검사를
 적용합니다. Enterprise
-template은 현재 Container App HTTPS origin을 `login.allowedExternalRedirectUrls`에 명시해 같은
-origin의 분석 실행, 구독자·관리자 변경 요청만 sidecar를 통과시킵니다. Application의 principal
+template은 현재 웹앱 HTTPS origin을 `login.allowedExternalRedirectUrls`에 명시해 같은
+origin의 분석 실행, 구독자·관리자 변경 요청만 통과시킵니다. Application의 principal
 allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
 
 ## 상태 코드 계약

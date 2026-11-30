@@ -3,14 +3,15 @@
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `email`
 
 `AnalysisResult`를 이메일 client에서 읽을 수 있는 **HTML과 plain text로 결정론적으로 렌더링**하고
-Azure Communication Services로 전달합니다. 분석 판단은 이 계층에서 바꾸지 않습니다.
+Managed Identity로 **Microsoft Graph `sendMail`** REST API를 직접 호출해 전달합니다. 분석 판단은 이 계층에서 바꾸지 않습니다.
 
 ## 파일
 
 | 파일 | 책임 |
 |---|---|
 | [templates.py](templates.py) | 제한된 Markdown 변환, 공통 문서·section formatter, `EMAIL_COLORS` / `FONT_SIZE_PX`, responsive HTML |
-| [`service.py`](service.py) | 단건/digest 조립, subscriber 전송, feedback 알림, ACS client, console fallback |
+| [`service.py`](service.py) | 단건/digest 조립, subscriber 전송, console fallback |
+| [`transport.py`](transport.py) | `GraphMailTransport`: Managed Identity 토큰(`https://graph.microsoft.com/.default`)으로 `/v1.0/users/{sender}/sendMail` 직접 호출 |
 | [`__init__.py`](__init__.py) | package 표시 |
 
 ## 렌더링 흐름
@@ -20,8 +21,8 @@ AnalysisResult + AzureUpdate
   -> section formatters
   -> HTML_EMAIL_TEMPLATE / HTML_DIGEST_TEMPLATE (shared document shell)
   -> independent plain-text body
-  -> ACS managed identity or connection string
-  -> console fallback when transport is unconfigured
+  -> GraphMailTransport -> Microsoft Graph sendMail (Managed Identity)
+  -> console fallback when MAIL_ENABLED=false
 ```
 
 두 template은 `_EMAIL_DOCUMENT_START` / `_EMAIL_DOCUMENT_END`를 공유합니다.
@@ -48,12 +49,6 @@ Hierarchy scope가 있는 구독자는 canonical 결과를 후처리로 자르�
 Management Group/Subscription/Resource Group을 담은 scoped Hosted 분석을 먼저 실행하고 그 결과만
 맞춤화·전달합니다. Scope 분석 실패 시 unscoped 원본을 보내지 않으며 scoped email에는 범위가 다른
 canonical Archive 링크를 넣지 않습니다.
-
-단건과 digest의 HTML/plain-text footer는 `FEEDBACK_BASE_URL`에서 만든 현지화된 `/feedback`
-링크를 함께 표시합니다. URL에는 Update ID 또는 digest 기간만 넣고 보고서 본문·tenant 근거·연락처는
-넣지 않습니다. 피드백 자체는 먼저 private state에 저장되며 `send_feedback_notification()`이 이후
-명시적으로 설정한 `FEEDBACK_RECIPIENT_ADDRESS`로 내용을 보냅니다. 수신자가 비어 있으면 저장은
-유지하고 notification만 fail-closed로 건너뜁니다.
 
 ## 사용 예시
 

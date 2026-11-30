@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="__LANG__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AzBrief · __TITLE__</title>
+  __WEB_FAVICON__
+  <style nonce="__NONCE__">
+__WEB_FONT_FACE__
+__CONTROL_SURFACE_BASE__
+__PAGE_CSS__
+  </style>
+</head>
+<body>
+  __WEB_ICONS__
+  <a class="skip-link" href="#main-content" data-i18n="skip_to_content"></a>
+  <header class="app-header"><div class="app-bar">
+    <a class="brand-lockup" href="/archive" aria-label="AzBrief Archive">
+      <span class="brand-mark" aria-hidden="true">AZ</span>
+      <span class="brand-copy"><span class="brand-name">AzBrief</span><span class="brand-area">Operations</span></span>
+    </a>
+    <nav class="primary-nav" aria-label="__NAV_LABEL__">
+      __ADMIN_LINK__
+      <a class="nav-link" href="/archive" aria-current="page">Archive</a>
+    </nav>
+    <div class="shell-identity"><span class="shell-profile">__PROFILE__</span><span class="shell-user">__USER__</span></div>
+  </div></header>
+  <main id="main-content">
+    <div class="page-intro">
+      <div><p class="page-kicker" data-i18n="archive_kicker"></p><h1 data-i18n="archive_title"></h1></div>
+    </div>
+    <div id="archive-notice" class="archive-notice" role="alert" hidden><span id="notice-text"></span><button id="notice-retry" type="button" class="command secondary" data-i18n="archive_retry"></button></div>
+    <section id="browser">
+      <form id="filters" class="filters">
+        <div class="filter-main">
+        <div class="field"><label for="q" class="field-heading"><span data-i18n="archive_search"></span><span class="field-requirement" data-i18n="field_optional"></span></label><input id="q" name="q" type="search" maxlength="200"></div>
+        <div class="field"><label for="service" class="field-heading"><span data-i18n="archive_service"></span><span class="field-requirement" data-i18n="field_optional"></span></label><input id="service" name="service" maxlength="200"></div>
+        <div class="actions"><button id="filter-toggle" type="button" class="command secondary filter-toggle" aria-expanded="false" aria-controls="advanced-filters" data-icon="sliders-horizontal"><span data-i18n="archive_filters"></span></button><button type="reset" class="command secondary" data-i18n="archive_reset"></button><button type="submit" class="command" data-icon="search"><span data-i18n="archive_apply"></span></button></div>
+        </div>
+        <div id="advanced-filters" class="filter-advanced" hidden>
+        <div class="field advanced-filter"><label for="category" class="field-heading"><span data-i18n="archive_category"></span><span class="field-requirement" data-i18n="field_optional"></span></label><select id="category" name="category"><option value="" data-i18n="archive_all"></option><option value="retirement" data-i18n="archive_category_retirement"></option><option value="feature_change" data-i18n="archive_category_feature_change"></option><option value="new_feature" data-i18n="archive_category_new_feature"></option><option value="new_service" data-i18n="archive_category_new_service"></option><option value="region_expansion" data-i18n="archive_category_region_expansion"></option><option value="preview" data-i18n="archive_category_preview"></option><option value="sdk_tooling" data-i18n="archive_category_sdk_tooling"></option><option value="pricing" data-i18n="archive_category_pricing"></option></select></div>
+        <div class="field advanced-filter"><label for="importance" class="field-heading"><span data-i18n="col_importance"></span><span class="field-requirement" data-i18n="field_optional"></span></label><select id="importance" name="importance"><option value="" data-i18n="archive_all"></option><option value="high" data-i18n="level_high"></option><option value="medium" data-i18n="level_medium"></option><option value="low" data-i18n="level_low"></option></select></div>
+        <div class="field advanced-filter"><label for="impact_level" class="field-heading"><span data-i18n="col_impact"></span><span class="field-requirement" data-i18n="field_optional"></span></label><select id="impact_level" name="impact_level"><option value="" data-i18n="archive_all"></option><option value="high" data-i18n="level_high"></option><option value="medium" data-i18n="level_medium"></option><option value="low" data-i18n="level_low"></option></select></div>
+        <div class="field advanced-filter"><label for="relevance" class="field-heading"><span data-i18n="relevance"></span><span class="field-requirement" data-i18n="field_optional"></span></label><select id="relevance" name="relevance"><option value="" data-i18n="archive_all"></option><option value="relevant" data-i18n="relevance_relevant"></option><option value="opportunity" data-i18n="relevance_opportunity"></option><option value="not_relevant" data-i18n="relevance_not_relevant"></option><option value="unknown" data-i18n="relevance_unknown"></option></select></div>
+        <div class="field advanced-filter"><label for="source" class="field-heading"><span data-i18n="archive_source"></span><span class="field-requirement" data-i18n="field_optional"></span></label><select id="source" name="source"><option value="" data-i18n="archive_all"></option><option value="scheduled_digest" data-i18n="archive_source_scheduled"></option><option value="admin_run" data-i18n="archive_source_admin"></option><option value="api_orchestrate" data-i18n="archive_source_orchestrate"></option><option value="api_analyze" data-i18n="archive_source_analyze"></option><option value="api_batch" data-i18n="archive_source_batch"></option><option value="mcp" data-i18n="archive_source_mcp"></option></select></div>
+        <div class="field advanced-filter"><label for="from" class="field-heading"><span data-i18n="archive_from"></span><span class="field-requirement" data-i18n="field_optional"></span></label><input id="from" type="date"></div>
+        <div class="field advanced-filter"><label for="to" class="field-heading"><span data-i18n="archive_to"></span><span class="field-requirement" data-i18n="field_optional"></span></label><input id="to" type="date"></div>
+        </div>
+        <div id="active-filters" class="active-filters" aria-label="__ACTIVE_FILTERS_LABEL__"></div>
+      </form>
+      <div class="result-head"><h2 data-i18n="archive_results"></h2><div id="status" class="status" role="status" aria-live="polite"></div></div>
+      <div class="list-columns" aria-hidden="true"><span data-i18n="archive_update"></span><span data-i18n="archive_analyzed_at"></span><span class="service-column" data-i18n="archive_service"></span><span data-i18n="col_importance"></span><span data-i18n="col_impact"></span></div>
+      <ol id="results" class="results"></ol>
+      <div id="list-state" class="list-state" hidden></div>
+      <button id="more" type="button" class="command more" data-i18n="archive_load_more" hidden></button>
+    </section>
+    <article id="detail" hidden>
+      <div class="detail-toolbar"><button id="back" type="button" class="back" data-icon="arrow-left"><span data-i18n="archive_back"></span></button><div class="page-actions"><button id="copy-link" class="command secondary" type="button" data-icon="copy"><span data-i18n="archive_copy_link"></span></button></div></div>
+      <div id="copy-status" class="copy-feedback" role="status"></div>
+      <div class="detail-head"><h2 id="detail-title" class="detail-title"></h2><div id="detail-meta" class="detail-meta"></div></div>
+      <div class="detail-layout"><nav id="detail-outline" class="detail-outline" aria-label="__OUTLINE_LABEL__"></nav><div id="detail-body"></div></div>
+    </article>
+  </main>
+  <script nonce="__NONCE__">
+'use strict';
+__WEB_SCRIPT__
+__PAGE_SCRIPT__
+  </script>
+</body>
+</html>

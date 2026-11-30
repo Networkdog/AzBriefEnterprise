@@ -239,34 +239,3 @@ class TestRateLimiterCleanup:
         limiter._cleanup("1.2.3.4", now)
         assert "1.2.3.4" in limiter._requests
         assert len(limiter._requests["1.2.3.4"]) == 3
-
-
-class TestLoggingConfigTimezone:
-    """Test that logging uses timezone-aware UTC."""
-
-    def test_azure_monitor_handler_uses_utc(self):
-        """_AzureMonitorHandler.emit uses datetime.now(timezone.utc)."""
-        import logging
-
-        from src.logging_config import _AzureMonitorHandler
-
-        handler = _AzureMonitorHandler(endpoint="https://example.com", dcr_rule_id="dcr-test")
-        handler.flush = MagicMock()
-
-        record = logging.LogRecord(
-            name="test",
-            level=logging.ERROR,
-            pathname="test.py",
-            lineno=1,
-            msg='{"event":"test_failed"}',
-            args=(),
-            exc_info=None,
-        )
-
-        handler.emit(record)
-
-        assert len(handler._buffer) == 1
-        entry = handler._buffer[0]
-        # Should end with Z (UTC) and NOT contain +00:00
-        assert entry["TimeGenerated"].endswith("Z")
-        assert "+00:00" not in entry["TimeGenerated"]

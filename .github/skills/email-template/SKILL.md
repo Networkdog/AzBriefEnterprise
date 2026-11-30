@@ -40,7 +40,8 @@ still controls when a run sends mail.
 | File | Purpose |
 |------|---------|
 | `src/email/templates.py` | HTML template, helper functions, `get_labels` re-export |
-| `src/email/service.py` | `EmailService` — sends via Azure Communication Services |
+| `src/email/service.py` | `EmailService` — renders and delivers directly through Microsoft Graph `sendMail` |
+| `src/email/transport.py` | `GraphMailTransport` — POSTs `sendMail` via Managed Identity (`https://graph.microsoft.com/.default`) |
 | `src/i18n/labels/<code>.py` | UI label bundle for one language (`ko.py` is canonical) |
 | [scripts/preview_email.py](../../../scripts/preview_email.py) | Synthetic, offline ko/en/ja single/digest previews with full and inline-only styles |
 | [tests/test_email_editorial.py](../../../tests/test_email_editorial.py) | Editorial structure, navigation, count/identity preservation, contrast, and offline preview contracts |
@@ -113,7 +114,6 @@ Preserve status semantics and text contrast **≥4.5:1** on all retained surface
 | `format_reference_docs_html()` | Numbered references with a factual 1-2 sentence `description` and report-specific `related_content` |
 | `format_additional_checks_html()` | Additional verification items, placed before references |
 | `format_quick_decision_html()` | Two-column operational facts (scope, action, deadline, work), stacked on mobile |
-| `format_relevance_evidence_html()` | 단건과 digest 상세의 환경 연관성: 적용/가치 근거와 판단 한계를 원문대로 표시 |
 | `format_environment_resources_html()` / `format_environment_resources_text()` | 단건·digest에서 환경 근거와 리소스 상세를 환경 연관성 한 섹션에 조립 |
 | `format_report_annotations_html()` / `format_report_annotations_text()` | 관련 문단 옆에 용어·출처를 배치하고, 대응 문단 없는 출처는 추가 확인 사항 뒤 또는 개요 끝에 보존 |
 | `format_timeline_html()` | Two-column date/milestone list |
@@ -122,14 +122,12 @@ Preserve status semantics and text contrast **≥4.5:1** on all retained surface
 | `format_digest_table_header_html()` | Table header row for digest summary (columns: title, importance, impact, job relevance) |
 | `format_digest_update_card_html()` | Numbered, untruncated contents title and three labeled metrics; analyzed items link to details, skipped items remain explicit rows |
 | `format_archive_link_html()` | Optional HTTPS-only link to the authenticated shared canonical analysis; omitted when no archive URL is available |
-| `format_feedback_link_html()` | Localized HTTPS-only footer link to `/feedback`; omitted unless the trusted feedback base URL is configured |
 | `markdown_to_html()` | Markdown → inline-styled HTML for email (headings, lists, `>` concept boxes, **bold**, `code`, and safe `[text](url)` links). Text is HTML-escaped before formatting; only in-message anchors and allow-listed Microsoft/Azure/GitHub/Azure Weekly HTTPS URLs become `<a>` tags |
 | `escape_email_text()` / `safe_email_href()` | Escape every untrusted literal field and restrict clickable URLs to the email allow-list; unsupported URLs degrade to text or `#` without loading remote content |
 | `get_labels(lang)` | Get label dict for language |
 | `get_urgency_colors(urgency)` | Color scheme by urgency level |
 | `get_relevance_colors(relevance)` | Color scheme by relevance level |
 | `get_importance_level(urgency, relevance, importance)` | Derive importance (high/medium/low); prefers LLM-assessed `importance` field, falls back to urgency×relevance |
-| `get_importance_colors(importance)` | Color scheme by importance level |
 | `_urgency_to_level(urgency, impact_level)` | Map impact_level to three-tier level; falls back to urgency if not available |
 | `_relevance_to_level(relevance, job_relevance)` | Map job_relevance to three-tier level; falls back to relevance if not available |
 | `_level_badge_html(level, lang)` | Unboxed level text (높음/보통/낮음); its parent cell owns the shading |
@@ -213,13 +211,11 @@ reuse email HTML or `innerHTML`; it constructs nodes with `textContent` and allo
 both the API marker round-trip and a rendered browser DOM so a `> **Term**:` box cannot silently
 degrade to plain text in one channel.
 
-Archive and Feedback now share the Admin browser shell and local icons. Browser-only `archive_*`
-and `feedback_*` interaction labels still belong in the canonical ko bundle before en/ja translations.
-Archive feedback links carry only `archive:<immutable-id>` and preserve the browser language;
-never put report bodies, subscriber details, or storage URLs in those links. Feedback acceptance
-and notification delivery remain separate states. `scripts/preview_web.py` reuses synthetic email
-fixtures for the three web surfaces without Azure calls or delivery; pair page tests with
-`tests/browser/control_surfaces.cjs`. None of these browser changes alter email markup or runtime prompts.
+Archive shares the Admin browser shell and local icons without loading external remote fonts.
+Browser-only `archive_*` interaction labels belong in the canonical ko bundle before en/ja
+translations. `scripts/preview_web.py` reuses synthetic email fixtures for `/admin` and `/archive`
+without Azure calls or delivery; pair page tests with `tests/browser/control_surfaces.cjs`.
+None of these browser changes alter email markup or runtime prompts.
 
 ## Email Client Compatibility Rules
 
@@ -339,16 +335,18 @@ table — intended, since its reading pane is usually narrow.
 
 ## `EmailService` in `service.py`
 
-- Sends via **Azure Communication Services** (`azure-communication-email` SDK)
-- Lazy-imports `EmailClient` to avoid import errors when email is not configured
-- Falls back to **console output** when `COMMUNICATION_SERVICES_CONNECTION_STRING` is not set
+- Sends directly through **Microsoft Graph `sendMail`** (`MAIL_ENABLED=true`, Managed Identity
+  `Mail.Send` application permission) via `EmailService._submit()`; neither Azure Communication
+  Services nor a separate Logic App workflow is used
+- One immediate retry only on `MailTransportError.transient` (408/429/5xx)
+- Falls back to **console output** when `MAIL_ENABLED` is false or recipients are unset
 - Builds plain text separately in `_build_plain_text()`
 - Digest HTML keeps every supplied item: analyzed high/medium/low counts exclude skipped items,
     which have their own count and rows. Numbered, full-length contents titles link to
     `#azbrief-detail-N`; every analyzed detail links back to `#azbrief-summary`
-- `_build_retirement_countdown_html()` renders a two-column D-day/item list with localized
-    date-unconfirmed text, actual dates and zero-padded D-day values, not migration-status badges or
-    emoji; the history source and scoped-delivery exclusion are unchanged
+- `_build_retirement_countdown_html()` renders a two-column D-day/item list from stateless
+    `extract_retirement_countdowns(items)` with localized date-unconfirmed text, actual dates and
+    zero-padded D-day values, not migration-status badges or emoji
 - Single/digest assembly uses the existing combined environment and annotation helpers for HTML
     and plain text. Preserve evidence once per detailed report, all reference documents, resource
     identity/query contracts and non-mutating source data. Plain summaries normalize whitespace
@@ -357,8 +355,6 @@ table — intended, since its reading pane is usually narrow.
     private Admin configuration Blob; delivery code resolves the merged list through
     `get_admin_configuration().get_subscribers()`
 - Accepts an optional `archive_url` for single and digest HTML/plain-text output. The link always names the shared canonical analysis; subscriber-customized content is not archived
-- Adds one localized Feedback link to the bottom of single and digest HTML/plain-text reports. The URL may carry only a bounded Update ID or digest date range
-- `send_feedback_notification()` sends the already-persisted strict feedback document to the explicitly configured `FEEDBACK_RECIPIENT_ADDRESS` and never logs its body or contact address; when unset, persistence succeeds and notification fails closed
 
 ## Adding a New Section
 

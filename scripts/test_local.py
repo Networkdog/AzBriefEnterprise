@@ -826,7 +826,6 @@ async def check_config() -> None:
     role_labels = {
         "coordinator": "Coordinator",
         "resource_graph": "Resource Graph",
-        "azure_mcp": "Azure MCP",
         "azure_api": "Azure API",
         "report_writer": "Report Writer",
         "quality_reviewer": "Quality Reviewer",

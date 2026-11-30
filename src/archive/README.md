@@ -2,10 +2,9 @@
 
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `archive`
 
-Container Apps 제어면이 Microsoft Foundry Hosted Agent에서 돌려받은 공용 canonical
-`AnalysisResult`를 불변 버전으로 보존하고, EasyAuth reader가 검색·상세 조회하도록 합니다.
-Hosted Agent 내부의 `src/agent/history.py` JSONL은 bounded cross-update memory일 뿐 이 archive의
-원장이 아닙니다.
+App Service 제어면이 Microsoft Foundry Hosted Agent에서 돌려받은 공용 canonical
+`AnalysisResult`를 단일 private `azbrief` 컨테이너(`entries/*`)에 불변 버전으로 보존하고, EasyAuth
+reader가 검색·상세 조회하도록 합니다.
 
 Archive는 여러 reader가 공유하는 공용 원본이므로 중요성과 환경 영향도만 보존·표시·필터링합니다.
 직무연관성은 subscriber 개인화 결과가 이메일로 전달될 때만 의미가 있으므로 Archive 문서,
@@ -26,8 +25,8 @@ metadata, query API와 화면에 포함하지 않습니다.
 | [`service.py`](service.py) | 문서 생성, reverse timestamp ID, 저장소 호출, browser deep link |
 | [`auth.py`](auth.py) | EasyAuth principal과 Admin/archive reader allow-list 인가 |
 | [`router.py`](router.py) | `/archive`, `/api/archive/analyses` 목록·상세 route와 CSP/no-store |
-| [`page.py`](page.py) | 공통 light 운영 shell을 사용하는 responsive 검색·상세 browser UI |
-| [`../web_design.py`](../web_design.py) | 공통 token·focus·responsive primitive와 Admin/Archive header/navigation·로컬 아이콘. Feedback은 별도 헤더 사용 |
+| [`page.py`](page.py) | `src/ui/` 외부 템플릿/자산(`archive.html`, `archive.css`, `archive.js`) 어댑터 |
+| [`../ui/`](../ui/README.md) | 공통 디자인 토큰, 웹폰트/CSP 정책, 아이콘, 공통 Easy Auth 파서(`ui/auth.py`) |
 | [`../services/archive.py`](../services/archive.py) | inert/File/Blob data-access backend와 metadata projection |
 
 ## 저장 계약

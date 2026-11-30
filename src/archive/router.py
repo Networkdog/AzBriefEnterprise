@@ -12,7 +12,6 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import ValidationError
 from structlog import get_logger
 
-from src.admin.auth import AdminPrincipal, extract_principal
 from src.archive.auth import require_archive_reader
 from src.archive.models import ArchiveQuery, ArchiveSource
 from src.archive.page import render_archive_page
@@ -21,15 +20,15 @@ from src.config import get_settings
 from src.middleware import rate_limiter
 from src.report_presentation import report_presentation
 from src.services.archive import ArchiveCursorError, ArchiveIntegrityError
-from src.web_design import DEFAULT_WEB_UI_LANGUAGE
-from src.web_fonts import WEB_FONT_CSP_SOURCE
+from src.ui import DEFAULT_WEB_UI_LANGUAGE
+from src.ui.auth import AdminPrincipal, extract_principal, sign_in_redirect_url
 
 logger = get_logger()
 router = APIRouter(tags=["archive"])
 
 
-def _sign_in_path(path: str) -> str:
-    return f"/.auth/login/aad?post_login_redirect_uri={quote(path, safe='/')}"
+def _sign_in_path(path: str, auth_provider: str = "entra") -> str:
+    return sign_in_redirect_url(path, auth_provider)
 
 
 def _page_response(request: Request, principal: AdminPrincipal) -> HTMLResponse:
@@ -41,14 +40,13 @@ def _page_response(request: Request, principal: AdminPrincipal) -> HTMLResponse:
         user=principal.display,
         language=request.query_params.get("lang", DEFAULT_WEB_UI_LANGUAGE),
         admin_enabled=settings.admin_ui_enabled,
-        feedback_enabled=settings.feedback_ui_enabled,
     )
     csp = (
         "default-src 'none'; "
         f"style-src 'nonce-{nonce}'; "
         f"script-src 'nonce-{nonce}'; "
         "connect-src 'self'; "
-        f"font-src 'self' {WEB_FONT_CSP_SOURCE}; "
+        "font-src 'self'; "
         "img-src 'self' data:; "
         "form-action 'none'; "
         "frame-ancestors 'none'; "
@@ -68,7 +66,10 @@ async def _authorize_page(request: Request):
         target = request.url.path
         if request.url.query:
             target += "?" + request.url.query
-        return RedirectResponse(url=_sign_in_path(target), status_code=302)
+        return RedirectResponse(
+            url=_sign_in_path(target, getattr(settings, "auth_provider", "entra")),
+            status_code=302,
+        )
     return await require_archive_reader(request)
 
 

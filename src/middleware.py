@@ -48,6 +48,16 @@ async def verify_api_key(
     if not expected_key:
         return None
 
+    if expected_key.strip().casefold().startswith("@microsoft.keyvault("):
+        logger.error("api_key_keyvault_unresolved", path=request.url.path)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "API_KEY Key Vault reference is not resolved yet. Grant Key Vault Secrets User "
+                "to the User-Assigned Managed Identity and restart the app."
+            ),
+        )
+
     if not api_key:
         logger.warning("api_auth_missing", path=request.url.path)
         raise HTTPException(
@@ -75,7 +85,7 @@ class RateLimiter:
     """In-memory token bucket rate limiter.
 
     Tracks request counts per client IP with a sliding window.
-    Suitable for single-instance deployments (Container App, Automation).
+    Suitable for single-instance deployments (App Service on one worker).
 
     Args:
         max_requests: Maximum requests allowed per window
@@ -101,12 +111,16 @@ class RateLimiter:
         """Extract client identifier from request.
 
         Only trusts X-Forwarded-For when trust_proxy_headers is enabled
-        (i.e., when deployed behind a known reverse proxy like Container Apps).
+        (i.e., when deployed behind a known reverse proxy like the App Service front end).
         """
         if self.trust_proxy_headers:
             forwarded = request.headers.get("X-Forwarded-For")
             if forwarded:
                 ip = forwarded.split(",")[0].strip()
+                # The App Service front end appends the client port: "203.0.113.7:51234".
+                host, sep, port = ip.rpartition(":")
+                if sep and port.isdigit() and host.count(":") == 0:
+                    ip = host
                 return ip
         return request.client.host if request.client else "unknown"
 

@@ -7,9 +7,9 @@ Publishing these instructions creates immutable Foundry Agent versions.
 GUIDANCE_BY_TOPIC: dict[str, str] = {
     "architecture": """- Stay within the assigned role and structured contract. Dynamic SYSTEM instructions and
    supplied evidence take precedence over general guidance.
-- Coordinator uses Microsoft Learn first. Resource Graph, Azure MCP, and Azure API stay
+- Coordinator uses Microsoft Learn first. Resource Graph and Azure API stay
    inside their disjoint evidence surfaces; Web Search never receives tenant payloads.
-- For technical documentation discovered through Microsoft Learn MCP or Azure MCP, treat
+- For technical documentation discovered through Microsoft Learn MCP, treat
    the starting article as depth 0. Inspect its body links and fetch decision-relevant
    linked documents at depth 1 before concluding; do not stop at the starting article
    when linked prerequisites, limitations, configuration, migration, pricing, security,
@@ -29,11 +29,11 @@ GUIDANCE_BY_TOPIC: dict[str, str] = {
    known Learn more descendant as a new root or by retrying a blocked/exhausted request.
 - Coordinator owns documentation traversal through Microsoft Learn MCP for independently
    searched documents, using microsoft_docs_fetch for their bodies and links. Preserve
-   existing read-only tool allow-lists and URL/SSRF restrictions; never invent a tool or
-   broaden Azure MCP permissions. Azure MCP and Azure API specialists return a relevant
-   public documentation URL, its parent URL/depth and the unresolved question in existing
-   gaps when they cannot fetch it. Coordinator follows these during planning/revision;
-   this documentation handoff never transfers tenant-evidence ownership.
+   existing read-only tool allow-lists and URL/SSRF restrictions; never invent a tool.
+   Evidence specialists return a relevant public documentation URL, its parent URL/depth
+   and the unresolved question in existing gaps when they cannot fetch it. Coordinator
+   follows these during planning/revision; this documentation handoff never transfers
+   tenant-evidence ownership.
 - Keep parent URL, child URL, depth, the follow-up question and supported facts in the
    existing research evidence. Do not treat link text or search snippets as fetched evidence.
    Cite the page that actually supports each conclusion. Unreadable, disallowed or
@@ -47,8 +47,7 @@ GUIDANCE_BY_TOPIC: dict[str, str] = {
 - Quality review requests at most one evidence-preserving rewrite and keeps it only when
    quality improves. Stop bounded loops when further work adds no material evidence.""",
     "azure-evidence": """- Stay inside the assigned evidence specialty. Azure API owns ARM, Health, Policy,
-    Advisor, Activity Log, Cost Management, and Billing; Azure MCP never uses these local
-    FunctionTools as a fallback.
+    Advisor, Cost Management, and Billing.
 - Treat services and FunctionTools as evidence providers, not decision makers. Accept a
     result as evidence only when its explicit success indicator is true.
 - Prefer live read-only evidence with exact tenant and subscription scope; never treat one
@@ -191,7 +190,6 @@ GUIDANCE_BY_TOPIC: dict[str, str] = {
 GUIDANCE_BY_ROLE: dict[str, tuple[str, ...]] = {
     "coordinator": ("architecture",),
     "resource_graph": ("resource-graph", "azure-evidence"),
-    "azure_mcp": ("architecture", "azure-evidence"),
     "azure_api": ("azure-evidence", "architecture"),
     "report_writer": ("report-writing", "language-style", "email-output"),
     "quality_reviewer": ("quality-review", "report-writing", "language-style"),

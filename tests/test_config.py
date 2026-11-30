@@ -16,7 +16,6 @@ class TestFoundryAgentRoles:
             "azure_tenant_id": "00000000-0000-0000-0000-000000000000",
             "foundry_coordinator_agent_name": "azbrief-coordinator",
             "foundry_resource_graph_agent_name": "azbrief-resource-graph",
-            "foundry_azure_mcp_agent_name": "azbrief-azure-mcp",
             "foundry_azure_api_agent_name": "azbrief-azure-api",
             "foundry_report_writer_agent_name": "azbrief-report-writer",
             "foundry_quality_reviewer_agent_name": "azbrief-quality-reviewer",
@@ -28,7 +27,6 @@ class TestFoundryAgentRoles:
         settings = self._settings()
         assert settings.foundry_agent_for_role("coordinator") == "azbrief-coordinator"
         assert settings.foundry_agent_for_role("resource_graph") == "azbrief-resource-graph"
-        assert settings.foundry_agent_for_role("azure_mcp") == "azbrief-azure-mcp"
         assert settings.foundry_agent_for_role("azure_api") == "azbrief-azure-api"
         assert settings.foundry_agent_for_role("report_writer") == "azbrief-report-writer"
         assert settings.foundry_agent_for_role("quality_reviewer") == ("azbrief-quality-reviewer")

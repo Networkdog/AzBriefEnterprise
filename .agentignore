@@ -60,3 +60,7 @@ get_stats.py
 parse_logs.py
 verify-readonly.ps1
 *.png
+
+# App Service packaging assets
+appservice/
+logicapp/

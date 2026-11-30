@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "baseName": { "value": "azbrief" },
+    "webAppName": { "value": "app-azbrief-<unique>" },
+    "location": { "value": "koreacentral" },
+
+    "appServicePlanResourceId": {
+      "value": "/subscriptions/<subscription-id>/resourceGroups/<plan-rg>/providers/Microsoft.Web/serverfarms/<shared-linux-plan>"
+    },
+    "storageAccountResourceId": {
+      "value": "/subscriptions/<subscription-id>/resourceGroups/<storage-rg>/providers/Microsoft.Storage/storageAccounts/<shared-storage>"
+    },
+    "keyVaultResourceId": {
+      "value": "/subscriptions/<subscription-id>/resourceGroups/<keyvault-rg>/providers/Microsoft.KeyVault/vaults/<shared-keyvault>"
+    },
+    "foundryAccountResourceId": {
+      "value": "/subscriptions/<subscription-id>/resourceGroups/<foundry-rg>/providers/Microsoft.CognitiveServices/accounts/<foundry-account>"
+    },
+    "foundryProjectName": { "value": "<foundry-project>" },
+    "foundryHostedAgentName": { "value": "azbrief-analysis-hosted" },
+
+    "applicationInsightsResourceId": { "value": "" },
+    "logAnalyticsWorkspaceResourceId": { "value": "" },
+
+    "pythonVersion": { "value": "3.12" },
+    "virtualNetworkSubnetResourceId": {
+      "value": "/subscriptions/<subscription-id>/resourceGroups/<vnet-rg>/providers/Microsoft.Network/virtualNetworks/<shared-vnet>/subnets/<appsvc-integration-subnet>"
+    },
+    "routeAllOutboundTraffic": { "value": true },
+    "customDnsServers": { "value": [] },
+    "inboundAccessMode": { "value": "SelectedNetworks" },
+    "allowedSubnetResourceIds": {
+      "value": [
+        "/subscriptions/<subscription-id>/resourceGroups/<vnet-rg>/providers/Microsoft.Network/virtualNetworks/<shared-vnet>/subnets/<client-subnet>"
+      ]
+    },
+    "allowedIpRanges": {
+      "value": [
+        "203.0.113.10/32"
+      ]
+    },
+    "scmUseMainIpRestrictions": { "value": true },
+    "scmAllowedSubnetResourceIds": { "value": [] },
+    "scmAllowedIpRanges": { "value": [] },
+
+    "scheduleCronExpression": { "value": "0 2 * * *" },
+    "adminConfigurationSource": { "value": "managed" },
+    "automaticRunTimesUtc": { "value": "[]" },
+    "runTimeBudgetSeconds": { "value": 39600 },
+
+    "adminEntraClientId": { "value": "" },
+    "adminAllowedPrincipals": { "value": "admin@contoso.com" },
+    "archiveAllowedPrincipals": { "value": "" },
+
+    "enableMail": { "value": false },
+    "emailSenderAddress": { "value": "azbrief@contoso.com" },
+    "emailRecipientAddress": { "value": "" },
+    "subscribers": { "value": "" }
+  }
+}

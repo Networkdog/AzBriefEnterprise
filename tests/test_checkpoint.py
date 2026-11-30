@@ -33,6 +33,17 @@ def _settings(**overrides) -> Settings:
 
 
 class TestSerialization:
+    def test_sibling_blob_url_preserves_nested_prefix(self):
+        from src.services.blob_client import sibling_blob_url
+
+        assert (
+            sibling_blob_url(
+                "https://stazbrief.blob.core.windows.net/azbrief/state/checkpoint.json",
+                "admin-config.json",
+            )
+            == "https://stazbrief.blob.core.windows.net/azbrief/state/admin-config.json"
+        )
+
     def test_round_trip(self):
         moment = datetime(2026, 8, 24, 2, 0, tzinfo=UTC)
         assert _parse_checkpoint(_serialize(moment)) == moment

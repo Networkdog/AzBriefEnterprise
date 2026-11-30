@@ -1,0 +1,5 @@
+table { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+td { mso-line-height-rule: at-least; }
+img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
+.azb-cli, .azb-code, .azb-mono { word-break: break-word; overflow-wrap: anywhere; }
+a:focus-visible { outline: 2px solid #365b8c; outline-offset: 3px; }

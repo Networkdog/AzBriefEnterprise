@@ -1,4 +1,4 @@
-"""Versioned contract between the Container Apps control plane and Hosted Agent."""
+"""Versioned contract between the App Service control plane and Hosted Agent."""
 
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union

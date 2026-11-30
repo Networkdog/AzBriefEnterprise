@@ -1,0 +1,352 @@
+name: Deploy to App Service
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: "Target App Service Python runtime version"
+        required: false
+        type: string
+        default: "3.12"
+      dispatcher_schedule:
+        description: "Six-field NCRONTAB schedule for the WebJob dispatcher"
+        required: false
+        type: string
+        default: "0 */5 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azbrief-appservice-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build & Verify App Service Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+          cache: pip
+
+      - name: Install build & test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+
+      - name: Verify imports and unit tests before packaging
+        env:
+          AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000000"
+          AZBRIEF_SKIP_DOTENV: "1"
+          AZBRIEF_VERBOSE: "false"
+          OTEL_SDK_DISABLED: "true"
+        run: |
+          python -c "import src, src.main, src.scheduler, src.hosted_agent"
+          pytest tests/ -o "addopts=" -x -q
+
+      - name: Build vendored App Service ZIP (code + Linux wheels + WebJob)
+        env:
+          TARGET_PYTHON: ${{ inputs.python_version || '3.12' }}
+          DISPATCHER_SCHEDULE: ${{ inputs.dispatcher_schedule || '0 */5 * * * *' }}
+        run: |
+          python -m scripts.package_appservice \
+            --output dist/azbrief-appservice.zip \
+            --dispatcher-schedule "$DISPATCHER_SCHEDULE" \
+            --vendor-dependencies \
+            --python-version "$TARGET_PYTHON"
+          sha256sum dist/azbrief-appservice.zip > dist/azbrief-appservice.zip.sha256
+          cat dist/azbrief-appservice.zip.sha256
+
+      - name: Upload App Service package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: azbrief-appservice-zip
+          path: |
+            dist/azbrief-appservice.zip
+            dist/azbrief-appservice.zip.sha256
+          retention-days: 30
+
+  deploy:
+    name: Deploy to Azure App Service
+    needs: package
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || secrets.AZURE_RESOURCE_GROUP }}
+      AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME || secrets.AZURE_WEBAPP_NAME }}
+    steps:
+      - name: Check App Service deployment configuration
+        id: check
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_SUBSCRIPTION_ID" ] && [ -n "$AZURE_RESOURCE_GROUP" ] && [ -n "$AZURE_WEBAPP_NAME" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping live deploy — run ./scripts/setup_github_actions.ps1 -ApplyGitHubVariables to configure OIDC variables."
+          fi
+
+      - name: Download verified App Service ZIP
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: azbrief-appservice-zip
+          path: dist
+
+      - name: Verify package SHA-256
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          sha256sum -c dist/azbrief-appservice.zip.sha256
+
+      - name: Azure login (OIDC)
+        if: steps.check.outputs.configured == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy ZIP package and verify WebJob, health & auth boundaries
+        if: steps.check.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PACKAGE_SHA256="$(awk '{print $1}' dist/azbrief-appservice.zip.sha256)"
+          SITE_ID="/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.Web/sites/${AZURE_WEBAPP_NAME}"
+
+          SITE_JSON="$(az rest --method get --url "https://management.azure.com${SITE_ID}?api-version=2023-12-01" -o json)"
+          WEB_CFG_JSON="$(az rest --method get --url "https://management.azure.com${SITE_ID}/config/web?api-version=2023-12-01" -o json)"
+
+          read -r PNA HOST MAIN_DEFAULT SCM_USE_MAIN SCM_DEFAULT < <(python3 -c '
+          import json, sys
+          site = json.loads(sys.argv[1]).get("properties") or {}
+          cfg = json.loads(sys.argv[2]).get("properties") or {}
+          pna = str(site.get("publicNetworkAccess") or "Enabled")
+          host = str(site.get("defaultHostName") or "")
+          main_def = str(cfg.get("ipSecurityRestrictionsDefaultAction") or "Allow")
+          scm_use = "true" if bool(cfg.get("scmIpSecurityRestrictionsUseMain")) else "false"
+          scm_def = str(cfg.get("scmIpSecurityRestrictionsDefaultAction") or "Allow")
+          print(pna, host, main_def, scm_use, scm_def)
+          ' "$SITE_JSON" "$WEB_CFG_JSON")
+
+          if [ "$PNA" = "Disabled" ]; then
+            echo "::error::App Service '${AZURE_WEBAPP_NAME}' has publicNetworkAccess=Disabled (PrivateOnly). Use a VNet-connected self-hosted runner or deploy via scripts/deploy_appservice.ps1 from an approved VNet host."
+            exit 1
+          fi
+          if [ -z "$HOST" ]; then
+            echo "::error::Could not determine defaultHostName for '${AZURE_WEBAPP_NAME}'."
+            exit 1
+          fi
+          SCM_HOST="${HOST/.azurewebsites.net/.scm.azurewebsites.net}"
+
+          ADDED_MAIN_RULE="false"
+          ADDED_SCM_RULE="false"
+          cleanup_temp_rules() {
+            if [ "$ADDED_MAIN_RULE" = "true" ]; then
+              az webapp config access-restriction remove \
+                -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+                --rule-name "allow-gh-runner-temp" --only-show-errors >/dev/null 2>&1 || true
+            fi
+            if [ "$ADDED_SCM_RULE" = "true" ]; then
+              az webapp config access-restriction remove \
+                -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+                --rule-name "allow-gh-runner-scm-temp" --scm-site true --only-show-errors >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_temp_rules EXIT
+
+          NEED_MAIN_RULE="false"
+          NEED_SCM_RULE="false"
+          if [ "$MAIN_DEFAULT" = "Deny" ]; then
+            NEED_MAIN_RULE="true"
+          fi
+          if [ "$SCM_USE_MAIN" != "true" ] && [ "$SCM_DEFAULT" = "Deny" ]; then
+            NEED_SCM_RULE="true"
+          fi
+
+          RUNNER_IP=""
+          if [ "$NEED_MAIN_RULE" = "true" ] || [ "$NEED_SCM_RULE" = "true" ]; then
+            for ip_url in "https://api.ipify.org" "https://checkip.amazonaws.com" "https://ifconfig.me/ip"; do
+              CANDIDATE="$(curl -fsS --max-time 10 "$ip_url" 2>/dev/null | tr -d '[:space:]' || true)"
+              if [ -n "$CANDIDATE" ] && python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$CANDIDATE" 2>/dev/null; then
+                RUNNER_IP="$CANDIDATE"
+                break
+              fi
+            done
+            if [ -z "$RUNNER_IP" ]; then
+              echo "::error::Could not resolve GitHub runner public IP required for SelectedNetworks temporary allow rule."
+              exit 1
+            fi
+            RUNNER_CIDR="$(python3 -c 'import ipaddress, sys; a = ipaddress.ip_address(sys.argv[1]); print(f"{a}/128" if a.version == 6 else f"{a}/32")' "$RUNNER_IP")"
+          fi
+
+          if [ "$NEED_MAIN_RULE" = "true" ]; then
+            az webapp config access-restriction remove \
+              -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+              --rule-name "allow-gh-runner-temp" --only-show-errors >/dev/null 2>&1 || true
+            az webapp config access-restriction add \
+              -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+              --rule-name "allow-gh-runner-temp" \
+              --action Allow --ip-address "$RUNNER_CIDR" --priority 950 \
+              --only-show-errors >/dev/null
+            ADDED_MAIN_RULE="true"
+          fi
+          if [ "$NEED_SCM_RULE" = "true" ]; then
+            az webapp config access-restriction remove \
+              -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+              --rule-name "allow-gh-runner-scm-temp" --scm-site true --only-show-errors >/dev/null 2>&1 || true
+            az webapp config access-restriction add \
+              -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" \
+              --rule-name "allow-gh-runner-scm-temp" --scm-site true \
+              --action Allow --ip-address "$RUNNER_CIDR" --priority 950 \
+              --only-show-errors >/dev/null
+            ADDED_SCM_RULE="true"
+          fi
+
+          if [ "$ADDED_SCM_RULE" = "true" ] || { [ "$ADDED_MAIN_RULE" = "true" ] && [ "$SCM_USE_MAIN" = "true" ]; }; then
+            echo "==> Waiting for temporary SCM IP allow-rule propagation on ${SCM_HOST}..."
+            for _ in $(seq 1 12); do
+              SCM_PROBE="$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "https://${SCM_HOST}/api/deployments" || true)"
+              if [ -n "$SCM_PROBE" ] && [ "$SCM_PROBE" != "000" ] && [ "$SCM_PROBE" != "403" ]; then
+                break
+              fi
+              sleep 5
+            done
+          fi
+
+          DEPLOYMENTS_URL="https://management.azure.com${SITE_ID}/deployments?api-version=2023-12-01"
+          PREV_ID="$(az rest --method get --url "$DEPLOYMENTS_URL" --query "value[0].properties.id" -o tsv 2>/dev/null | tr -d '\r' || true)"
+
+          if ! az webapp deploy \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_WEBAPP_NAME" \
+            --src-path dist/azbrief-appservice.zip \
+            --type zip \
+            --clean true \
+            --restart true \
+            --async true \
+            --track-status false \
+            --only-show-errors >/dev/null; then
+            echo "==> Retrying zip upload once after 10s..."
+            sleep 10
+            az webapp deploy \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_WEBAPP_NAME" \
+              --src-path dist/azbrief-appservice.zip \
+              --type zip \
+              --clean true \
+              --restart true \
+              --async true \
+              --track-status false \
+              --only-show-errors >/dev/null
+          fi
+
+          echo "==> Polling ARM deployment status (previous id: ${PREV_ID:-none})..."
+          DEPLOY_OK="false"
+          DEPLOY_ID=""
+          for _ in $(seq 1 60); do
+            sleep 10
+            LATEST_JSON="$(az rest --method get --url "$DEPLOYMENTS_URL" --query "value[0].properties.{id:id,status:status}" -o json 2>/dev/null || echo '{}')"
+            read -r STATE CUR_ID < <(python3 -c '
+          import json, sys
+          prev_id = sys.argv[1]
+          latest = json.loads(sys.argv[2]) if sys.argv[2].strip() else {}
+          cur_id = str(latest.get("id") or "")
+          status = latest.get("status")
+          if not cur_id or (prev_id and cur_id == prev_id):
+              print("pending", "none")
+          elif status == 4:
+              print("succeeded", cur_id)
+          elif status == 3:
+              print("failed", cur_id)
+          else:
+              print("pending", cur_id)
+          ' "$PREV_ID" "$LATEST_JSON")
+            if [ "$STATE" = "succeeded" ]; then
+              DEPLOY_OK="true"
+              DEPLOY_ID="$CUR_ID"
+              break
+            fi
+            if [ "$STATE" = "failed" ]; then
+              echo "::error::App Service zip deployment failed (id: ${CUR_ID}). Inspect: az webapp log deployment show -g ${AZURE_RESOURCE_GROUP} -n ${AZURE_WEBAPP_NAME}"
+              exit 1
+            fi
+          done
+          if [ "$DEPLOY_OK" != "true" ]; then
+            echo "::error::Timed out waiting for App Service zip deployment."
+            exit 1
+          fi
+          echo "Zip deployment succeeded (id: ${DEPLOY_ID})."
+
+          echo "==> Verifying https://${HOST}/health, triggered WebJob, and Easy Auth boundaries..."
+          HEALTH_OK="false"
+          HEALTH_STATUS="unknown"
+          for _ in $(seq 1 30); do
+            STATUS="$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 15 "https://${HOST}/health" || true)"
+            if [ "$STATUS" = "200" ]; then
+              cat /tmp/health.json
+              echo ""
+              HEALTH_STATUS="$(python3 -c 'import json; print(json.load(open("/tmp/health.json", encoding="utf-8")).get("status", "unknown"))' 2>/dev/null || echo "unknown")"
+              if [ "$HEALTH_STATUS" != "healthy" ]; then
+                echo "::warning::App is reachable but /health reported status='${HEALTH_STATUS}'."
+              fi
+              HEALTH_OK="true"
+              break
+            fi
+            sleep 10
+          done
+          if [ "$HEALTH_OK" != "true" ]; then
+            echo "::error::https://${HOST}/health did not return 200."
+            exit 1
+          fi
+
+          WEBJOB_SCHED="$(az rest --method get --url "https://management.azure.com${SITE_ID}/triggeredwebjobs/azbrief-digest-dispatcher?api-version=2023-12-01" --query "properties.settings.schedule" -o tsv | tr -d '\r')"
+          if [ -z "$WEBJOB_SCHED" ]; then
+            echo "::error::Triggered WebJob azbrief-digest-dispatcher is not registered."
+            exit 1
+          fi
+          echo "WebJob azbrief-digest-dispatcher registered (schedule: $WEBJOB_SCHED)"
+
+          API_STATUS="$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "https://${HOST}/api/analyze" || true)"
+          case "$API_STATUS" in
+            301|302|307|308)
+              echo "::error::/api/analyze redirected (${API_STATUS}) to a login page; Easy Auth excludedPaths broke API-key access."
+              exit 1
+              ;;
+          esac
+          echo "/api/analyze unauthenticated probe -> ${API_STATUS}"
+
+          ADMIN_STATUS="$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "https://${HOST}/admin" || true)"
+          if [ "$ADMIN_STATUS" = "200" ]; then
+            echo "::error::/admin returned 200 to an anonymous caller."
+            exit 1
+          fi
+          echo "/admin anonymous probe -> ${ADMIN_STATUS}"
+
+          {
+            echo "### AzBrief App Service Deployment"
+            echo "- **Web App**: \`${AZURE_WEBAPP_NAME}\` (\`https://${HOST}\`)"
+            echo "- **Deployment ID**: \`${DEPLOY_ID}\`"
+            echo "- **Package SHA-256**: \`${PACKAGE_SHA256}\`"
+            echo "- **Health**: \`${HEALTH_STATUS}\`"
+            echo "- **Triggered WebJob**: \`azbrief-digest-dispatcher\` (\`${WEBJOB_SCHED}\`)"
+            echo "- **Main Inbound Default Action**: \`${MAIN_DEFAULT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

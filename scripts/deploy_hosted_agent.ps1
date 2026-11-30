@@ -55,11 +55,21 @@ function Invoke-NativeChecked {
 function Invoke-AzdJson {
     param(
         [Parameter(Mandatory = $true)]
-        [string[]]$ArgumentList
+        [string[]]$ArgumentList,
+
+        # Extension commands (azd ai agent ...) mis-parse --cwd, so they run from the directory.
+        [string]$WorkingDirectory = "",
+
+        [switch]$AllowNotDeployed
     )
 
-    $lines = @(& azd @ArgumentList 2>&1 | ForEach-Object { $_.ToString() })
+    if ($WorkingDirectory) { Push-Location $WorkingDirectory }
+    try { $lines = @(& azd @ArgumentList 2>&1 | ForEach-Object { $_.ToString() }) }
+    finally { if ($WorkingDirectory) { Pop-Location } }
     if ($LASTEXITCODE -ne 0) {
+        if ($AllowNotDeployed -and ($lines -join "`n") -match "(?i)could not be resolved|azd deploy.* first|not[ _]deployed") {
+            return [pscustomobject]@{ status = "not_deployed" }
+        }
         throw "azd $($ArgumentList -join ' ') failed with exit code $LASTEXITCODE"
     }
 
@@ -76,9 +86,8 @@ function Invoke-AzdJson {
 function Get-AgentState {
     param([string]$StagingPath)
 
-    $state = Invoke-AzdJson -ArgumentList @(
+    $state = Invoke-AzdJson -WorkingDirectory $StagingPath -AllowNotDeployed -ArgumentList @(
         "ai", "agent", "show", $Service,
-        "--cwd", $StagingPath,
         "--environment", $Environment,
         "--no-prompt",
         "--output", "json"
@@ -143,15 +152,6 @@ function New-DeploymentStagingDirectory {
     if (-not (Test-Path -LiteralPath $sourceEnvironmentPath -PathType Container)) {
         throw "Configure the explicit named azd environment before creating a deployment workspace."
     }
-    $failureTelemetryNames = @(
-        "AZURE_MONITOR_INGESTION_ENDPOINT", "AZURE_MONITOR_DCR_RULE_ID", "AZURE_MONITOR_DCR_STREAM_NAME"
-    )
-    $configuredTelemetry = @($failureTelemetryNames | Where-Object {
-        -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_, "Process"))
-    })
-    if ($configuredTelemetry.Count -notin @(0, $failureTelemetryNames.Count)) {
-        throw "Failure-log ingestion requires all three explicit endpoint/rule/stream bindings."
-    }
     $stagingPath = Join-Path (
         [System.IO.Path]::GetTempPath()
     ) "azbrief-hosted-deploy-$([guid]::NewGuid().ToString('N'))"
@@ -164,10 +164,23 @@ function New-DeploymentStagingDirectory {
         }
         else {
             New-Item -ItemType Directory -Path $stagingPath | Out-Null
-            $inputs = @(& git -C $repoRoot ls-files -- src hosted_agent_main.py requirements.txt pyproject.toml README.md LICENSE)
-            if ($LASTEXITCODE -ne 0 -or $inputs.Count -eq 0) {
+            $lsFilesArgs = @("-C", $repoRoot, "ls-files", "--cached")
+            if ($AllowDirtyRuntime) {
+                $lsFilesArgs += @("--others", "--exclude-standard")
+            }
+            $lsFilesArgs += @("--", "src", "hosted_agent_main.py", "requirements.txt", "pyproject.toml", "README.md", "LICENSE")
+            $rawInputs = @(& git @lsFilesArgs)
+            if ($LASTEXITCODE -ne 0 -or $rawInputs.Count -eq 0) {
                 throw "The reviewed tracked runtime input list could not be read."
             }
+            $inputs = @(
+                $rawInputs |
+                    Where-Object {
+                        -not $AllowDirtyRuntime -or
+                        (Test-Path -LiteralPath (Join-Path $repoRoot $_) -PathType Leaf)
+                    } |
+                    Sort-Object -Unique
+            )
             foreach ($relative in $inputs) {
                 $destination = Join-Path $stagingPath $relative
                 New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
@@ -186,18 +199,6 @@ function New-DeploymentStagingDirectory {
             param($match)
             "$($match.Groups[1].Value)name: $hostedName$($match.Groups[2].Value)"
         })
-        if ($configuredTelemetry.Count -eq 0) {
-            foreach ($name in $failureTelemetryNames) {
-                $escaped = [regex]::Escape($name)
-                $pattern = '(?m)^[ \t]*-[ \t]*name:[ \t]*' + $escaped +
-                    '[ \t]*\r?\n[ \t]*value:[ \t]*\$\{' + $escaped + '\}[ \t]*(?:\r?\n|$)'
-                if ([regex]::Matches($manifest, $pattern).Count -gt 1) {
-                    throw "The optional failure-log manifest binding is ambiguous: $name"
-                }
-                $manifest = [regex]::Replace($manifest, $pattern, "")
-            }
-            Write-Host "Optional failure-log ingestion is unconfigured; retain stdout/project telemetry without empty DCR bindings."
-        }
         [System.IO.File]::WriteAllText(
             $manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false)
         )
@@ -265,12 +266,13 @@ function Invoke-Doctor {
 
     $arguments = @(
         "ai", "agent", "doctor",
-        "--cwd", $StagingPath,
         "--environment", $Environment,
         "--no-prompt"
     )
     if ($LocalOnly) { $arguments += "--local-only" }
-    Invoke-NativeChecked -FilePath "azd" -ArgumentList $arguments
+    Push-Location $StagingPath
+    try { Invoke-NativeChecked -FilePath "azd" -ArgumentList $arguments }
+    finally { Pop-Location }
 }
 
 if (-not $activateScript) {
@@ -301,6 +303,10 @@ try {
     }
 
     Import-AzdEnvironment
+
+    # The selected azd environment, not a developer's local .env, defines the target project.
+    $env:AZBRIEF_SKIP_DOTENV = "1"
+    if ($env:AZURE_AI_PROJECT_ENDPOINT) { $env:FOUNDRY_PROJECT_ENDPOINT = $env:AZURE_AI_PROJECT_ENDPOINT }
 
     if (-not $FromPackage) {
         $dirtyRuntimePaths = Get-DirtyRuntimePaths

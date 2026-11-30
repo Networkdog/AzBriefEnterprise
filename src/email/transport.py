@@ -1,0 +1,258 @@
+"""Mail transports: shared Logic App Standard HTTP relay and direct Microsoft Graph ``sendMail``.
+
+Supports two enterprise delivery modes behind the same ``send(message)`` contract:
+
+1. **Shared Logic App Standard Relay** (:class:`LogicAppMailTransport`, ``MAIL_LOGIC_APP_URL``):
+   Posts the mail payload to a shared enterprise Logic App Standard ``Request`` trigger
+   (for example ``logic-az01-stg-cloudwiz-msp-mail-01`` in KT shared infrastructure).
+   The SAS callback URL is treated as a secret and never logged or echoed in errors.
+2. **Direct Microsoft Graph** (:class:`GraphMailTransport`):
+   Calls ``POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`` directly with the
+   application's User-Assigned Managed Identity (``Mail.Send``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any, Callable, Optional
+from urllib.parse import quote, urlparse
+
+import httpx
+from structlog import get_logger
+
+logger = get_logger()
+
+GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+MAX_RECIPIENTS = 50
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+class MailTransportError(Exception):
+    """A mail submission failed (never embeds secret callback URLs)."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+    @property
+    def transient(self) -> bool:
+        """Whether one immediate retry has a realistic chance of succeeding."""
+        return self.status_code in _TRANSIENT_STATUS_CODES
+
+
+class LogicAppMailTransport:
+    """Submit mail to a shared Logic App Standard HTTP request trigger."""
+
+    def __init__(
+        self,
+        callback_url: str,
+        audience: Optional[str] = None,
+        timeout_s: float = 60.0,
+        caller_app: str = "azbrief",
+        credential_factory: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        raw = (callback_url or "").strip()
+        if raw.casefold().startswith("@microsoft.keyvault("):
+            raise ValueError(
+                "MAIL_LOGIC_APP_URL is an unresolved Key Vault reference; grant Key Vault "
+                "Secrets User to the User-Assigned Managed Identity and restart the app"
+            )
+        parsed = urlparse(raw)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("The Logic App mail callback URL must be an HTTPS URL")
+        self._callback_url = raw
+        self._audience = (audience or "").strip().rstrip("/") or None
+        self._timeout_s = timeout_s
+        self._caller_app = (caller_app or "azbrief").strip() or "azbrief"
+        self._credential_factory = credential_factory
+        self._credential: Any = None
+
+    @property
+    def host(self) -> str:
+        """Host name of the Logic App workflow, safe for structured logs."""
+        return urlparse(self._callback_url).hostname or ""
+
+    async def _bearer_token(self) -> Optional[str]:
+        if not self._audience:
+            return None
+        if self._credential is None:
+            if self._credential_factory is not None:
+                self._credential = self._credential_factory()
+            else:
+                from src.config import get_azure_credential
+
+                self._credential = get_azure_credential()
+        try:
+            token = await asyncio.to_thread(
+                self._credential.get_token, f"{self._audience}/.default"
+            )
+        except Exception as exc:
+            raise MailTransportError(
+                f"Could not acquire a token for the mail workflow ({type(exc).__name__})"
+            ) from None
+        return str(token.token)
+
+    async def send(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Submit one message to the shared Logic App workflow without leaking SAS URLs."""
+        raw_to = (message.get("recipients") or {}).get("to") or []
+        raw_cc = (message.get("recipients") or {}).get("cc") or []
+        total_recipients = sum(
+            1
+            for entry in [*raw_to, *raw_cc]
+            if isinstance(entry, dict) and str(entry.get("address", "")).strip()
+        )
+        if not (1 <= total_recipients <= MAX_RECIPIENTS):
+            raise MailTransportError(
+                f"Recipient count must be between 1 and {MAX_RECIPIENTS}",
+                400,
+            )
+        content = message.get("content") or {}
+        subject = str(content.get("subject") or "").strip()
+        html_body = str(content.get("html") or "")
+        plain_body = str(content.get("plainText") or "")
+        if not subject or (not html_body.strip() and not plain_body.strip()):
+            raise MailTransportError("Mail subject and body must be non-empty", 400)
+
+        message_id = str(message.get("messageId") or uuid.uuid4().hex)
+        caller = str(message.get("callerApp") or self._caller_app)
+        headers = {
+            "Content-Type": "application/json",
+            "x-azbrief-message-id": message_id,
+            "x-caller-app": caller,
+        }
+        token = await self._bearer_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        body = {
+            **message,
+            "callerApp": caller,
+            "messageId": message_id,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+                response = await client.post(self._callback_url, json=body, headers=headers)
+        except httpx.HTTPError as exc:
+            # httpx exception text can embed the request URL containing the SAS signature.
+            raise MailTransportError(
+                f"Mail workflow request failed ({type(exc).__name__})"
+            ) from None
+
+        if response.status_code not in (200, 201, 202):
+            raise MailTransportError(
+                f"Mail workflow returned HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
+        logger.info(
+            "mail_workflow_accepted",
+            message_id=message_id,
+            caller_app=caller,
+            host=self.host,
+            recipient_count=total_recipients,
+        )
+        return {"id": message_id}
+
+
+class GraphMailTransport:
+    """Send mail directly through Microsoft Graph ``sendMail`` using Managed Identity."""
+
+    def __init__(
+        self,
+        sender_address: str,
+        timeout_s: float = 30.0,
+        credential_factory: Optional[Callable[[], Any]] = None,
+        graph_base_url: str = GRAPH_BASE_URL,
+    ) -> None:
+        sender = (sender_address or "").strip()
+        if not sender or "@" not in sender or any(ch.isspace() for ch in sender):
+            raise ValueError("A valid sender_address is required for Microsoft Graph sendMail")
+        self._sender = sender
+        self._timeout_s = timeout_s
+        self._credential_factory = credential_factory
+        self._credential: Any = None
+        self._send_url = f"{graph_base_url.rstrip('/')}/users/{quote(sender, safe='')}/sendMail"
+
+    async def _bearer_token(self) -> str:
+        if self._credential is None:
+            if self._credential_factory is not None:
+                self._credential = self._credential_factory()
+            else:
+                from src.config import get_azure_credential
+
+                self._credential = get_azure_credential()
+        try:
+            token = await asyncio.to_thread(self._credential.get_token, GRAPH_SCOPE)
+        except Exception as exc:
+            raise MailTransportError(
+                f"Could not acquire a Microsoft Graph token ({type(exc).__name__})"
+            ) from None
+        return str(token.token)
+
+    def _build_graph_payload(self, message: dict[str, Any]) -> dict[str, Any]:
+        sender = str(message.get("senderAddress") or self._sender).strip()
+        if sender.casefold() != self._sender.casefold():
+            raise MailTransportError("Sender address does not match configured sender", 400)
+
+        raw_to = (message.get("recipients") or {}).get("to") or []
+        recipients = [
+            {"emailAddress": {"address": str(entry.get("address", "")).strip()}}
+            for entry in raw_to
+            if isinstance(entry, dict) and str(entry.get("address", "")).strip()
+        ]
+        if not (1 <= len(recipients) <= MAX_RECIPIENTS):
+            raise MailTransportError(
+                f"Recipient count must be between 1 and {MAX_RECIPIENTS}",
+                400,
+            )
+
+        content = message.get("content") or {}
+        subject = str(content.get("subject") or "").strip()
+        html_body = str(content.get("html") or "")
+        plain_body = str(content.get("plainText") or "")
+        if not subject or (not html_body.strip() and not plain_body.strip()):
+            raise MailTransportError("Mail subject and body must be non-empty", 400)
+
+        return {
+            "message": {
+                "subject": subject,
+                "body": {
+                    "contentType": "HTML" if html_body.strip() else "Text",
+                    "content": html_body if html_body.strip() else plain_body,
+                },
+                "toRecipients": recipients,
+            },
+            "saveToSentItems": False,
+        }
+
+    async def send(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Submit one message to Microsoft Graph ``sendMail``."""
+        payload = self._build_graph_payload(message)
+        message_id = uuid.uuid4().hex
+        token = await self._bearer_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "client-request-id": message_id,
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+                response = await client.post(self._send_url, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise MailTransportError(
+                f"Microsoft Graph sendMail request failed ({type(exc).__name__})"
+            ) from None
+
+        if response.status_code not in (200, 202):
+            raise MailTransportError(
+                f"Microsoft Graph sendMail returned HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
+        logger.info(
+            "graph_mail_accepted",
+            message_id=message_id,
+            recipient_count=len(payload["message"]["toRecipients"]),
+        )
+        return {"id": message_id}

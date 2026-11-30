@@ -16,7 +16,7 @@ Do not claim success — it is only success if you actually verified it.
 
 ## Project Overview
 
-AzBrief Enterprise is the enterprise edition of AzBrief and shares the same product identity, analysis core, and mission. It is an **Azure Update Intelligence Agent** for Azure administrators. One Microsoft Foundry **Hosted Agent** owns the complete custom LangGraph harness, tool execution, report-quality loop, and subscriber customization. Six distinct persisted Prompt Agents provide coordination, Resource Graph, Azure MCP, Azure API, report-writing, and quality-review expertise. Container Apps is the control plane: FastAPI/Admin/Archive/MCP, RSS selection, canonical analysis archiving, digest checkpointing, scheduling, and email delivery. It invokes the Hosted Agent through a strict versioned Responses contract and never constructs the analyzer locally.
+AzBrief Enterprise is the enterprise edition of AzBrief and shares the same product identity, analysis core, and mission. It is an **Azure Update Intelligence Agent** for Azure administrators. One Microsoft Foundry **Hosted Agent** owns the complete custom LangGraph harness, tool execution, report-quality loop, and subscriber customization. Five distinct persisted Prompt Agents provide coordination, Resource Graph, Azure API, report-writing, and quality-review expertise. An App Service web app (with a triggered WebJob) is the control plane: FastAPI/Admin/Archive, RSS selection, canonical analysis archiving, digest checkpointing, scheduling, and direct Managed Identity email delivery via Microsoft Graph `sendMail`. It invokes the Hosted Agent through a strict versioned Responses contract and never constructs the analyzer locally or imports `langgraph`.
 It analyzes Azure Update RSS feeds, queries the administrator's actual Azure resources via Resource Graph to assess relevance, evaluates each update on three independent axes — importance (update's inherent significance), impact (effect on the admin's resource environment), and job relevance (fit to the subscriber's role) — generates impact analysis and action items via AI Agent (LangChain/LangGraph), and delivers a consolidated daily digest email. All updates are analyzed without pre-filtering — the email summary displays a compact table with columns for 중요성, 영향도, and 직무연관성 (높음/보통/낮음 badges), and each title links to its detailed analysis below. It aims to provide practical help to Azure administrators who manage diverse roles.
 
 ### Product Identity and Direction
@@ -27,7 +27,7 @@ It analyzes Azure Update RSS feeds, queries the administrator's actual Azure res
 - **Action over notification**: Turn findings into safe, specific procedures, commands, deadlines, and risk warnings instead of merely restating announcements.
 - **Coverage without silent filtering**: Analyze every collected update before deciding its importance, impact, or job relevance so risks and opportunities are not discarded prematurely.
 - **One investigation, role-specific delivery**: Reuse the same evidence while adapting the briefing to each subscriber's responsibility and language.
-- **Enterprise extension, not product divergence**: A Foundry Hosted Agent, governed Prompt Agents, Entra-only access, Container Apps control surfaces, private networking, observability, and durable state extend the original AzBrief mission into regulated environments; they do not replace or redefine it.
+- **Enterprise extension, not product divergence**: A Foundry Hosted Agent, governed Prompt Agents, Entra-only access, App Service control surfaces, private networking, observability, and durable state extend the original AzBrief mission into regulated environments; they do not replace or redefine it.
 - **Trust before autonomy**: Keep evidence traceable, validate executable actions, and fail closed when identity, permissions, or model capabilities are unclear.
 
 > This is a Korean-language project. Email templates and comments are written in **Korean**.
@@ -75,8 +75,8 @@ Plan → Execute → Evaluate → (sufficient → Report | partial → Revise �
 - **LLM-assisted tool repair**: On tool failure, the Resource Graph specialist repairs KQL and the coordinator repairs other tool arguments, with bounded retries and a circuit breaker. Never fall back across specialist roles; use deterministic builder/rule recovery or preserve a gap instead
 - **Multi-turn output recovery**: If LLM hits output token limit, inject meta-message ("Resume directly — no apology, no recap") and retry up to 3 times
 - **Error withholding**: Recoverable errors (prompt-too-long, max-output-tokens) are not surfaced to callers until recovery is attempted. Surface only if recovery fails
-- **Graceful degradation**: If Resource Graph, Azure MCP, or Azure API evidence fails, preserve an explicit `partial` gap and reduce confidence. Missing specialist evidence never becomes confirmed absence and never falls back to a general-purpose Prompt Agent
-- **Wall-clock run budget**: `RunDeadline` (`run_time_budget_s`, default 39600s = 11h) stays an hour under the Container Apps Job `replicaTimeout`, so the control-plane run stops dispatching new Hosted Agent requests, defers leftover updates, and commits only the contiguous completed watermark. Set to `0` to disable
+- **Graceful degradation**: If Resource Graph or Azure API evidence fails, preserve an explicit `partial` gap and reduce confidence. Missing specialist evidence never becomes confirmed absence and never falls back to a general-purpose Prompt Agent
+- **Wall-clock run budget**: `RunDeadline` (`run_time_budget_s`, default 39600s = 11h) leaves headroom before a platform restart (plan maintenance, redeploy) ends the WebJob, so the control-plane run stops dispatching new Hosted Agent requests, defers leftover updates, and commits only the contiguous completed watermark. Set to `0` to disable
 - **Incremental checkpoint**: analyses complete out of order under concurrency, so only the **contiguous prefix** of finished updates may be committed (`_WatermarkCursor` in `src/orchestrator.py`) — committing the newest finished update would permanently skip the unfinished gaps behind it. The watermark is persisted to a blob (`src/services/checkpoint.py`) once the run completes
 
 ### Context Management
@@ -92,7 +92,7 @@ Plan → Execute → Evaluate → (sufficient → Report | partial → Revise �
 - **SSRF protection**: Allowed domains whitelist for URL fetching (`azure.microsoft.com`, `learn.microsoft.com`)
 - **Input validation**: Pydantic schemas on all tool inputs; JSON parsing with multi-strategy fallback
 - **Prompt injection defense**: Tool results from external sources are treated as untrusted; system prompt instructs the agent to flag suspicious patterns
-- **API key validation**: Optional compatibility behavior for `/api/*`; `/mcp` always fails closed when `API_KEY` is unset and validates it before parsing MCP payloads
+- **API key validation**: Optional compatibility behavior for `/api/analyze` (`X-API-Key`)
 - **Rate limiting**: Per-IP rate limiting middleware to prevent abuse
 - **Action verification modes**: `ActionItemVerifier` marks non-mutating evaluation work as `advisory_review`; missing CLI/rollback may warrant caution but is not an execution risk. Commands and state-changing Portal procedures remain fail-closed and an unsafe command is withheld
 
@@ -102,10 +102,8 @@ Tools follow a self-contained module pattern:
 
 - Each tool inherits `BaseTool` from LangChain with `name`, `description`, `args_schema`
 - Tools are the bridge between LangGraph agent and Azure SDK services
-- Read-only tools (doc search, resource queries) can run in parallel during planning phase
-- Write/mutation tools are executed serially
-- Tool concurrency: `partition_tool_calls()` groups consecutive safe tools into parallel batches, unsafe tools into serial batches. If `isConcurrencySafe()` throws → fail-closed (serial)
-- Tool concurrency: planning-phase tools run independently; execution-phase tools run via `asyncio.gather` with error isolation per task
+- Read-only tools (doc search, resource queries) run independently during planning and via `asyncio.gather` with per-task error isolation during execution
+- Write/mutation tools are prohibited in evidence collection (`WRITE_TOOL_NAMES` fail-closed)
 
 ### Specialist Prompt Agent Team
 
@@ -113,19 +111,18 @@ Tools follow a self-contained module pattern:
 |------------|---------|---------|
 | **Coordinator** | Microsoft Learn-first planning, specialist reconciliation, bounded task revision | `_planning_node`, `_revise_tasks_node` |
 | **Resource Graph** | Restricted-dialect KQL authoring, schema probing, result interpretation, KQL repair | parallel specialist pass, `_fix_tool_args`, `ResourceGraphQueryFixer` |
-| **Azure MCP** | Read-only tenant inventory, Resource Health, and Advisor through the managed MCP connection | parallel specialist pass |
-| **Azure API** | ARM, Policy, Health, Advisor, Activity Log, Cost Management, and Billing evidence | parallel specialist pass |
+| **Azure API** | ARM, Policy, Health, Advisor, Cost Management, and Billing evidence | parallel specialist pass |
 | **Report Writer** | Final structured report, output recovery, subscriber language/role customization | `_report_node`, `customize_for_subscriber` |
 | **Quality Reviewer** | Evidence-completeness verdict, G-Eval, bounded correction feedback, action safety | `_evaluation_node`, `GEvalJudge`, `ActionItemVerifier` |
 
-`Settings.foundry_agent_for_role()` accepts only explicit specialist names. Production Hosted execution requires all six specialist roles to resolve to **distinct** Agent names (`has_complete_specialist_roster`); unknown former settings are ignored and do not satisfy readiness. Agent definitions use `AIProjectClient.agents`; runtime invocation uses the project-scoped Responses API. The app never constructs a direct Azure OpenAI/OpenAI chat-completions client.
+`Settings.foundry_agent_for_role()` accepts only explicit specialist names. Production Hosted execution requires all five specialist roles to resolve to **distinct** Agent names (`has_complete_specialist_roster`); unknown former settings are ignored and do not satisfy readiness. Agent definitions use `AIProjectClient.agents`; runtime invocation uses the project-scoped Responses API. The app never constructs a direct Azure OpenAI/OpenAI chat-completions client.
 
 ### Memory & Caching
 
 - **Session memoization**: `get_settings()` via `@lru_cache`, `get_resource_summary()` with 5-min TTL thread-safe cache
 - **KQL knowledge persistence**: Discovered schemas and successful queries stored in `kql_knowledge_base.json` and loaded lazily
-- **Hosted writable state**: The code package under `/app` is read-only. `src/hosted_agent.py` sets `AZBRIEF_DATA_DIR=$HOME/.azbrief` before loading history/pattern stores; those optimization writes are best-effort and must never discard a completed analysis
-- **Lazy module loading**: Heavy imports (`langchain`, `openai`, Azure SDKs) deferred via `__getattr__` in `__init__.py`
+- **Hosted writable state**: The code package under `/app` is read-only. `src/hosted_agent.py` sets `AZBRIEF_DATA_DIR=$HOME/.azbrief` so KQL knowledge writes stay best-effort and never discard a completed analysis
+- **Lazy module loading**: Heavy imports (`langchain`, `openai`, Azure SDKs) deferred via `__getattr__` in `__init__.py`; shared domain models live in `src/agent/models.py` so the App Service control plane never loads `langgraph`
 
 ---
 
@@ -135,16 +132,17 @@ Tools follow a self-contained module pattern:
 |------|-----------|
 | Language | Python 3.10+ |
 | AI Framework | `langchain-core`, `langgraph`, `azure-ai-projects` 2.5+ |
-| AI Runtime | Microsoft Foundry Hosted Agent + persisted Prompt Agents |
-| Web/MCP Framework | FastAPI + Uvicorn + MCP Python SDK v2 |
+| AI Runtime | Microsoft Foundry Hosted Agent + 5 persisted Prompt Agents |
+| Web Framework | FastAPI + Uvicorn |
 | Settings | pydantic-settings (`.env` → `Settings` class) |
-| Logging | structlog (JSON structured logging) |
-| Azure SDKs | `azure-identity`, `azure-mgmt-resourcegraph`, `azure-mgmt-costmanagement`, `azure-communication-email`, `azure-monitor-query` |
+| Logging | structlog (JSON structured logging + Application Insights error telemetry) |
+| Azure SDKs | `azure-identity`, `azure-mgmt-resourcegraph`, `azure-mgmt-costmanagement` |
 | HTTP | httpx (async) |
 | HTML Parsing | BeautifulSoup4 with `html.parser` (stdlib, **NOT** lxml) |
-| IaC | Bicep (`infra/main.bicep`) |
+| IaC | Bicep (`infra/appservice/main.bicep`) |
 | CI/CD | GitHub Actions |
-| Container | Container Apps: Docker `python:3.11-slim`; Hosted Agent: `python_3_13` remote build |
+| Runtime | App Service Linux `PYTHON|3.12` (zip deploy, dependencies vendored) with a triggered WebJob; Hosted Agent: `python_3_13` remote build |
+| Mail | Managed Identity direct HTTP POST → Microsoft Graph `sendMail` (`MAIL_ENABLED=true`); neither Azure Communication Services nor Logic App Standard is needed |
 
 ---
 
@@ -155,13 +153,13 @@ AzBrief/
 ├── src/                          # Main application package
 │   ├── __init__.py               # Version
 │   ├── config.py                 # pydantic-settings (env → Settings)
-│   ├── main.py                   # Container Apps control plane (API + /admin + /mcp)
-│   ├── mcp_server.py             # Authenticated MCP Streamable HTTP tools
+│   ├── main.py                   # App Service control plane (API + /admin + /archive)
 │   ├── hosted_agent.py           # Foundry Hosted Agent entry point; full analysis runtime
-│   ├── scheduler.py              # Container Apps Job control-plane entry point
+│   ├── scheduler.py              # App Service triggered WebJob control-plane entry point
 │   ├── agent/                    # LangGraph agent, tools, prompts
+│   │   ├── models.py             # Shared Pydantic domain models & retirement countdowns
 │   │   ├── analyzer.py           # Plan-Execute-Evaluate state machine
-│   │   ├── hosted_client.py      # Container Apps → Hosted Agent proxy
+│   │   ├── hosted_client.py      # App Service → Hosted Agent proxy
 │   │   ├── hosted_contract.py    # Strict versioned analysis/customization/evaluation contract
 │   │   ├── tools.py              # Tool definitions (LangChain BaseTool)
 │   │   ├── context_store.py      # Addressable store for oversized tool results
@@ -181,24 +179,32 @@ AzBrief/
 │   │   ├── __init__.py           # LanguageSpec, register_language(), fallback chain
 │   │   └── labels/               # UI label bundles, one module per language
 │   ├── rss/                      # Azure Update RSS parser
-│   ├── email/                    # EmailService + HTML templates
-│   ├── admin/                    # Admin console
-│   │   ├── auth.py               # EasyAuth principal parsing + allow-list (fail-closed)
-│   │   ├── page.py               # Server-rendered console HTML (nonce CSP)
-│   │   └── router.py             # /admin + /api/admin/* routes
-│   ├── archive/                  # Immutable analysis contract + reader auth/API/browser
+│   ├── ui/                       # Externalized web templates, CSS/JS assets, Easy Auth parser
+│   │   ├── __init__.py           # Font/CSP policy (font-src 'self'), cached asset/template loader
+│   │   ├── auth.py               # Shared Easy Auth principal extraction (Admin & Archive)
+│   │   ├── assets/               # base/admin/archive .css, .js, icons.html
+│   │   └── templates/            # admin.html, archive.html
+│   ├── email/                    # EmailService, HTML templates, assets/*.css, Graph sendMail transport
+│   ├── admin/                    # Admin console (auth, configuration, readiness, thin page adapter, router)
+│   ├── archive/                  # Immutable analysis contract + reader auth/API/thin page adapter
 │   ├── orchestrator.py           # Orchestrated digest runs
 │   ├── services/                 # Azure SDK service classes (data access only)
-│   │   └── checkpoint.py         # Durable digest checkpoint (blob / file / inert)
+│   │   ├── blob_client.py        # Shared Entra-authenticated conditional ETag Blob REST helper
+│   │   ├── checkpoint.py         # Durable digest checkpoint (blob / file / inert)
+│   │   ├── admin_config.py       # Mutable Admin config store (blob / file / inert)
 │   │   └── archive.py            # Immutable archive backends (blob / file / inert)
-├── scripts/                      # Local test CLI + Foundry agent provisioning
-│   ├── quality_campaign.py       # Frozen period, A/A, holdout, layered release gates
-├── infra/                        # IaC
-│   ├── azbrief-enterprise-deploy.json # ARM template (Deploy button) — compiled output
-│   ├── enterprise/main.bicep          # Source of truth — edit here, then compile
-│   └── enterprise/modules/            # Bicep modules inlined into the compiled template
+├── scripts/                      # App Service deploy/preflight/package, GitHub OIDC, Foundry & eval CLIs
+│   ├── deploy_appservice.ps1     # One-shot App Service preflight + Bicep + vendored zip deploy + verify
+│   ├── preflight_appservice.py   # Read-only offline & live validator (VNet, Linux Plan, KV RBAC, Foundry)
+│   ├── provision_appservice_platform.ps1 # Dev/POC shared foundation provisioner
+│   ├── setup_github_actions.ps1  # Passwordless GitHub OIDC & repository variable bootstrapper
+│   ├── package_appservice.py     # Deterministic Linux-wheel & WebJob zip packager
+│   └── quality_campaign.py       # Frozen period, A/A, holdout, layered release gates
+├── infra/                        # IaC (App Service only)
+│   └── appservice/               # main.bicep, main.json, platform.bicep, modules/
+├── appservice/                   # startup.sh + triggered WebJob packaged into the zip
 ├── .github/
-│   ├── workflows/                # CI (lint/test/bicep drift) + Container App CD
+│   ├── workflows/                # CI (ci.yml), App Service CD (deploy-appservice.yml), report-quality.yml
 │   └── skills/                   # Domain-specific Copilot skills
 │       ├── kql-resource-graph/   # KQL query writing & debugging
 │       ├── azure-service-integration/  # Adding new Azure services
@@ -207,7 +213,6 @@ AzBrief/
 │       ├── report-evaluation/    # G-Eval LLM-as-a-Judge methodology
 │       └── language-naturalness/ # Per-language (ko/en/ja) phrasing audit
 ├── hosted_agent_main.py         # Root bootstrap referenced by azure.yaml
-├── Dockerfile
 ├── azure.yaml                    # Hosted Agent direct-code deployment
 ├── .agentignore                  # Hosted Agent package exclusions
 ├── pyproject.toml
@@ -219,65 +224,93 @@ AzBrief/
 
 ## Deployment Topology
 
-This repository ships **one** topology. There is no Automation Account, no Function App and
-no fat wheel. Analysis runs in a Foundry Hosted Agent; Container Apps hosts only control-plane
-surfaces and the scheduled digest driver.
+This repository ships **one** topology: Azure App Service. There is no Automation Account, no
+Function App, no Container Apps, no container registry, no separate Azure MCP container Web App,
+and no Logic App Standard resource. Analysis runs in a Foundry Hosted Agent; a Linux Python web app
+hosts the control-plane surfaces and a **triggered WebJob** inside the same site drives the
+scheduled digest. Mail leaves directly from the web app / WebJob Managed Identity to Microsoft
+Graph `sendMail`. The shared App Service Plan, Storage Account, Key Vault and Foundry
+account/project are assumed to exist; `infra/appservice/main.bicep` only references them as `existing`.
 
 ```
-Container Apps Job (cron)  ──  python -m src.scheduler
+App Service triggered WebJob (every 5 min)  ──  python -m src.scheduler
   -> Foundry Hosted Agent (one full analysis per update)
-    -> Azure Communication Services
+    -> Microsoft Graph sendMail (Managed Identity Mail.Send)
 Foundry Hosted Agent  ──  python hosted_agent_main.py → src/hosted_agent.py
   -> LangGraph Plan-Execute-Evaluate-Report
-  -> six persisted specialist Prompt Agents
-    -> Resource Graph + Azure MCP + Azure API evidence in parallel
+  -> five persisted specialist Prompt Agents
+    -> Resource Graph + Azure API evidence in parallel
     -> Coordinator planning, Report Writer, Quality Reviewer + bounded correction
     -> Microsoft Learn MCP first; Web Search only as coordinator supplementary research
-    -> read-only Azure MCP Server on a separate Container App for tenant evidence
-Container App  ──  uvicorn src.main:app  (orchestrator API + /admin + /archive + /mcp)
+App Service web app  ──  bash startup.sh -> uvicorn src.main:app  (API + /admin + /archive)
 ```
 
-Template: `infra/azbrief-enterprise-deploy.json`, **compiled from**
-`infra/enterprise/main.bicep` — never hand-edit the JSON:
+Deploy with **`scripts/deploy_appservice.ps1`** (one shot: Entra app, API-key secret, Bicep,
+optional Foundry agents, zip package, verification). The package is built by
+`scripts/package_appservice.py`: `src/`, `requirements.txt`, `startup.sh` and the WebJob under
+`App_Data/jobs/triggered/azbrief-digest-dispatcher` (LF endings and the execute bit are set
+explicitly — a Windows zip would otherwise lose both and Kudu would refuse the script).
+**There is no Oryx build**: Oryx would serve the app from an extracted `/tmp/<uid>` copy (wwwroot keeps
+only `output.tar.zst`), so the WebJob under `/home/site/wwwroot/App_Data` would find no code, and its
+build outlives the front-end timeout. The packager vendors the Linux wheels of `requirements.txt` into
+`.python_packages/lib/site-packages` (pip with Linux environment markers — a Windows host would try
+to resolve `pywin32`), `SCM_DO_BUILD_DURING_DEPLOYMENT=false`, and `startup.sh`/`run.sh` set `PYTHONPATH`.
+Linux WebJobs additionally need `WEBSITE_SKIP_RUNNING_KUDUAGENT=false` and Always On.
 
-```bash
-az bicep build --file infra/enterprise/main.bicep --outfile infra/azbrief-enterprise-deploy.json
-```
-
-CI fails when the compiled template drifts from the Bicep source, because the Deploy button
-points at the JSON.
-
-The job runs the **same control-plane image** as the app with a different entry point. Neither
+The WebJob and the web app ship in **one package** and share the managed identity. Neither
 constructs `AzureUpdateAnalyzer`; both use `HostedAgentAnalyzer`, which requires
-`FOUNDRY_PROJECT_ENDPOINT` + `FOUNDRY_HOSTED_AGENT_NAME` and has no local fallback. A run is
-bounded by `replicaTimeout` (12 h default, 7 days max), while each remote analysis has
-`FOUNDRY_HOSTED_AGENT_TIMEOUT_S` (1800 s default). `RUN_TIME_BUDGET_S` stays an hour below the
-job timeout so leftover updates are deferred. `replicaRetryLimit` is **0** because a failed
-execution did not advance the checkpoint and the next schedule safely re-covers the window.
+`FOUNDRY_PROJECT_ENDPOINT` + `FOUNDRY_HOSTED_AGENT_NAME` and has no local fallback. A triggered
+WebJob has no hard wall-clock limit (only `WEBJOBS_IDLE_TIMEOUT` for output-less runs), but a
+platform restart ends it, so `RUN_TIME_BUDGET_S` makes leftover updates deferred before that.
+A failed run is **not** retried: it did not advance the checkpoint and the next dispatcher tick
+safely re-covers the window.
 
-The Job cron is a lightweight dispatcher (`scheduleDispatcherCronExpression`, five minutes by
-default), not the digest schedule itself. It merges the protected deployment cron from
-`SCHEDULE_CRON_EXPRESSION` with Admin-managed daily UTC times in `admin-config.json`, then claims
-one due occurrence with an ETag-protected lease before constructing the analysis runtime. Admin
-manual runs use a bounded `RunSelection` (checkpoint/date range/recent count/Update ID/Update URL),
-allow at most 100 targets, and never advance the scheduled digest checkpoint. Admin manual runs
-default to `send_email=false`; delivery is explicit, and `dry_run=true` cannot request email.
-Run diagnostics expose only the safe `RunRecord` projection. Console-managed subscribers may be
-updated with ETag protection, while deployment subscribers remain immutable and cannot be shadowed.
+The WebJob `settings.job` schedule (`0 */5 * * * *`, six-field NCRONTAB) is a lightweight
+dispatcher, not the digest schedule itself. With `SCHEDULE_DISPATCH_ENABLED=true` it merges the
+protected deployment cron from `SCHEDULE_CRON_EXPRESSION` with Admin-managed daily UTC times in
+`admin-config.json`, then claims one due occurrence with an ETag-protected lease before
+constructing the analysis runtime. Admin manual runs use a bounded `RunSelection`
+(checkpoint/date range/recent count/Update ID/Update URL) and never
+advance the scheduled digest checkpoint. Admin manual runs default to `send_email=false`; delivery
+is explicit, and `dry_run=true` cannot request email. Run diagnostics expose only the safe
+`RunRecord` projection. Console-managed subscribers may be updated with ETag protection, while
+deployment subscribers remain immutable and cannot be shadowed.
 
-The checkpoint lives in `src/services/checkpoint.py`: a blob in the state storage account,
-read at run start and advanced **after** a run completes. Two invariants keep it safe — only
-the contiguous-prefix watermark is ever stored, and `advance()` refuses to move backwards
-(ETag `If-Match` guards the race). A failure to read or write is swallowed: not advancing
-repeats a window, while failing the run would lose the digest.
+**Mail.** `EmailService` supports two enterprise transports (`src/email/transport.py`):
+(1) `LogicAppMailTransport` (`MAIL_LOGIC_APP_URL` resolved from Key Vault `shared-mail-relay-callback-url`)
+which posts to the shared multi-tool Logic App Standard workflow (`logicapp/send-mail/workflow.json` on a
+dedicated `WS1` plan, usable by AzBrief and other KT MSP tools without granting `Mail.Send` to each app);
+(2) `GraphMailTransport` (`MAIL_ENABLED=true` without `MAIL_LOGIC_APP_URL`) which posts directly to
+`POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` using the Managed Identity (`Mail.Send`).
+When `MAIL_ENABLED=false`, reports print to the console. Never reintroduce `azure-communication-email`
+or Consumption Logic Apps (`Microsoft.Logic/workflows` is denied by KT policy).
 
-Blob access goes through the REST API over httpx with an Entra token rather than
-`azure-storage-blob` — the store touches the blob twice per run, which does not justify the
-SDK and its transitive dependencies.
+**Browser Auth (`AUTH_PROVIDER`).** Supports both `entra` (`authsettingsV2` Easy Auth with `excludedPaths`
+`['/health', '/api/health', '/api/analyze']`) and `password` (built-in KT operator sign-in `/login` backed
+by a salted OWASP `scrypt` verifier `ADMIN_PASSWORD_HASH` or Key Vault `ADMIN_PASSWORD`, with fail-closed
+`HTTP 503` when `@Microsoft.KeyVault(...)` is unresolved, per-IP brute-force lockout, and Same-Origin CSRF checks).
 
-Canonical analysis versions live in the separate private `azbrief-archive` container. One
-analysis version is one create-only Block Blob plus search metadata in the same PUT. Container
-Apps stores the pre-subscriber `AnalysisResult` after the Hosted response and before digest/email
+**Secrets and identity.** One user-assigned identity serves the web app and the WebJob
+(`AZURE_CLIENT_ID`). Secrets (`API_KEY` and the Entra client secret) are Key Vault references
+resolved through `keyVaultReferenceIdentity`; the secrets themselves are written through the Key
+Vault ARM resource only when a value is supplied. Data-plane roles are scoped strictly to the
+single `azbrief` blob container, the vault (`Key Vault Secrets User`) and the Foundry account
+(`Foundry User`) — never account- or subscription-wide. App setting names must match `Settings`
+fields (`tests/test_appservice_deployment.py` enforces it).
+
+**One instance.** `numberOfWorkers: 1`: the run store and rate limiter are in process memory.
+App Service front ends append the client port to `X-Forwarded-For`; `RateLimiter` strips it.
+
+**Unified Blob container (`azbrief`).** Checkpoint (`state/checkpoint.json`), Admin config
+(`state/admin-config.json`), automatic run state (`state/automatic-run-state.json`), and immutable
+canonical Archive versions (`entries/<archive_id>.json`) share one private `azbrief` container via
+`BlobHttpClient` (`src/services/blob_client.py`) over httpx with Entra tokens rather than
+`azure-storage-blob`. Only the contiguous-prefix watermark is ever stored in the checkpoint, and
+`advance()` refuses to move backwards (`If-Match` ETag guards races).
+
+Canonical analysis versions live under `entries/` in the private `azbrief` container. One
+analysis version is one create-only Block Blob plus search metadata in the same PUT. The App
+Service control plane stores the pre-subscriber `AnalysisResult` after the Hosted response and before digest/email
 or checkpoint progress. If a configured archive write fails, the run fails closed and does not
 send or advance. Subscriber names, email addresses, customized reports, Blob URLs and credentials
 never enter the archive document or API response. Schema v1 freezes nested update, report, resource,
@@ -285,8 +318,7 @@ action, and reference contracts, so new runtime fields require an explicit schem
 Job relevance is subscriber-personalized delivery context and is deliberately excluded from Archive
 documents, metadata, query filters, list rows, and detail views; it remains available in email output.
 Metadata truncation is marked and falls back to the full document during listing; Storage bearer
-tokens are sent only to validated Azure Blob container endpoints. The Hosted Agent's bounded local JSONL history
-is planning memory, not the browser archive source of truth.
+tokens are sent only to validated Azure Blob container endpoints.
 The Archive detail renderer must preserve the email narrative's restricted Markdown structure,
 including `> **Term**:` concept boxes, while constructing DOM nodes without `innerHTML`. A Markdown
 feature added to email requires the matching safe Archive rendering path and behavior coverage.
@@ -298,32 +330,40 @@ sequence of headings, controls, and tables with ambiguous ownership.
 Keep management-table action columns first so mobile operators can reach commands without first
 scrolling horizontally through secondary data.
 
-#### Network isolation (`networkIsolationMode`)
+#### Networking (KT & Enterprise Profile)
 
-| Mode | What it does |
-|------|--------------|
-| `vnetInjection` (**default**) | Foundry `networkInjections` (`scenario: 'agent'`) into a `/24` subnet delegated to `Microsoft.App/environments`, Container Apps workload-profile environment on a second delegated subnet, private endpoints + private DNS for Foundry, Key Vault and the state storage account, all switched to `publicNetworkAccess: 'Disabled'` |
-| `perimeter` | Network Security Perimeter around the Foundry account, Key Vault, Log Analytics and the state storage account, plus an `NSPAccessLogs` diagnostic setting. Defaults to `Learning` (Transition) mode |
-| `public` | Public endpoints; Entra auth, the API key and `allowedIpRanges` are the only boundary. Evaluation use only |
+The shared App Service Plan, VNet/subnets, Storage, Key Vault and Foundry resources are owned by the
+platform team, so network isolation is theirs; AzBrief adapts to it without mutating shared networks:
 
-Constraints that are easy to get wrong:
-- **Network injection is create-time only.** A Foundry account deployed as `public` cannot be
-  moved to `vnetInjection` — the account has to be deleted *and purged* first. That
-  irreversibility is why `vnetInjection` is the default.
-- The agent subnet must be RFC1918 and **exclusive to one Foundry account**.
-- `internalIngressOnly: true` does not break the schedule (the job calls Foundry directly
-  instead of the app ingress), but it makes `/admin`, `/api/*`, and `/mcp` VNet-only.
-- Container Apps and Communication Services are **not** NSP-onboarded, so `perimeter` mode
-  leaves them on ingress IP restrictions plus the API key.
+- `virtualNetworkSubnetResourceId` connects regional VNet integration to a pre-created subnet
+  delegated to `Microsoft.Web/serverFarms`. `routeAllOutboundTraffic` defaults to `true`
+  (`vnetRouteAllEnabled: true`) so **both** Private Endpoints (Blob Storage, Key Vault, Foundry) and
+  internet outbound (RSS, Microsoft Learn) route through the integrated VNet. Optional
+  `customDnsServers` sets custom DNS forwarders.
+- `inboundAccessMode` defaults to `SelectedNetworks` (`publicNetworkAccess: 'Enabled'` +
+  `ipSecurityRestrictionsDefaultAction: 'Deny'`), allowing only `allowedSubnetResourceIds` (subnets
+  with `Microsoft.Web` service endpoint enabled) and `allowedIpRanges` (approved CIDRs; single IPv4
+  entries normalize to `/32`). `scmUseMainIpRestrictions` defaults to `true` so SCM (`*.scm.azurewebsites.net`)
+  is protected identically unless dedicated `scmAllowedSubnetResourceIds` / `scmAllowedIpRanges` are set.
+- `scripts/preflight_appservice.py --live` verifies the Linux plan, `Microsoft.Web/serverFarms`
+  delegation, `Microsoft.Web` client subnet service endpoints, CIDR syntax, and Key Vault RBAC before
+  any ARM write.
+- In `appservice/startup.sh` and the WebJob `run.sh`, `/home/site/wwwroot/.python_packages/lib/site-packages`
+  **must precede** `$PYTHONPATH` so pre-installed Oryx packages never mix with vendored binary wheels
+  (`pydantic_core`). In `scripts/package_appservice.py`, zip `date_time` is derived deterministically
+  from each file's SHA-256 (`_content_date_time`) because KuduSync compares `(size, mtime)` and would
+  otherwise skip same-byte-length updates under a constant timestamp.
+- Key Vault secrets are written through ARM (management plane), so a private-data-plane-only vault
+  still accepts them.
 
 ### Foundry Agent Service runtime
 
-The Container App and scheduler use `Settings.use_hosted_agent`, which is true only when both
+The web app and the WebJob scheduler use `Settings.use_hosted_agent`, which is true only when both
 `FOUNDRY_PROJECT_ENDPOINT` and `FOUNDRY_HOSTED_AGENT_NAME` are set. Missing configuration,
 an inactive Hosted Agent version, an invalid contract, or an endpoint failure fails closed;
 the control plane never imports a local analysis fallback. Inside `src/hosted_agent.py`,
-non-reserved `AZBRIEF_PROMPT_*` aliases populate the six specialist Prompt Agent roles and
-explicitly clear `foundry_hosted_agent_name` to prevent recursive self-invocation. All six
+non-reserved `AZBRIEF_PROMPT_*` aliases populate the five specialist Prompt Agent roles and
+explicitly clear `foundry_hosted_agent_name` to prevent recursive self-invocation. All five
 roles must resolve to distinct Agent names; an incomplete or duplicate roster fails closed.
 
 The Foundry project endpoint does not serve chat completions. Never point an inference client
@@ -332,8 +372,7 @@ models, standing instructions, strict output formats, FunctionTool declarations,
 managed tools, guardrails, and memory belong to Prompt Agent definitions. The Plan-Execute-
 Evaluate state machine and FunctionTool implementations are application-owned **inside the
 Hosted Agent sandbox**. Planning tools use an allow-listed JSON request bridge; Resource Graph
-and Azure API specialist FunctionTools use the native Responses function-call loop. The Azure
-MCP specialist has only the managed read-only MCP connection and no local ARM fallback.
+and Azure API specialist FunctionTools use the native Responses function-call loop.
 Client-side `bind_tools()` alone is not a Prompt Agent tool attachment.
 
 Prompt Agent definitions use immutable Agent versions (`AIProjectClient.agents.create_version`),
@@ -349,40 +388,19 @@ Never reintroduce `azure-ai-agents`, threads/runs, mutable `create_agent`/`updat
 Evidence responsibilities are disjoint. The Coordinator must query Microsoft Learn first and
 may use Web Search only when Learn cannot establish a needed public fact; never send tenant
 payloads, secrets, or personal data to Web Search. The Resource Graph specialist owns KQL,
-schema probes, empty-filter correction, and result interpretation. The Azure MCP specialist
-uses only the Entra-authenticated read-only Azure MCP Server for its supported live tenant
-state. The Azure API specialist owns read-only ARM, Policy, Health, Advisor, Activity Log,
-Cost Management, and Billing calls. Failures remain explicit gaps and never cross-fallback to
-another specialist.
-
-The Azure MCP Server is a separate Container App defined under `infra/azure-mcp-server`.
-It pins the verified official `3.0.0-beta.38` image through the `azureMcpImage` Bicep
-parameter; never use `latest` in the production template. Upgrade that parameter only after
-validating direct tool schemas and a live read-only inventory call. It runs in `all` mode
-restricted to the `group`, `resourcehealth`, and
-`advisor` namespaces with `--read-only`, keeps incoming Entra authentication enabled, and
-uses its own managed identity with subscription `Reader` only. This exposes direct namespace
-tools instead of the dynamic `azure` proxy. The Hosted Agent injects the exact tenant GUID and
-configured target subscription GUID into every Azure MCP and Azure API specialist request, and
-the Azure MCP standing instruction forbids the literal value `default`; remote leaf tools
-otherwise treat it as a tenant display name and reject the call.
-Never add a dangerous authentication or elicitation bypass, Contributor, Key Vault secret,
-or storage data-plane role to this server. The Foundry project managed identity receives only
-the MCP Entra application role needed to call it.
+schema probes, empty-filter correction, and result interpretation. The Azure API specialist owns
+read-only ARM, Policy, Health, Advisor, Cost Management, and Billing calls. Failures remain
+explicit gaps and never cross-fallback to another specialist.
 
 Hosted Agent source deploys separately through `azure.yaml` with `codeConfiguration` and
 `azd deploy azbrief-analysis-hosted --no-prompt`; Foundry performs the remote build and creates
-an immutable version. ARM/Bicep creates the account, project, model, and Container Apps control
-plane but cannot create these data-plane versions. The Hosted Agent has its own Entra identity;
-grant tenant/subscription evidence permissions to that principal, not the Container Apps UAMI.
+an immutable version. ARM/Bicep creates the web app, identity and role assignments but cannot create these
+data-plane versions. The Hosted Agent has its own Entra identity;
+grant tenant/subscription evidence permissions to that principal, not the web app's UAMI.
 Subscription Reader does not grant Azure Billing hierarchy access. Assign Billing Reader (or an
 equivalent read-only billing role) to the Hosted Agent identity at the relevant billing account
 scope when `list_billing_accounts` or `list_billing_profiles` is required. A 403 or an unsupported
 agreement type remains an explicit Azure API specialist gap.
-
-The Container App mounts an MCP Python SDK v2 stateless Streamable HTTP server at `/mcp`.
-It exposes only recent-update listing, full Hosted Agent analysis, and recent digest status.
-MCP validates `X-API-Key` before parsing requests and returns 503 when `API_KEY` is unset.
 
 ---
 
@@ -446,7 +464,7 @@ python -m scripts.test_local resources               # View resource summary
 
 ### Foundry agent provisioning
 
-The ARM template outputs the six specialist Agent names but cannot create the Agents — they
+The ARM template outputs the five specialist Agent names but cannot create the Agents — they
 live in the project's data plane. Hosted execution stays unavailable until role-scoped
 FunctionTools, managed MCP tools, strict evidence schemas, and instructions pass the read-only
 roster check.
@@ -454,7 +472,7 @@ roster check.
 
 ```bash
 python -m scripts.provision_foundry_agents --dry-run   # print instructions, no project needed
-python -m scripts.provision_foundry_agents             # create/update all six specialists
+python -m scripts.provision_foundry_agents             # create/update all five specialists
 python -m scripts.provision_foundry_agents --roles resource_graph azure_api
 python -m scripts.provision_foundry_agents --check      # names + instructions + required tools
 python -m scripts.provision_foundry_agents --delete    # tear the roster down
@@ -465,18 +483,14 @@ server URL and serializing `allowed_tools` as `{"tool_names": [...]}`. Roster
 drift checks canonicalize those service representations before comparing them;
 do not replace that semantic comparison with raw payload equality.
 
-Base runtime instructions live in `RUNTIME_AGENT_INSTRUCTIONS`; evidence-specialist instructions
-are derived from `SPECIALIST_PROMPTS` by cutting at the runtime context marker. Every domain document
-under `.github/skills/*/SKILL.md` that contributes runtime behavior has one bounded
-`Foundry Runtime Guidance` section. `scripts/provision_foundry_agents.py` loads only those
-sections and appends a role-scoped set to each immutable Prompt Agent definition; never inject
-the full developer-oriented Skill body. A runtime-section change is instruction drift and must
-be published as a new Agent version. Resource Graph and Azure API FunctionTools are generated
-from live LangChain Pydantic schemas and executed through a bounded Responses function-call
-loop; the Azure MCP specialist receives only the managed MCP server tool. Strict JSON evidence
-schemas are stored on the three evidence-specialist versions. `--check` verifies unique names,
-exact functions, managed server tools, instructions, and schemas. Non-app-owned Foundry tools
-are preserved only when they do not violate the app-owned role boundary.
+Base runtime instructions live in `RUNTIME_AGENT_INSTRUCTIONS` and `GUIDANCE_BY_TOPIC` in
+`src/agent/foundry_instructions.py`; evidence-specialist instructions are derived from
+`SPECIALIST_PROMPTS` by cutting at the runtime context marker. Resource Graph and Azure API
+FunctionTools are generated from live LangChain Pydantic schemas and executed through a bounded
+Responses function-call loop. Strict JSON evidence schemas are stored on the two
+evidence-specialist versions. `--check` verifies unique names, exact functions, managed server
+tools, instructions, and schemas. Non-app-owned Foundry tools are preserved only when they do not
+violate the app-owned role boundary.
 
 
 ### Required Environment Variables
@@ -485,7 +499,6 @@ Copy `.env.example` to `.env` and fill in:
 - `FOUNDRY_PROJECT_ENDPOINT` (required)
 - `FOUNDRY_COORDINATOR_AGENT_NAME` (required)
 - `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME` (required)
-- `FOUNDRY_AZURE_MCP_AGENT_NAME` (required)
 - `FOUNDRY_AZURE_API_AGENT_NAME` (required)
 - `FOUNDRY_REPORT_WRITER_AGENT_NAME` (required)
 - `FOUNDRY_QUALITY_REVIEWER_AGENT_NAME` (required)
@@ -624,7 +637,7 @@ Do **NOT** modify these files unless explicitly asked:
 
 0. **Virtual Environment**: Always use a virtual environment for local development. Do not install dependencies globally.
 1. **Do not add `lxml`** as a dependency. Use `html.parser` everywhere.
-2. **Keep the Container App and scheduler Job in step as control-plane entry points** — they share one image, but neither may construct `AzureUpdateAnalyzer`; all analysis and subscriber customization must cross the strict Hosted Agent contract.
+2. **Keep the web app and the WebJob scheduler in step as control-plane entry points** — they share one zip package and identity, but neither may construct `AzureUpdateAnalyzer`; all analysis and subscriber customization must cross the strict Hosted Agent contract.
 3. **Korean for user-facing content** (prompts, emails, comments), **English for code**.
 4. **`langchain-core`** is the correct package — not `langchain` (full).
 5. **Services in `src/services/`** are data-access only. Business logic belongs in `agent/`.
@@ -634,8 +647,8 @@ Do **NOT** modify these files unless explicitly asked:
 9. **Resource Graph queries are tenant-scoped** — do not assume single subscription.
 10. **Never commit `.env`** — only `.env.example` with empty values.
 11. **Update docs on every code change** — `README.md`, `.github/copilot-instructions.md`, and relevant `.github/skills/*/SKILL.md` must reflect the current code (new/changed functions, labels, features, deployment modes).
-12. **MCP stays a control-plane surface** — expose only bounded tools through the official MCP SDK, require `X-API-Key`, and delegate model-mediated analysis to `HostedAgentAnalyzer`.
-13. **Archive before progress** — when archive storage is configured, persist the canonical pre-subscriber result before digest delivery and `cursor.finish()`/checkpoint advancement. Never treat Hosted Agent local JSONL as the browser archive, and never copy subscriber-only job relevance into the shared Archive.
+12. **Control-plane isolation** — `src/main.py`, `src/scheduler.py`, `src/email/`, `src/archive/`, and `src/agent/hosted_client.py` must never import `src/agent/analyzer.py` or `langgraph`; shared Pydantic domain models belong in `src/agent/models.py`.
+13. **Archive before progress** — when archive storage is configured, persist the canonical pre-subscriber result under `entries/` in the `azbrief` container before digest delivery and `cursor.finish()`/checkpoint advancement, and never copy subscriber-only job relevance into the shared Archive.
 14. **Evaluation diagnostics stay separate** — `HostedEvaluationRequest` may return the canonical
   analysis plus bounded G-Eval, trajectory, and action-verification summaries for pre-release
   campaigns. Never return raw tenant evidence or private judge reasoning, and never store these
@@ -670,8 +683,8 @@ Do **NOT** modify these files unless explicitly asked:
 - ✅ Run `python -c "import src"` before committing
 - ✅ Run `python -m pytest tests/ -o "addopts=" -x` to verify no regressions
 - ✅ Update `README.md`, `copilot-instructions.md`, and relevant `SKILL.md` after code changes
-- ✅ Keep all six specialist Prompt Agent names distinct and run the roster `--check` before Hosted deployment
-- ✅ Keep Resource Graph, Azure MCP, and Azure API tool surfaces disjoint; failures become explicit gaps, never cross-role fallbacks
+- ✅ Keep all five specialist Prompt Agent names distinct and run the roster `--check` before Hosted deployment
+- ✅ Keep Resource Graph and Azure API tool surfaces disjoint; failures become explicit gaps, never cross-role fallbacks
 - ✅ Add new UI label keys to `src/i18n/labels/ko.py` (the canonical key set), then translate in the other bundles
 - ✅ Use `structlog` for all logging (never `print()` or stdlib `logging`)
 - ✅ Keep `pyproject.toml` and `requirements.txt` in sync
@@ -718,10 +731,30 @@ When implementing a feature or fixing a bug:
 
 ## Learnings
 
-- **An analysis archive is a control-plane durability boundary, not Hosted Agent memory (2026-08).** The Hosted Agent runs under a separate identity/filesystem and its `$HOME/.azbrief` JSONL is bounded best-effort planning memory, so the Container App cannot use it as a browser source of truth. The canonical archive therefore lives in a private Blob container owned by the App/Job UAMI. One immutable JSON document and its metadata projection commit in the same create-only PUT; `ArchiveService` runs after the Hosted response but before digest/email/checkpoint. A configured archive failure fails the run before delivery or watermark advancement, while subscriber customization, job relevance, and PII stay out of storage. The deterministic 10,000-version evaluator observed 10,000/10,000 records, zero duplicate/order/filter errors, 100% schema integrity, zero personalized keys, PII keys, or email-like values, 762.322 ms local listing P95, and a 28,140-byte maximum page. Browser checks at 1440×900 and 390×844 found zero horizontal overflow; mobile collapses advanced filters so results remain in the first viewport.
+- **An analysis archive is a control-plane durability boundary, not Hosted Agent memory (2026-08).** The Hosted Agent runs under a separate identity/filesystem and its `$HOME/.azbrief` JSONL is bounded best-effort planning memory, so the web app cannot use it as a browser source of truth. The canonical archive therefore lives in a private Blob container owned by the App/Job UAMI. One immutable JSON document and its metadata projection commit in the same create-only PUT; `ArchiveService` runs after the Hosted response but before digest/email/checkpoint. A configured archive failure fails the run before delivery or watermark advancement, while subscriber customization, job relevance, and PII stay out of storage. The deterministic 10,000-version evaluator observed 10,000/10,000 records, zero duplicate/order/filter errors, 100% schema integrity, zero personalized keys, PII keys, or email-like values, 762.322 ms local listing P95, and a 28,140-byte maximum page. Browser checks at 1440×900 and 390×844 found zero horizontal overflow; mobile collapses advanced filters so results remain in the first viewport.
 - **Foundry roster cleanup must use the deployed Hosted definition, not stale azd aliases (2026-08).** The live Hosted v10 definition referenced only coordinator, Resource Graph, Azure MCP, Azure API, report writer, and quality reviewer. Eight superseded Prompt Agents (`action`, `evaluator`, `impact`, `planner`, `primary`, `reporter`, `research`, `review`) had no source/IaC/manifest or live definition reference and were removed with all 28 versions. Old local `AZBRIEF_PROMPT_{CODEX,EVALUATOR,FAST,PLANNER,PRIMARY,REPORTER}_AGENT_NAME` values were then emptied. Always list the project, inspect the active Hosted version's environment variables, pass the six-role `--check`, and guard both required and unexpected names before a destructive cleanup.
 
 Past mistakes and workarounds discovered during development.
+
+- **Container Apps → App Service migration (2026-11).** The scheduler moved from a Container Apps
+  Job to a triggered WebJob and the sender moved from Azure Communication Services to a Logic App
+  Standard workflow. The seams that made it small: `HostedAgentAnalyzer` already isolated the
+  analysis runtime, `src.scheduler` was already a self-contained entry point with a durable
+  ETag-leased dispatcher, and `EmailService` had exactly three send sites behind one `client`
+  property. Things that are easy to get wrong: (1) a Windows-built zip drops the execute bit and
+  keeps CRLF, so `scripts/package_appservice.py` sets both explicitly; (2) Easy Auth in
+  `AllowAnonymous` mode would make the `X-MS-CLIENT-PRINCIPAL*` headers forgeable, so the
+  template requires authentication and excludes only the API-key paths; (3) the SAS callback URL of
+  the Logic App is a secret and httpx exception text can embed it, so the transport re-raises
+  without the cause; (4) `for` loops over app settings that contain runtime values (`BCP178`) —
+  build the settings as concatenated arrays; (5) a site cannot read its own default host name in its
+  own app settings, so URLs are derived as `https://<name>.azurewebsites.net`.
+- **A coherent baseline matters more than a green number (2026-11).** At the start of the migration
+  `src.main` did not import: `src/config.py` (and a dozen other files) had been restored to an older
+  state while `admin/configuration.py`, `main.py` and the feedback package still referenced the
+  newer settings (`feedback_ui_enabled`, `admin_configuration_source`, …). Before touching anything,
+  scan for dangling references (`Settings` attributes read anywhere in `src/` that `Settings` does
+  not define) and compare the failing-test set before and after a change rather than the total.
 
 - **Hosted Agent is the orchestrator; Prompt Agents are the specialists (2026-08).** Using a
   Hosted Agent does not make persisted Prompt Agents redundant: the Hosted Agent owns Python,
@@ -891,6 +924,29 @@ Past mistakes and workarounds discovered during development.
   examples plus pre-execution normalization now map the former and replace the latter from
   `resource_type` with a rich builder query. Tests cover strict envelopes, gap rejection, server-side
   tool disabling, exact refs, aliases, and natural-language KQL recovery.
+- **A live Hosted Agent run is the only check that exercises the whole analysis path (2026-11).**
+  Deploying the App Service topology and invoking the Hosted Agent (`scripts.smoke_hosted_agent`)
+  found defects that 3,200 passing unit tests did not: commit `204a8d0` had reverted
+  `analyzer.py`, `foundry_backend.py`, `config.py`, the provisioning script and their tests to an
+  older snapshot (`analyze_update()` lost its `scope` argument, so every Hosted request failed with a
+  `TypeError`; `/archive` raised on `feedback_enabled`). The repair restored those files from the last
+  consistent commit (`dcc77c2`) together with their tests, keeping the intended additions, and merged
+  `config.py` three-way so the App Service mail/readiness settings survived. Rule: when a commit
+  shrinks many files while nearby code still calls the removed API, diff against its parent before
+  trusting HEAD.
+  - Deployment scripts must not inherit a developer's `.env`: `load_dotenv(override=True)` silently
+    redirected provisioning to a deleted Foundry project. `deploy_appservice.ps1` and
+    `deploy_hosted_agent.ps1` set `AZBRIEF_SKIP_DOTENV=1`, which `src/config.py` honors.
+  - The Hosted Agent **instance identity** needs `Azure AI User` on the Foundry account (it calls the
+    Prompt Agents; without it every specialist fails with `agents/write` 403) and `Reader` on the
+    subscription. Neither is created by Bicep because the identity only exists after `azd deploy`.
+  - `azd` 1.31 with `azure.ai.agents` beta.12 cannot run the hosted deployment: upgrade azd (>= 1.37)
+    and the extensions. Extension commands mis-parse `--cwd`, so run them from the staging directory;
+    the extension reads `FOUNDRY_PROJECT_ENDPOINT` from the azd environment.
+  - The Foundry responses endpoint ends a synchronous request after roughly 280-307 s (`500`/`424`)
+    while the container keeps running. Analyses on a slow model (`gpt-4o`) take 250-350 s, so the
+    Hosted client's retry is what completes them; give the model enough TPM (a 50K TPM deployment
+    produced 429 backoffs that pushed every run past the limit) and warm the Azure MCP web app first.
 
 | Problem | Cause | Fix |
 |---------|-------|-----|
@@ -901,9 +957,13 @@ Past mistakes and workarounds discovered during development.
 | KQL `ParserFailure` | Agent used `join`/`let`/`mv-expand` | Add pattern to `_rule_based_fix()` in `tools.py` |
 | `429` / `529` overload | Too many concurrent LLM calls | Automatic backoff handles this; reduce batch size if persistent |
 | `ECONNRESET` on Azure OpenAI | Stale keep-alive connection | Automatic reconnect; disable connection pooling if persistent |
-| Email not delivered | No `COMMUNICATION_SERVICES_CONNECTION_STRING` | Expected — falls back to console output |
+| Email not delivered | `enableMail=false` (`MAIL_ENABLED=false`) or missing Graph `Mail.Send` permission | Expected until `Mail.Send` is granted and `enableMail=true` — falls back to console output |
 | `get_settings()` returns stale values | `@lru_cache` not cleared | Call `get_settings.cache_clear()` in test setup |
-| Docker build fails | `lxml` dependency added | Remove it — use `html.parser` only |
+| Packaging fails vendoring wheels | A dependency has no Linux `cp312` wheel (`lxml` or another native-build dependency added) | Remove it — use `html.parser` only |
+| WebJob API answers 409 "not configured to run the web job" | `WEBSITE_SKIP_RUNNING_KUDUAGENT` is not `false` | Set it (the Bicep does) |
+| WebJob/app gets 403 from Blob or Key Vault though the roles exist | The shared Storage/Key Vault have public access disabled by policy | Integrate the site with a VNet and add private endpoints + private DNS (`virtualNetworkSubnetResourceId`) |
+| WebJob never starts | `run.sh` lost its execute bit/LF endings, Always On off, or `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` set | Build the package with `scripts/package_appservice.py`; check `/api/triggeredwebjobs` in Kudu |
+| `/api/*` call redirected to a sign-in page | Route missing from Easy Auth `excludedPaths` | Add it in `main.bicep` and redeploy |
 
 ---
 
@@ -918,7 +978,7 @@ When implementing changes, verify against this checklist:
   □ Agent loop has termination guardrails (max_iterations, revision limits)
   □ Diminishing returns detection prevents wasteful iterations
   □ One Hosted Agent is the only orchestrator
-  □ Coordinator, Resource Graph, Azure MCP, Azure API, Report Writer, and Quality Reviewer names are distinct
+  □ Coordinator, Resource Graph, Azure API, Report Writer, and Quality Reviewer names are distinct
   □ Evidence specialists run in parallel with role-scoped read-only tools
   □ Quality Reviewer can request at most one evidence-preserving Report Writer rewrite
 

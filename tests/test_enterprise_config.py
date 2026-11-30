@@ -23,7 +23,7 @@ _TENANT = "00000000-0000-0000-0000-000000000000"
 # .env-derived environment would otherwise leak into these assertions.
 _ISOLATED_PREFIXES = (
     "ARCHIVE_",
-    "COMMUNICATION_SERVICES_",
+    "MAIL_",
     "EMAIL_",
     "SUBSCRIBERS",
     "ADMIN_",
@@ -58,12 +58,11 @@ class TestFoundryReadiness:
         )
         assert settings.use_foundry is False
 
-    def test_complete_specialist_roster_requires_six_distinct_agents(self):
+    def test_complete_specialist_roster_requires_five_distinct_agents(self):
         settings = _settings(
             foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
             foundry_coordinator_agent_name="coordinator",
             foundry_resource_graph_agent_name="resource-graph",
-            foundry_azure_mcp_agent_name="azure-mcp",
             foundry_azure_api_agent_name="azure-api",
             foundry_report_writer_agent_name="report-writer",
             foundry_quality_reviewer_agent_name="quality-reviewer",
@@ -77,7 +76,6 @@ class TestFoundryReadiness:
             foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
             foundry_coordinator_agent_name="shared",
             foundry_resource_graph_agent_name="shared",
-            foundry_azure_mcp_agent_name="azure-mcp",
             foundry_azure_api_agent_name="azure-api",
             foundry_report_writer_agent_name="report-writer",
             foundry_quality_reviewer_agent_name="quality-reviewer",
@@ -90,7 +88,6 @@ class TestFoundryReadiness:
             foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
             foundry_coordinator_agent_name=" Shared ",
             foundry_resource_graph_agent_name="shared",
-            foundry_azure_mcp_agent_name="azure-mcp",
             foundry_azure_api_agent_name="azure-api",
             foundry_report_writer_agent_name="report-writer",
             foundry_quality_reviewer_agent_name="quality-reviewer",
@@ -115,7 +112,6 @@ class TestFoundryAgentRoster:
         settings = _settings(
             foundry_coordinator_agent_name="coordinator",
             foundry_resource_graph_agent_name="resource-graph",
-            foundry_azure_mcp_agent_name="azure-mcp",
             foundry_azure_api_agent_name="azure-api",
             foundry_report_writer_agent_name="report-writer",
             foundry_quality_reviewer_agent_name="quality-reviewer",
@@ -126,14 +122,13 @@ class TestFoundryAgentRoster:
         assert [agent.name for agent in agents] == [
             "coordinator",
             "resource-graph",
-            "azure-mcp",
             "azure-api",
             "report-writer",
             "quality-reviewer",
         ]
 
     def test_stage_names_match_pipeline_order(self):
-        assert EVIDENCE_SPECIALIST_ROLES == ("resource_graph", "azure_mcp", "azure_api")
+        assert EVIDENCE_SPECIALIST_ROLES == ("resource_graph", "azure_api")
 
     def test_spec_rejects_unknown_role(self):
         with pytest.raises(ValueError, match="role"):
@@ -141,140 +136,36 @@ class TestFoundryAgentRoster:
 
 
 class TestSpecialistDeploymentContract:
-    def test_hosted_manifest_carries_all_six_specialist_aliases(self):
+    def test_hosted_manifest_carries_all_five_specialist_aliases(self):
         manifest = Path("azure.yaml").read_text(encoding="utf-8")
         aliases = (
             "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME",
             "AZBRIEF_PROMPT_RESOURCE_GRAPH_AGENT_NAME",
-            "AZBRIEF_PROMPT_AZURE_MCP_AGENT_NAME",
             "AZBRIEF_PROMPT_AZURE_API_AGENT_NAME",
             "AZBRIEF_PROMPT_REPORT_WRITER_AGENT_NAME",
             "AZBRIEF_PROMPT_QUALITY_REVIEWER_AGENT_NAME",
         )
 
         assert all(manifest.count(f"- name: {name}") == 1 for name in aliases)
+        assert "AZBRIEF_PROMPT_AZURE_MCP_AGENT_NAME" not in manifest
         assert "AZBRIEF_PROMPT_PRIMARY_AGENT_NAME" not in manifest
         assert "AZBRIEF_ENRICHMENT_AGENT_ROSTER" not in manifest
 
-    def test_compiled_template_outputs_specialist_names_and_config_command(self):
-        template = json.loads(
-            Path("infra/azbrief-enterprise-deploy.json").read_text(encoding="utf-8")
-        )
+    def test_appservice_bicep_wires_unified_container_and_mutable_admin_config(self):
+        bicep = Path("infra/appservice/main.bicep").read_text(encoding="utf-8")
 
-        outputs = template["outputs"]
-        assert "foundrySpecialistAgentNames" in outputs
-        assert "configureHostedAgentCommand" in outputs
-        assert "foundryPrimaryAgentName" not in outputs
-        assert "foundryEnrichmentAgentRoster" not in outputs
-        command = outputs["configureHostedAgentCommand"]["value"]
-        for role in (
-            "COORDINATOR",
-            "RESOURCE_GRAPH",
-            "AZURE_MCP",
-            "AZURE_API",
-            "REPORT_WRITER",
-            "QUALITY_REVIEWER",
-        ):
-            assert f"AZBRIEF_PROMPT_{role}_AGENT_NAME" in command
-
-    def test_compiled_template_wires_the_private_archive(self):
-        template = json.loads(
-            Path("infra/azbrief-enterprise-deploy.json").read_text(encoding="utf-8")
-        )
-        serialized = json.dumps(template)
-        assert "azbrief-archive" in serialized
+        assert "param blobContainerName string = 'azbrief'" in bicep
         for name in (
             "ARCHIVE_BLOB_CONTAINER_URL",
             "ARCHIVE_BASE_URL",
             "ARCHIVE_UI_ENABLED",
             "ARCHIVE_ALLOWED_PRINCIPALS",
+            "ADMIN_CONFIG_BLOB_URL",
         ):
-            assert serialized.count(f'"name": "{name}"') == 2
-        assert "archivePageUrl" in template["outputs"]
-        assert "archiveBlobContainerUrl" in template["outputs"]
-
-    def test_compiled_template_wires_mutable_admin_configuration(self):
-        template = json.loads(
-            Path("infra/azbrief-enterprise-deploy.json").read_text(encoding="utf-8")
-        )
-        serialized = json.dumps(template)
-
-        assert serialized.count('"name": "ADMIN_CONFIG_BLOB_URL"') == 2
-        assert "admin-config.json" in serialized
-        assert "adminConfigBlobUrl" in template["outputs"]
-
-    def test_compiled_template_allows_same_origin_admin_posts(self):
-        template = json.loads(
-            Path("infra/azbrief-enterprise-deploy.json").read_text(encoding="utf-8")
-        )
-        auth = next(
-            resource
-            for resource in template["resources"]
-            if resource["type"].lower() == "microsoft.app/containerapps/authconfigs"
-        )
-
-        allowed_redirects = auth["properties"]["login"]["allowedExternalRedirectUrls"]
-        assert len(allowed_redirects) == 1
-        assert "https://" in allowed_redirects[0]
-        assert "Microsoft.App/containerApps" in allowed_redirects[0]
-        assert ".configuration.ingress.fqdn" in allowed_redirects[0]
-        assert auth["properties"]["globalValidation"]["unauthenticatedClientAction"] == (
-            "AllowAnonymous"
-        )
-
-    def test_compiled_template_wires_admin_readiness_inventory(self):
-        template = json.loads(
-            Path("infra/azbrief-enterprise-deploy.json").read_text(encoding="utf-8")
-        )
-        serialized = json.dumps(template)
-        names = (
-            "ADMIN_READINESS_RESOURCE_GROUP",
-            "ADMIN_READINESS_FOUNDRY_ACCOUNT",
-            "ADMIN_READINESS_FOUNDRY_PROJECT",
-            "ADMIN_READINESS_FOUNDRY_MODEL_DEPLOYMENT",
-            "ADMIN_READINESS_CONTAINER_ENVIRONMENTS",
-            "ADMIN_READINESS_CONTAINER_APPS",
-            "ADMIN_READINESS_CONTAINER_JOBS",
-            "ADMIN_READINESS_PROMPT_AGENTS",
-            "ADMIN_READINESS_SUPPORT_RESOURCES",
-        )
-
-        assert all(serialized.count(f'"name": "{name}"') == 2 for name in names)
-        variables = template["variables"]
-        assert "azureMcpContainerAppName" in variables["azureMcpContainerEnvName"]
-        assert set(variables["adminReadinessPromptAgents"]) == set(SPECIALIST_AGENT_ROLES)
-        support_ids = {resource["id"] for resource in variables["adminReadinessSupportResources"]}
-        assert support_ids == {
-            "managed_identity",
-            "key_vault",
-            "state_storage",
-            "evaluation_storage",
-            "log_analytics",
-            "application_insights",
-            "communication_services",
-            "email_service",
-        }
-        readiness_env_values = [
-            item["value"]
-            for resource in template["resources"]
-            if resource["type"].lower()
-            in {
-                "microsoft.app/containerapps",
-                "microsoft.app/jobs",
-            }
-            for container in resource["properties"]["template"]["containers"]
-            for item in container["env"]
-            if item["name"]
-            in {
-                "ADMIN_READINESS_CONTAINER_ENVIRONMENTS",
-                "ADMIN_READINESS_CONTAINER_APPS",
-                "ADMIN_READINESS_CONTAINER_JOBS",
-                "ADMIN_READINESS_PROMPT_AGENTS",
-                "ADMIN_READINESS_SUPPORT_RESOURCES",
-            }
-        ]
-        assert len(readiness_env_values) == 10
-        assert all("base64(string(" in value for value in readiness_env_values)
+            assert f"'{name}'" in bicep
+        assert "state/admin-config.json" in bicep
+        assert "ADMIN_READINESS_" not in bicep
+        assert "Microsoft.App/" not in bicep
 
 
 class TestAdminAllowList:
@@ -295,26 +186,6 @@ class TestAdminAllowList:
         assert settings.admin_ui_enabled is False
         assert settings.admin_require_auth is True
 
-    def test_readiness_inventory_parses_json_environment_values(self, monkeypatch):
-        monkeypatch.setenv("ADMIN_READINESS_CONTAINER_APPS", '["app","mcp"]')
-        monkeypatch.setenv(
-            "ADMIN_READINESS_PROMPT_AGENTS",
-            '{"coordinator":"coord","quality_reviewer":"review"}',
-        )
-        monkeypatch.setenv(
-            "ADMIN_READINESS_SUPPORT_RESOURCES",
-            '[{"id":"vault","name":"kv","resource_type":"Microsoft.KeyVault/vaults","api_version":"2023-07-01"}]',
-        )
-
-        settings = _settings()
-
-        assert settings.get_admin_readiness_container_apps() == ["app", "mcp"]
-        assert settings.get_admin_readiness_prompt_agents() == {
-            "coordinator": "coord",
-            "quality_reviewer": "review",
-        }
-        assert settings.get_admin_readiness_support_resources()[0]["id"] == "vault"
-
 
 class TestArchiveConfiguration:
     """Archive storage and reader access remain explicit and fail closed."""
@@ -328,10 +199,10 @@ class TestArchiveConfiguration:
     def test_blob_or_file_configures_the_archive(self):
         assert _settings(archive_file_path="data/archive").archive_enabled is True
         settings = _settings(
-            archive_blob_container_url=("https://acct.blob.core.windows.net/azbrief-archive/")
+            archive_blob_container_url=("https://acct.blob.core.windows.net/azbrief/")
         )
         assert settings.archive_enabled is True
-        assert settings.archive_blob_container_url.endswith("azbrief-archive")
+        assert settings.archive_blob_container_url.endswith("azbrief")
 
     @pytest.mark.parametrize(
         "url",
@@ -361,22 +232,22 @@ class TestArchiveConfiguration:
 
 
 class TestEmailTransport:
-    """use_email must accept managed-identity delivery, not only a connection string."""
+    """use_email needs mail_enabled=True, a sender and a recipient."""
 
-    def test_connection_string_transport(self):
+    def test_graph_mail_transport(self):
         settings = _settings(
-            communication_services_connection_string="endpoint=https://x;accesskey=y",
+            mail_enabled=True,
             email_sender_address="DoNotReply@example.com",
             email_recipient_address="admin@example.com",
         )
         assert settings.use_email is True
 
-    def test_endpoint_only_transport_is_enough(self):
-        # The enterprise profile can run without any stored email secret.
+    def test_subscribers_can_stand_in_for_the_recipient(self):
         settings = _settings(
-            communication_services_endpoint="https://acs.communication.azure.com",
+            mail_enabled=True,
             email_sender_address="DoNotReply@example.com",
-            email_recipient_address="admin@example.com",
+            email_recipient_address="",
+            subscribers='[{"email":"a@example.com","name":"A","role":"ops","language":"ko"}]',
         )
         assert settings.use_email is True
 
@@ -389,7 +260,7 @@ class TestEmailTransport:
 
     def test_missing_recipient_disables_email(self):
         settings = _settings(
-            communication_services_endpoint="https://acs.communication.azure.com",
+            mail_enabled=True,
             email_sender_address="DoNotReply@example.com",
         )
         assert settings.use_email is False
@@ -401,18 +272,18 @@ class TestEmailTransport:
         rejects it, and the console fallback is skipped — losing the digest.
         """
         settings = _settings(
-            communication_services_connection_string="endpoint=https://x;accesskey=y",
+            mail_enabled=True,
             email_sender_address="DoNotReply@example.com",
             email_recipient_address="",
             subscribers="",
         )
         assert settings.use_email is False
 
-    def test_empty_transport_disables_email(self):
+    def test_disabled_flag_disables_email(self):
         settings = _settings(
-            communication_services_connection_string="",
-            communication_services_endpoint="",
+            mail_enabled=False,
             email_sender_address="DoNotReply@example.com",
             email_recipient_address="admin@example.com",
         )
+        assert settings.mail_enabled is False
         assert settings.use_email is False

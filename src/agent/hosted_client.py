@@ -1,4 +1,4 @@
-"""Container Apps proxy for the AzBrief Foundry Hosted Agent runtime."""
+"""App Service control-plane proxy for the AzBrief Foundry Hosted Agent runtime."""
 
 import asyncio
 import time
@@ -9,7 +9,6 @@ from urllib.parse import quote
 import httpx
 from structlog import get_logger
 
-from src.agent.analyzer import AnalysisResult
 from src.agent.hosted_contract import (
     HostedAgentResponse,
     HostedAnalysisRequest,
@@ -19,6 +18,7 @@ from src.agent.hosted_contract import (
     HostedSubscriber,
     HostedUpdate,
 )
+from src.agent.models import AnalysisResult
 from src.agent.resilience import _extract_retry_after, calculate_backoff
 from src.agent.scope import AnalysisScope
 from src.config import Settings, Subscriber, get_azure_credential, get_settings

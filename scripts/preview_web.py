@@ -6,16 +6,14 @@ import argparse
 import secrets
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import ValidationError
 from structlog import get_logger
 
 from scripts.preview_email import build_demo_items
-from src.admin.errors import AdminErrorEvent, AdminErrorHistory
 from src.admin.page import render_admin_page
 from src.archive.models import (
     ArchiveAnalysisResultV1,
@@ -25,11 +23,7 @@ from src.archive.models import (
     ArchiveUpdateV1,
 )
 from src.archive.page import render_archive_page
-from src.feedback.models import FeedbackRequest
-from src.feedback.page import render_feedback_page
 from src.report_presentation import report_presentation
-from src.services.log_analytics import FAILURE_RUN_ID_PATTERN
-from src.web_fonts import WEB_FONT_CSP_SOURCE
 
 logger = get_logger()
 _NOW = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
@@ -163,43 +157,6 @@ def create_app() -> FastAPI:
             }
         )
 
-    errors = [
-        AdminErrorEvent(
-            TimeGenerated=_NOW - timedelta(minutes=15),
-            Level="ERROR",
-            Runtime="scheduler",
-            Event="orchestrator_update_failed",
-            Status="failed",
-            ErrorType="ReadTimeout",
-            ErrorMessage="The synthetic analysis exceeded its time limit.",
-            RunId=runs[2]["run_id"],
-            TraceId="preview-trace-3",
-            UpdateId="preview-update-3",
-            FailedCount=1,
-        ),
-        AdminErrorEvent(
-            TimeGenerated=_NOW - timedelta(minutes=16),
-            Level="ERROR",
-            Runtime="hosted",
-            Event="hosted_analysis_failed",
-            Status="failed",
-            ErrorType="ReadTimeout",
-            ErrorMessage="The synthetic model response timed out.",
-            RunId=runs[2]["run_id"],
-            TraceId="preview-trace-3",
-            UpdateId="preview-update-3",
-            Operation="analyze_update",
-        ),
-        AdminErrorEvent(
-            TimeGenerated=_NOW - timedelta(hours=2),
-            Level="WARNING",
-            Runtime="container-app",
-            Event="health_credential_failed",
-            ErrorType="CredentialUnavailableError",
-            ErrorMessage="Synthetic credential check failed outside a digest run.",
-        ),
-    ]
-
     @app.get("/")
     async def root():
         return RedirectResponse("/admin")
@@ -207,27 +164,14 @@ def create_app() -> FastAPI:
     @app.get("/admin")
     @app.get("/archive")
     @app.get("/archive/{archive_id}")
-    @app.get("/feedback")
     async def page(request: Request):
         nonce = secrets.token_urlsafe(16)
         language = request.query_params.get("lang", "en")
         if request.url.path == "/admin":
-            content = render_admin_page(
-                nonce, "SYNTHETIC PREVIEW", "operator@example.com", True, True
-            )
-        elif request.url.path == "/feedback":
-            content = render_feedback_page(
-                nonce=nonce,
-                language=language,
-                report_reference=request.query_params.get("report", ""),
-            )
-            content = content.replace(
-                '<span class="brand-area">Feedback</span>',
-                '<span class="brand-area">SYNTHETIC PREVIEW</span>',
-            )
+            content = render_admin_page(nonce, "SYNTHETIC PREVIEW", "operator@example.com", True)
         else:
             content = render_archive_page(
-                nonce, "SYNTHETIC PREVIEW", "reader@example.com", language, True, True
+                nonce, "SYNTHETIC PREVIEW", "reader@example.com", language, True
             )
         return HTMLResponse(
             content,
@@ -235,7 +179,7 @@ def create_app() -> FastAPI:
                 "Cache-Control": "no-store",
                 "Content-Security-Policy": (
                     f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; "
-                    f"connect-src 'self'; font-src 'self' {WEB_FONT_CSP_SOURCE}; "
+                    "connect-src 'self'; font-src 'self'; "
                     "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
                 ),
             },
@@ -275,24 +219,6 @@ def create_app() -> FastAPI:
     @app.post("/api/preview/report-presentation")
     async def presentation_fixture(result: ArchiveAnalysisResultV1):
         return report_presentation(result.model_dump(mode="json"))
-
-    @app.get("/api/admin/errors", response_model=AdminErrorHistory)
-    async def error_history(
-        response: Response,
-        hours: int = Query(default=24, ge=1, le=720),
-        limit: int = Query(default=50, ge=1, le=100),
-        run_id: str = Query(default="", pattern=FAILURE_RUN_ID_PATTERN),
-    ) -> AdminErrorHistory:
-        response.headers["Cache-Control"] = "no-store"
-        cutoff = _NOW - timedelta(hours=hours)
-        matching = [
-            event
-            for event in errors
-            if event.occurred_at >= cutoff and (not run_id or event.run_id == run_id.lower())
-        ]
-        return AdminErrorHistory(
-            events=matching[:limit], period_hours=hours, has_more=len(matching) > limit
-        )
 
     @app.get("/api/admin/{area}")
     async def admin_data(area: str):
@@ -378,14 +304,6 @@ def create_app() -> FastAPI:
             )
         collection.append(item)
         return item
-
-    @app.post("/api/feedback", status_code=201)
-    async def feedback(payload: FeedbackRequest):
-        return {
-            "accepted": True,
-            "feedback_id": "SYNTHETIC-" + uuid4().hex[:12],
-            "notification_sent": False,
-        }
 
     return app
 

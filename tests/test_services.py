@@ -830,25 +830,6 @@ class TestCostManagementService:
         assert result["scope"] == f"/subscriptions/{SUBSCRIPTION_A}"
 
 
-class TestLogAnalyticsService:
-    """Test LogAnalyticsService."""
-
-    @pytest.mark.asyncio
-    async def test_query_logs_no_workspace(self):
-        """Returns error when workspace not configured."""
-        with patch("src.services.log_analytics.get_settings") as mock:
-            settings = MagicMock()
-            settings.log_analytics_workspace_id = None
-            mock.return_value = settings
-
-            from src.services.log_analytics import LogAnalyticsService
-
-            svc = LogAnalyticsService()
-            result = await svc.query_logs("AzureActivity | take 10")
-            assert result["success"] is False
-            assert "not configured" in result["error"]
-
-
 class TestMicrosoftLearnService:
     """Test MicrosoftLearnService."""
 

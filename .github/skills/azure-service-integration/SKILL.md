@@ -134,29 +134,15 @@ python -m scripts.test_local resources     # Integration test
 | `ResourceGraphService` | `resource_graph.py` | `azure-mgmt-resourcegraph` | Query resources across tenant |
 | `CostManagementService` | `cost_management.py` | `azure-mgmt-costmanagement` | Cost data by service/period |
 | `BillingService` | `billing.py` | `httpx` via `AzureRestClient` | Accessible billing accounts/profiles through Microsoft.Billing `2024-04-01` |
-| `LogAnalyticsService` | `log_analytics.py` | `azure-monitor-query` | Read-only Log Analytics workspace queries |
 | `MicrosoftLearnService` | `microsoft_learn.py` | `httpx` (REST API) | Search Microsoft Learn docs |
 | `AzureRestService` | `azure_rest.py` | `httpx` (REST API) | Direct ARM REST calls (`call_api` for paginated `value` lists; `get_resource` for single-object endpoints like `providers/{namespace}`) |
-| `ArchiveStore` / `BlobArchiveStore` | `archive.py` | `httpx` (Blob REST) | Immutable canonical analysis versions plus metadata-only list projection; control-plane data access, not an Agent evidence tool |
-| `RuntimeInventoryService` | `runtime_inventory.py` | `httpx` + `azure-ai-projects` | Admin readiness용 병렬 ARM 조회, thread-safe lazy credential, safe Agent latest-version kind/status projection |
+| `BlobHttpClient` | `blob_client.py` | `httpx` (Blob REST) | Shared Entra-authenticated conditional ETag Blob REST helper |
+| `ArchiveStore` / `BlobArchiveStore` | `archive.py` | `httpx` via `BlobHttpClient` | Immutable canonical analysis versions (`entries/*`) plus metadata-only list projection; control-plane data access, not an Agent evidence tool |
 
-Failure-event ingestion is intentionally not an Agent evidence service. `src/logging_config.py`
-uses `azure-monitor-ingestion` to send only Error/Critical records, captured exceptions,
-failure-suffixed events, failed/partial statuses, false success results, and positive failure
-counters to the `AzBriefFailures_CL` custom table through a Direct DCR. The enterprise template
-creates the table/DCR and grants the App/Job UAMI DCR-scoped `Monitoring Metrics Publisher`; the
-dedicated Hosted Agent identity receives that role separately after publication. Keep ordinary
-successful INFO/WARNING records out of this table, redact every payload, and make exporter failure
-non-recursive and non-fatal to the primary operation.
-
-Cross-tenant image distribution is deployment configuration, not an Agent evidence service.
-`containerRegistryAuthMode=Credentials` uses a publisher-issued repository pull token stored in
-the customer Key Vault, with matching App/Job secret references. Preserve the ManagedIdentity
-default for same-tenant registries. Do not add an ACR SDK service/tool, publisher credentials to
-`Settings`, a cross-tenant identity grant, or a tenant switch. Customer setup and
-`deploy_dev.ps1 -PrebuiltImage` validate existing bindings without reading passwords; prebuilt
-digest rollout retains health/smoke/rollback gates and requires separate artifact provenance
-and fresh-pull/network acceptance. See [the customer guide](../../../infra/CUSTOMER_DEPLOYMENT.md#external-tenant-registry).
+Application error telemetry uses Application Insights (`APPLICATIONINSIGHTS_CONNECTION_STRING`)
+via `_ApplicationInsightsErrorHandler` in `src/logging_config.py`, plus App Service platform
+logs (`structlog` JSON with secret redaction). Keep exporter failures non-recursive and non-fatal
+to the primary operation.
 
 `MicrosoftLearnService.fetch_documentation_page()` returns a typed `success/data/error`
 envelope with the full article body, final/requested URL, headings, body links, code blocks,

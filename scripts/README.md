@@ -10,8 +10,11 @@ entry point입니다.
 
 | Module | 용도 | 부작용 |
 |---|---|---|
-| [setup_customer.ps1](setup_customer.ps1) | ARM 출력 기반 고객 환경 구성, MCP/Agent 게시, 초기 이미지 전환, 준비 검사·스케줄 활성화 | 단계별 로컬/원격 변경. 일반 `-WhatIf`도 ARM은 조회하며 완전 오프라인은 `-SetupFile ... -WhatIf`만 해당. `Verify`는 읽기 전용이며 모델·이메일 호출 없음 |
-| [deploy_dev.ps1](deploy_dev.ps1) | 이미 기동한 App/Job의 동일 digest 업그레이드와 실패 시 되돌림 | ACR 빌드와 두 리소스 이미지 갱신. 새 설치의 포트 전환에는 사용하지 않음 |
+| [deploy_appservice.ps1](deploy_appservice.ps1) | **운영/KT 및 개발 배포 진입점.** 실시간 사전 검증(`preflight_appservice.py`), 공용 Plan/Storage/Key Vault/Foundry 위 Bicep 배포, Selected VNet + IP 제어, API key secret, Entra 앱, (선택) MCP·Foundry Agent·Hosted Agent, Linux 휠 vendored zip 배포, 상태·WebJob 검증 | Azure 리소스 생성/변경과 zip 배포. `-WhatIfOnly`는 비변경. `-AllowCurrentClientIp`는 현재 호출자 공인 IP를 임시 허용 |
+| [preflight_appservice.py](preflight_appservice.py) | 파라미터 오프라인 검증 및 공용 Linux Plan·VNet Integration 서브넷(`Microsoft.Web/serverFarms` 위임)·클라이언트 서브넷(`Microsoft.Web` 서비스 엔드포인트)·Key Vault RBAC 읽기 전용 검증 | 비변경(읽기 전용 ARM 조회) |
+| [provision_appservice_platform.ps1](provision_appservice_platform.ps1) | 개발/POC 구독에 KT 동일 구조 기반 인프라(`platform.bicep`: VNet 3개 서브넷, 공용 Linux Plan, 사설 Storage·Key Vault·PE·DNS) 생성 및 `main.parameters.json` 작성 | 대상 리소스 그룹에 기반 리소스 생성/갱신 |
+| [setup_github_actions.ps1](setup_github_actions.ps1) | GitHub Actions용 Azure OIDC 관리 ID(`github-main` 및 immutable subject claim) 생성, 최소 권한 RBAC 부여, GitHub 저장소 변수 자동 등록 | 관리 ID/역할 할당 생성 및 선택적 GitHub 저장소 변수 변경 |
+| [package_appservice.py](package_appservice.py) | `src/`(외부화된 `ui/`·`email/assets/` 포함) + `requirements.txt` + `startup.sh` + triggered WebJob + 선택적 Linux 휠을 재현 가능한 zip으로 패키징(LF, 실행 비트) | 로컬 `dist/` 파일만 기록 |
 | [deploy_hosted_agent.ps1](deploy_hosted_agent.ps1) | 검토된 Hosted 패키지의 검사·게시·smoke | Foundry 버전 생성 및 명시적 모델 smoke 호출 |
 | [`test_local.py`](test_local.py) | 설정, RSS, resource 요약, 단건/기간 분석 | Azure/Foundry 조회; `--jsonl` 없으면 이메일 경로 사용 가능 |
 | [smoke_hosted_agent.py](smoke_hosted_agent.py) | 배포된 Hosted 계약으로 단건 분석·trace 요약 확인 | 모델 비용 발생. 이메일·제어면 archive 저장 없음 |
@@ -29,15 +32,16 @@ entry point입니다.
 
 ## 자주 쓰는 예시
 
-새 고객 설치는 [고객 가이드](../infra/CUSTOMER_DEPLOYMENT.md)를 따릅니다. 루트 `.env`가 없는
-별도 clone과 명시적 `-SubscriptionId`, `-ResourceGroup`, `-DeploymentName`, `-Environment`가
-필요합니다. `Configure` → `Mcp` → `Agents` → 전용 Hosted identity 권한 부여 → `Application` →
-`Verify` → 고객 인수 → `EnableSchedule -AcceptOperationalChecks` 순서입니다. 공개 ARM 출력의
-명령 문자열을 `Invoke-Expression`으로 실행하지 않습니다. 초기 실패 시 자동 진행하지 않으며
-`Application`의 되돌림 요청도 실제 리소스 상태를 확인한 뒤 다음 작업을 결정합니다.
-단계별 사전 조건과 완료 의미는 고객 가이드의 **Setup Stages** 표를 기준으로 확인합니다.
-`AcceptOperationalChecks`는 고객 운영자의 인수 확인이며 실제 분석·메일 테스트를 대신 실행하는
-옵션이 아닙니다.
+새 KT/엔터프라이즈 설치는 [고객 배포 가이드](../infra/CUSTOMER_DEPLOYMENT.md)를 따릅니다.
+미리 준비된 공용 Linux App Service Plan, VNet 서브넷(`Microsoft.Web/serverFarms` 위임 아웃바운드 서브넷 및 `Microsoft.Web` 서비스 엔드포인트가 켜진 인바운드 클라이언트 서브넷), 공용 Storage Account, 공용 Key Vault, Microsoft Foundry 프로젝트를 파라미터 파일로 연결해 배포합니다.
+
+```powershell
+# 1) 읽기 전용 사전 검증 + ARM What-If
+pwsh -File .\scripts\deploy_appservice.ps1 -ResourceGroup rg-azbrief -ParametersFile .\infra\appservice\main.parameters.json -WhatIfOnly
+
+# 2) App Service 제어면 + triggered WebJob 배포 및 검증
+pwsh -File .\scripts\deploy_appservice.ps1 -ResourceGroup rg-azbrief -ParametersFile .\infra\appservice\main.parameters.json
+```
 
 ```powershell
 & .\.venv\Scripts\Activate.ps1; python -m scripts.test_local config

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AzBrief 로그인</title>
+__WEB_FAVICON__
+<style nonce="__NONCE__">
+__WEB_FONT_FACE__
+__CONTROL_SURFACE_BASE__
+__PAGE_CSS__
+</style>
+</head>
+<body data-next="__NEXT_PATH__">
+__WEB_ICONS__
+<header class="app-header">
+  <div class="app-bar">
+    <a class="brand-lockup" href="/login" aria-label="AzBrief Operations">
+      <span class="brand-mark" aria-hidden="true">AZ</span>
+      <span class="brand-copy"><span class="brand-name">AzBrief</span><span class="brand-area">Operations</span></span>
+    </a>
+  </div>
+</header>
+<main id="main-content">
+  <section class="login-card" aria-labelledby="login-heading">
+    <p class="login-kicker">Enterprise Control Plane</p>
+    <h1 id="login-heading">관리자 로그인</h1>
+    <p class="login-subtitle">운영자 계정으로 로그인하여 Admin 콘솔 및 분석 아카이브에 접속합니다.</p>
+    <div id="login-alert" class="login-alert" role="alert" hidden></div>
+    <form id="login-form" class="login-form" autocomplete="on">
+      <label class="login-field" for="login-username">
+        <span>아이디 (ID)</span>
+        <input id="login-username" name="username" type="text" maxlength="128" autocomplete="username" required autofocus>
+      </label>
+      <label class="login-field" for="login-password">
+        <span>비밀번호 (Password)</span>
+        <input id="login-password" name="password" type="password" maxlength="512" autocomplete="current-password" required>
+      </label>
+      <button id="login-submit" class="login-submit" type="submit">로그인</button>
+    </form>
+  </section>
+</main>
+<script nonce="__NONCE__">
+'use strict';
+__PAGE_SCRIPT__
+</script>
+</body>
+</html>

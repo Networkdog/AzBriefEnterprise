@@ -1,8 +1,8 @@
 """Local-only Azure Resource Graph snapshot replay support.
 
 This module lives under ``scripts/`` so neither the Hosted Agent package nor
-the Container Apps image includes it. It reads azsnapshot NDJSON exports and
-implements the bounded Resource Graph KQL subset used by AzBrief's analysis
+the App Service zip deployment includes it. It reads azsnapshot NDJSON exports
+and implements the bounded Resource Graph KQL subset used by AzBrief's analysis
 tools without acquiring Azure credentials.
 """
 
@@ -1388,7 +1388,7 @@ class SnapshotRuntime:
         os.environ["AZBRIEF_DATA_DIR"] = str(temp_path)
 
         from src.agent import analyzer as analyzer_module
-        from src.agent import foundry_backend, history, kql_knowledge, pattern_memory
+        from src.agent import foundry_backend, kql_knowledge
         from src.config import get_settings
 
         original_kql_cache = kql_knowledge._cache
@@ -1397,20 +1397,10 @@ class SnapshotRuntime:
             [
                 (kql_knowledge, "_cache", original_kql_cache),
                 (kql_knowledge, "_cache_path", original_kql_path),
-                (history, "_DATA_DIR", history._DATA_DIR),
-                (history, "_HISTORY_FILE", history._HISTORY_FILE),
-                (history, "_RETIREMENT_FILE", history._RETIREMENT_FILE),
-                (pattern_memory, "_DATA_DIR", pattern_memory._DATA_DIR),
-                (pattern_memory, "_PATTERN_FILE", pattern_memory._PATTERN_FILE),
             ]
         )
         kql_knowledge._cache = {"schemas": {}, "queries": {}, "failed_queries": []}
         kql_knowledge._cache_path = temp_path / "kql_knowledge.json"
-        history._DATA_DIR = temp_path
-        history._HISTORY_FILE = temp_path / "analysis_results.jsonl"
-        history._RETIREMENT_FILE = temp_path / "retirement_tracker.json"
-        pattern_memory._DATA_DIR = temp_path
-        pattern_memory._PATTERN_FILE = temp_path / "analysis_patterns.json"
 
         base_settings = get_settings()
         suffix = "\n\n".join(

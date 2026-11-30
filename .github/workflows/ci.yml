@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/ci.yml"
+      - "appservice/**"
       - "src/**"
       - "tests/**"
       - "scripts/**"
@@ -17,6 +18,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/ci.yml"
+      - "appservice/**"
       - "src/**"
       - "tests/**"
       - "scripts/**"
@@ -61,76 +63,48 @@ jobs:
         run: mypy src/ --ignore-missing-imports --no-error-summary || true
 
       - name: Import check (must pass)
-        run: python -c "import src"
-
-      - name: V2 Portal form normalization check
-        run: python -m scripts.build_v2_ui --check
+        run: python -c "import src, src.main, src.scheduler, src.hosted_agent"
 
       - name: Run tests with coverage
         env:
           AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000000"
+          AZBRIEF_SKIP_DOTENV: "1"
           AZBRIEF_VERBOSE: "false"
-        run: pytest tests/ -v --tb=short -x --cov=src --cov-report=term-missing --cov-fail-under=40
+          OTEL_SDK_DISABLED: "true"
+        run: pytest tests/ -v --tb=short -x --cov=src --cov-report=term-missing --cov-fail-under=75
 
-  bicep:
+  bicep-and-package:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The Deploy button points at the compiled JSON, so a Bicep edit that was
-      # never compiled would ship the previous topology to every new deployment.
-      - name: Compiled ARM template matches the Bicep source
-        run: |
-          az bicep install --version v0.46.1
-          az bicep build --file infra/enterprise/main.bicep --outfile /tmp/compiled.json
-          if ! diff -q /tmp/compiled.json infra/azbrief-enterprise-deploy.json >/dev/null; then
-            echo "::error::infra/azbrief-enterprise-deploy.json is stale. Run:"
-            echo "  az bicep build --file infra/enterprise/main.bicep \\"
-            echo "    --outfile infra/azbrief-enterprise-deploy.json"
-            diff /tmp/compiled.json infra/azbrief-enterprise-deploy.json | head -40
-            exit 1
-          fi
-          az bicep build --file infra/azure-mcp-server/infra/main.bicep --outfile /tmp/mcp.json
-      - name: KT compiled ARM template matches the Bicep source
-        run: |
-          az bicep build --file infra/kt/main.bicep --outfile /tmp/kt.json
-          if ! diff -q /tmp/kt.json infra/kt/azuredeploy.json >/dev/null; then
-            echo "::error::infra/kt/azuredeploy.json is stale. Rebuild from infra/kt/main.bicep."
-            exit 1
-          fi
-      - name: V2 compiled ARM templates match the Bicep sources
-        run: |
-          for template in infrastructure application runtime-roles mcp-authentication mcp-authentication-automatic mcp-authentication-portal; do
-            az bicep build --file "infra/v2/${template}.bicep" --outfile "/tmp/v2-${template}.json"
-            if ! diff -q "/tmp/v2-${template}.json" "infra/v2/${template}.json" >/dev/null; then
-              echo "::error::infra/v2/${template}.json is stale. Rebuild from its Bicep source."
-              exit 1
-            fi
-          done
-
-  customer-deployment:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Python 3.11
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
-      - name: Install test dependencies in a virtual environment
-        shell: pwsh
+
+      - name: Install packaging dependencies
         run: |
-          python -m venv .venv
-          & .\.venv\Scripts\Activate.ps1
-          python -m pip install -r requirements.txt
-          python -m pip install -e ".[dev]"
-      - name: Verify customer setup and guarded deployment scripts offline
-        shell: pwsh
-        env:
-          AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000000"
-          AZBRIEF_VERBOSE: "false"
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: App Service Bicep templates compile and match main.json
         run: |
-          & .\.venv\Scripts\Activate.ps1
-          python -m pytest tests/test_customer_deployment.py tests/test_deploy_dev_script.py tests/test_enterprise_config.py tests/test_kt_deployment.py tests/test_deployment_v2.py tests/test_v2_shared_resources.py tests/test_v2_shared_ui.py tests/test_kt_agent_setup.py -o addopts= -x -q
+          az bicep build --file infra/appservice/main.bicep --outfile /tmp/main.json
+          python -c '
+          import json
+          from pathlib import Path
+          a = json.loads(Path("/tmp/main.json").read_text(encoding="utf-8"))
+          b = json.loads(Path("infra/appservice/main.json").read_text(encoding="utf-8"))
+          a.get("metadata", {}).pop("_generator", None)
+          b.get("metadata", {}).pop("_generator", None)
+          assert a == b, "infra/appservice/main.json is out of sync with infra/appservice/main.bicep"
+          '
+          az bicep build --file infra/appservice/platform.bicep --stdout > /dev/null
+
+      - name: Build deterministic App Service zip package
+        run: |
+          python -m scripts.package_appservice --output /tmp/azbrief-appservice.zip
+

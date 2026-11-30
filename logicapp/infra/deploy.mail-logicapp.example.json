@@ -1,0 +1,33 @@
+{
+  "_usage": "이 파일을 deploy.mail-logicapp.json으로 복사한 뒤 Deploy-MailLogicApp.ps1 또는 deploy-mail-logicapp.sh를 실행하면 전용 리소스 그룹(rg-az01-og084902-stg-cloudwiz-msp-mail-01)에 다중 도구 공유용 메일 발송 Logic App Standard가 배포됩니다.",
+  "subscriptionId": "85917d52-02ad-493b-a2f7-d6180b0750aa",
+  "resourceGroup": "rg-az01-og084902-stg-cloudwiz-msp-mail-01",
+  "location": "koreacentral",
+  "logicAppName": "logic-az01-stg-cloudwiz-msp-mail-01",
+  "workflowPlanName": "wsp-az01-stg-cloudwiz-msp-mail-01",
+  "workflowPlanSku": "WS1",
+  "existingWorkflowPlanId": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverfarms/asp-az01-stg-cloudwiz-msp-logic-01",
+  "managedIdentityName": "id-az01-stg-cloudwiz-msp-mail-01",
+  "storageAccount": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01",
+  "keyVault": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.KeyVault/vaults/kv-az01-stg-cloudwiz-msp",
+  "callbackUrlKeyVaultSecretName": "shared-mail-relay-callback-url",
+  "logAnalyticsWorkspace": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.OperationalInsights/workspaces/law-az01-stg-cloudwiz-msp",
+  "logicAppPublicNetworkAccess": "Disabled",
+  "allowedIpCidrs": [],
+  "vnetIntegrationSubnetId": "",
+  "vnetIntegrationSubnetName": "",
+  "vnetIntegrationSubnetPrefix": "",
+  "vnetRouteAllEnabled": false,
+  "privateEndpointSubnetId": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-network-01/providers/Microsoft.Network/virtualNetworks/vnet-az01-og084902-cloudwiz-msp-01/subnets/sbn-az01-og084902-cloudwiz-msp-pe",
+  "enableLogicAppPrivateEndpoint": true,
+  "mailAllowedSenders": "cloudwiz-noreply@kt.com",
+  "mailDefaultSender": "cloudwiz-noreply@kt.com",
+  "mailAllowedCallers": "",
+  "callerEntraClientId": "",
+  "tags": {
+    "Application": "shared-mail-relay",
+    "Environment": "stg",
+    "Service": "OG084902",
+    "ServiceGrade": "C"
+  }
+}

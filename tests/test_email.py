@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from bs4 import BeautifulSoup
@@ -25,7 +25,6 @@ from src.email.templates import (
     get_urgency_colors,
     markdown_to_html,
 )
-from src.feedback.models import FeedbackCategory, FeedbackSubmission
 
 
 class TestEmailContentBuilding:
@@ -260,43 +259,6 @@ class TestEmailContentBuilding:
         assert "javascript:alert(1)" not in content["html_content"]
         assert "javascript:alert(1)" not in content["plain_content"]
 
-    def test_single_report_footer_links_to_feedback_with_update_context(
-        self, sample_update, sample_analysis_result, monkeypatch
-    ):
-        service = EmailService()
-        monkeypatch.setattr(service.settings, "feedback_ui_enabled", True)
-        monkeypatch.setattr(service.settings, "feedback_base_url", "https://azbrief.example")
-
-        content = service.build_email_content(
-            sample_update,
-            sample_analysis_result,
-            language="ko",
-        )
-
-        expected = "https://azbrief.example/feedback?lang=ko&amp;report=update%3A123456"
-        assert expected in content["html_content"]
-        assert "이 보고서에 대한 의견 보내기" in content["html_content"]
-        assert expected.replace("&amp;", "&") in content["plain_content"]
-
-    def test_digest_footer_links_to_feedback_with_digest_context(
-        self, sample_update, sample_analysis_result, monkeypatch
-    ):
-        service = EmailService()
-        monkeypatch.setattr(service.settings, "feedback_ui_enabled", True)
-        monkeypatch.setattr(service.settings, "feedback_base_url", "https://azbrief.example")
-
-        content = service.build_digest_content(
-            [{"update": sample_update, "result": sample_analysis_result, "skip_reason": ""}],
-            date_range="2026-09-01 ~ 2026-09-06",
-            language="en",
-        )
-
-        assert "Send feedback about this report" in content["html_content"]
-        assert "report=digest%3A2026-09-01+~+2026-09-06" in content["html_content"]
-        assert (
-            "https://azbrief.example/feedback?lang=en&report=digest%3A" in content["plain_content"]
-        )
-
     def test_digest_omits_unsafe_archive_url_from_plain_text(
         self, sample_update, sample_analysis_result
     ):
@@ -314,43 +276,6 @@ class TestEmailContentBuilding:
         assert "javascript:alert(1)" not in content["html_content"]
         assert "javascript:alert(1)" not in content["plain_content"]
 
-    @pytest.mark.asyncio
-    async def test_feedback_notification_goes_to_configured_developer(self, monkeypatch):
-        class Poller:
-            def result(self):
-                return {"id": "feedback-message-1"}
-
-        client = MagicMock()
-        client.begin_send.return_value = Poller()
-        service = EmailService()
-        monkeypatch.setattr(service, "_transport_ready", True)
-        monkeypatch.setattr(service, "_client", client)
-        monkeypatch.setattr(service.settings, "email_sender_address", "sender@example.com")
-        monkeypatch.setattr(
-            service.settings,
-            "feedback_recipient_address",
-            "feedback@contoso.com",
-        )
-        submission = FeedbackSubmission(
-            feedback_id="feedback-1",
-            created_at=datetime(2026, 9, 6, tzinfo=timezone.utc),
-            category=FeedbackCategory.BUG,
-            subject="HTML <footer> is missing",
-            details="The report shows <script>alert(1)</script> as text.",
-            contact_email="reader@example.com",
-            report_reference="update:123456",
-            language="ko",
-        )
-
-        sent = await service.send_feedback_notification(submission)
-
-        assert sent is True
-        message = client.begin_send.call_args.args[0]
-        assert message["recipients"]["to"] == [{"address": "feedback@contoso.com"}]
-        assert "&lt;footer&gt;" in message["content"]["html"]
-        assert "<script>alert(1)</script>" not in message["content"]["html"]
-        assert "update:123456" in message["content"]["plainText"]
-
     def test_scoped_digest_omits_the_global_retirement_tracker(
         self, sample_update, sample_analysis_result, monkeypatch
     ):
@@ -358,7 +283,7 @@ class TestEmailContentBuilding:
         monkeypatch.setattr(
             service,
             "_build_retirement_countdown_html",
-            lambda _language: "GLOBAL-RETIREMENT-LEAK",
+            lambda _items, _language: "GLOBAL-RETIREMENT-LEAK",
         )
 
         content = service.build_digest_content(
@@ -842,12 +767,9 @@ class TestReportFilteringToggle:
     @pytest.mark.asyncio
     async def test_not_relevant_delivered_when_filtering_disabled(self, sample_update, monkeypatch):
         """With filtering off (default), a not_relevant report is NOT skipped."""
-        from unittest.mock import MagicMock
-
         service = EmailService()
         monkeypatch.setattr(service, "_use_email", False)
         monkeypatch.setattr(service.settings, "report_filtering_enabled", False)
-        monkeypatch.setattr("src.email.service._save_html_to_out", lambda *a, **k: None)
         service.build_email_content = MagicMock(
             return_value={"html_content": "<x>", "subject": "s", "plain_content": "p"}
         )
@@ -861,23 +783,14 @@ class TestReportFilteringToggle:
     async def test_managed_recipient_uses_transport_without_static_recipient(
         self, sample_update, monkeypatch
     ):
-        from unittest.mock import MagicMock
-
-        class Poller:
-            def result(self):
-                return {"id": "message-1"}
-
-        client = MagicMock()
-        client.begin_send.return_value = Poller()
+        submit = AsyncMock(return_value={"id": "message-1"})
         service = EmailService()
         monkeypatch.setattr(service, "_use_email", False)
         monkeypatch.setattr(service, "_transport_ready", True)
-        monkeypatch.setattr(service, "_client", client)
+        monkeypatch.setattr(service, "_submit", submit)
         monkeypatch.setattr(service.settings, "email_sender_address", "sender@example.com")
         monkeypatch.setattr(service.settings, "email_recipient_address", None)
         monkeypatch.setattr(service.settings, "report_filtering_enabled", False)
-        monkeypatch.setattr(service.settings, "require_approval_before_send", False)
-        monkeypatch.setattr("src.email.service._save_html_to_out", lambda *a, **k: None)
         service.build_email_content = MagicMock(
             return_value={"html_content": "<p>report</p>", "subject": "s", "plain_content": "p"}
         )
@@ -889,14 +802,12 @@ class TestReportFilteringToggle:
         )
 
         assert sent is True
-        message = client.begin_send.call_args.args[0]
+        message = submit.call_args.args[0]
         assert message["recipients"]["to"] == [{"address": "managed@example.com"}]
 
     @pytest.mark.asyncio
     async def test_not_relevant_skipped_when_filtering_enabled(self, sample_update, monkeypatch):
         """With filtering on, a not_relevant report is suppressed (legacy behavior)."""
-        from unittest.mock import MagicMock
-
         service = EmailService()
         monkeypatch.setattr(service, "_use_email", False)
         monkeypatch.setattr(service.settings, "report_filtering_enabled", True)
@@ -1457,29 +1368,3 @@ def test_additional_checks_precede_references(
         )
     for rendered in (content["html_content"], content["plain_content"]):
         assert rendered.index(check) < rendered.index(reference)
-
-
-def test_save_html_to_out_survives_an_unwritable_directory(tmp_path, monkeypatch):
-    """A debugging artefact must never cost the caller its email.
-
-    This ran before delivery, so an EACCES on out/ suppressed the whole digest.
-    """
-    from src.email.service import _save_html_to_out
-
-    blocked = tmp_path / "blocked"
-    blocked.write_text("a file where a directory is expected")
-    monkeypatch.setenv("AZBRIEF_OUT_DIR", str(blocked))
-
-    assert _save_html_to_out("<p>digest</p>", "digest.html") is None
-
-
-def test_save_html_to_out_writes_when_it_can(tmp_path, monkeypatch):
-    """The happy path still writes the file and returns its path."""
-    from src.email.service import _save_html_to_out
-
-    monkeypatch.setenv("AZBRIEF_OUT_DIR", str(tmp_path / "out"))
-
-    saved = _save_html_to_out("<p>digest</p>", "digest.html")
-
-    assert saved is not None
-    assert (tmp_path / "out" / "digest.html").read_text(encoding="utf-8") == "<p>digest</p>"

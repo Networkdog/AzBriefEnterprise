@@ -393,100 +393,6 @@ async def retry_with_backoff(
 
 
 # ---------------------------------------------------------------------------
-# Error withholding pattern
-# ---------------------------------------------------------------------------
-
-
-async def withhold_and_recover(
-    operation: Callable,
-    recovery: Callable,
-    *,
-    fallback_result: Any = None,
-    error_label: str = "operation",
-) -> tuple[Any, bool]:
-    """Execute an operation, withholding errors until recovery is attempted.
-
-    Recoverable errors (prompt-too-long, max-output-tokens) are NOT
-    surfaced to callers until recovery is attempted. They are surfaced
-    only if recovery fails.
-
-    This prevents intermediate errors from terminating sessions when
-    recovery could have succeeded.
-
-    Args:
-        operation: Async callable to execute
-        recovery: Async callable to attempt on failure (receives the error)
-        fallback_result: Value to return if both operation and recovery fail
-        error_label: Label for logging
-
-    Returns:
-        Tuple of (result, recovered). recovered=True if recovery was needed.
-    """
-    try:
-        result = await operation()
-        return result, False
-    except Exception as original_error:
-        logger.info(
-            "error_withheld_attempting_recovery",
-            error_label=error_label,
-            error=str(original_error)[:200],
-        )
-        try:
-            recovery_result = await recovery(original_error)
-            logger.info(
-                "error_recovery_succeeded",
-                error_label=error_label,
-            )
-            return recovery_result, True
-        except Exception as recovery_error:
-            logger.warning(
-                "error_recovery_failed",
-                error_label=error_label,
-                original_error=str(original_error)[:200],
-                recovery_error=str(recovery_error)[:200],
-            )
-            if fallback_result is not None:
-                return fallback_result, True
-            raise original_error from recovery_error
-
-
-# ---------------------------------------------------------------------------
-# Diminishing Returns Tracker
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class DiminishingReturnsTracker:
-    """Detect when agent loop iterations produce insufficient new content.
-
-    Tracks the delta (not cumulative) output per iteration. If several
-    consecutive iterations each add less than a minimum threshold of new
-    content, the loop is judged to have plateaued and is stopped to avoid
-    wasteful token consumption on unfixable queries.
-    """
-
-    min_delta_chars: int = 500
-    lookback_window: int = 3
-    _deltas: list[int] = field(default_factory=list, init=False)
-
-    def record_iteration(self, new_content_chars: int) -> None:
-        """Record the output size of an iteration."""
-        self._deltas.append(new_content_chars)
-
-    @property
-    def should_stop(self) -> bool:
-        """Check if diminishing returns threshold is reached."""
-        if len(self._deltas) < self.lookback_window:
-            return False
-        recent = self._deltas[-self.lookback_window :]
-        return all(d < self.min_delta_chars for d in recent)
-
-    @property
-    def iteration_count(self) -> int:
-        return len(self._deltas)
-
-
-# ---------------------------------------------------------------------------
 # Wall-clock run budget
 # ---------------------------------------------------------------------------
 
@@ -495,8 +401,8 @@ class DiminishingReturnsTracker:
 class RunDeadline:
     """Wall-clock budget for a single end-to-end run.
 
-    A Container Apps Job kills the replica at ``replicaTimeout`` and work in
-    flight is lost outright. Callers check the remaining budget before starting
+    A platform restart (plan maintenance, redeploy, WebJob idle timeout) kills the
+    process and work in flight is lost outright. Callers check the remaining budget before starting
     each unit of work and stop cleanly while they still have time to commit the
     checkpoint.
 
@@ -577,62 +483,6 @@ def truncate_tool_result(result: str, budget: int = TOOL_RESULT_BUDGET_CHARS) ->
     if len(result) <= budget:
         return result
     return result[:budget] + "\n... (truncated)"
-
-
-# ---------------------------------------------------------------------------
-# Tool concurrency partitioning
-# ---------------------------------------------------------------------------
-
-
-def partition_tool_calls(
-    tool_calls: list[dict[str, Any]],
-    tools_by_name: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Partition tool calls into parallel and serial batches.
-
-    General-purpose partitioner for an **LLM tool-calling loop**, where the model
-    returns a heterogeneous list of tool calls and each tool object declares its
-    own ``is_read_only`` attribute. AzBrief's ``AzureUpdateAnalyzer._execution_node``
-    runs a *task-based* executor instead and applies the same safe=parallel /
-    unsafe=serial policy via ``tools.WRITE_TOOL_NAMES`` (no per-tool attribute
-    needed because every current tool is read-only). This helper stays here as the
-    tested primitive for a future tool-calling execution path.
-
-    Rules:
-    - Consecutive concurrency-safe (read-only) tools → one parallel batch
-    - Non-concurrency-safe tools → serial execution (one per batch)
-    - If the safety check throws OR the tool is unknown → treat as False (fail-closed)
-
-    Args:
-        tool_calls: List of tool call dicts with 'name' and 'args'
-        tools_by_name: Dict mapping tool names to tool objects
-
-    Returns:
-        List of batch dicts: {is_parallel: bool, calls: [...]}
-    """
-    batches: list[dict[str, Any]] = []
-    current_safe: list[dict[str, Any]] = []
-
-    for call in tool_calls:
-        tool = tools_by_name.get(call.get("name", ""))
-        try:
-            # Check if tool declares itself as concurrency-safe
-            safe = bool(getattr(tool, "is_read_only", False))
-        except Exception:
-            safe = False  # Fail-closed: if check throws, treat as unsafe
-
-        if safe:
-            current_safe.append(call)
-        else:
-            if current_safe:
-                batches.append({"is_parallel": True, "calls": current_safe})
-                current_safe = []
-            batches.append({"is_parallel": False, "calls": [call]})
-
-    if current_safe:
-        batches.append({"is_parallel": True, "calls": current_safe})
-
-    return batches
 
 
 # ---------------------------------------------------------------------------

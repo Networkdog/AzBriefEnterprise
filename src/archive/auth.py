@@ -3,20 +3,38 @@
 from fastapi import HTTPException, Request
 from structlog import get_logger
 
-from src.admin.auth import AdminPrincipal, extract_principal
 from src.admin.configuration import get_admin_configuration
 from src.config import get_settings
+from src.ui.auth import (
+    AdminPrincipal,
+    enforce_same_origin_mutation,
+    extract_principal,
+    password_session_manager,
+)
 
 logger = get_logger()
 
 
 async def require_archive_reader(request: Request) -> AdminPrincipal:
-    """Authorize an archive reader from EasyAuth identity headers."""
+    """Authorize an archive reader from EasyAuth headers or built-in password session."""
     settings = get_settings()
     if not settings.archive_ui_enabled:
         raise HTTPException(status_code=404, detail="Not Found")
     if not settings.archive_require_auth:
         return AdminPrincipal(id="local", name="local-development")
+
+    if getattr(settings, "auth_provider", "entra") == "password":
+        enforce_same_origin_mutation(request)
+        password_session_manager._resolve_verifier(settings)
+        principal = extract_principal(request)
+        if principal is None:
+            logger.warning("archive_auth_missing", path=request.url.path, provider="password")
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required. Sign in at /login.",
+            )
+        logger.info("archive_auth_ok", path=request.url.path, principal=principal.display)
+        return principal
 
     principal = extract_principal(request)
     if principal is None:

@@ -17,7 +17,7 @@ Azure에 배포되지 않습니다.
 
 ## 현재 애플리케이션 실행
 
-이 저장소의 현재 제어면은 Azure Functions가 아니라 FastAPI/Container Apps입니다. 따라서
+이 저장소의 현재 제어면은 Azure Functions가 아니라 FastAPI/App Service입니다. 따라서
 기존 `F5` 구성은 `host.json`과 `function_app.py`가 없는 현재 트리에서 동작하지 않는 레거시
 설정입니다. 애플리케이션은 터미널에서 다음처럼 실행합니다.
 

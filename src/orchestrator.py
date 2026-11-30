@@ -1,6 +1,6 @@
 """Orchestrated digest control-plane runs.
 
-A Container Apps Job (or an admin pressing "run now") drives RSS selection,
+A triggered WebJob (or an admin pressing "run now") drives RSS selection,
 checkpointing, and delivery here. Each update is delegated through the analyzer
 interface to the Foundry Hosted Agent; this module never owns the LangGraph runtime.
 

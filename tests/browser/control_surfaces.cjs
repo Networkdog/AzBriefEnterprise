@@ -78,8 +78,6 @@ async function checkControlSurfaces(page, baseUrl = 'http://127.0.0.1:8765') {
     await page.locator('#detail-outline a').last().click();
     assert(await page.evaluate(() => scrollY > 0) && outlineRequests === 0, 'Outline scrolls without refetching the report');
     page.off('request', trackOutline);
-    assert((await page.locator('#detail-feedback').getAttribute('href')).includes('report=archive%3A' + detailId),
-      'Report feedback carries immutable archive reference');
     await page.locator('#back').click();
     await page.locator('#browser').waitFor({state:'visible'});
     assert(await page.locator('#q').inputValue() === 'Storage' && await page.locator('#results > li').count() === filteredCount,
@@ -113,41 +111,10 @@ async function checkControlSurfaces(page, baseUrl = 'http://127.0.0.1:8765') {
     assert(await page.locator('#results > li').count() === 25 && await page.evaluate(() => new URLSearchParams(location.search).get('q')) === 'Storage',
       'Latest Archive query wins over a delayed response');
 
-    await page.goto(baseUrl + '/feedback?lang=en&report=' + encodeURIComponent('archive:' + detailId));
-    await page.locator('#submit').click();
-    assert(await page.locator('#subject').getAttribute('aria-invalid') === 'true', 'Feedback reports inline required errors');
-    assert(await page.locator('#subject').evaluate(node => node === document.activeElement), 'Feedback focuses first invalid field');
-    await page.locator('#subject').fill('Synthetic browser test');
-    await page.locator('#details').fill('This is synthetic feedback for interaction testing only.');
-    await page.locator('#language').selectOption('ko');
-    assert(await page.locator('#subject').inputValue() === 'Synthetic browser test', 'Language switch preserves feedback draft');
-    assert(await page.locator('html').getAttribute('lang') === 'ko', 'Language switch updates document language');
-    assert(await page.locator('#back-report').getAttribute('href') === '/archive/' + detailId + '?lang=ko',
-      'Feedback return link stays within the current archive');
-    let feedbackRequests = 0;
-    await page.route('**/api/feedback', async route => {
-      feedbackRequests += 1;
-      if (feedbackRequests === 1) await route.fulfill({status:429, json:{detail:'Rate limited'}});
-      else await route.fulfill({status:201, json:{accepted:true, feedback_id:'SYNTHETIC-RECEIPT', notification_sent:false}});
-    });
-    await page.locator('#submit').click(); await page.locator('#status').waitFor({state:'visible'});
-    assert(await page.locator('#details').inputValue() === 'This is synthetic feedback for interaction testing only.',
-      'Rate-limit failure preserves input');
-    await page.locator('#submit').click(); await page.locator('#receipt').waitFor({state:'visible'});
-    assert(await page.locator('#receipt-id').innerText() === 'SYNTHETIC-RECEIPT', 'Accepted feedback displays receipt');
-    assert((await page.locator('#receipt-message').innerText()).includes('저장되었지만'),
-      'Email notification failure is not reported as storage failure');
-    await page.locator('#feedback-form').evaluate(form => form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
-    assert(feedbackRequests === 2, 'Receipt state prevents duplicate submission');
-    await page.locator('#send-another').click();
-    assert(await page.locator('#subject').inputValue() === '' && await page.locator('#report-reference').inputValue() === 'archive:' + detailId,
-      'New feedback resets content and retains original report reference');
-    await page.unroute('**/api/feedback');
-
     const layouts = [];
     for (const width of [1440,768,390,320]) {
       await page.setViewportSize({width,height:900});
-      for (const path of ['/admin#subscriber','/admin#run','/archive','/archive/' + detailId,'/feedback?lang=ja']) {
+      for (const path of ['/admin#subscriber','/admin#run','/archive','/archive/' + detailId]) {
         await page.goto(baseUrl + path);
         if (path.startsWith('/admin')) await readyAdmin();
         if (path === '/archive') await readyArchive();

@@ -18,7 +18,6 @@ from src.agent.resilience import (
     TERMINAL_TRANSITIONS,
     TOOL_RESULT_BUDGET_CHARS,
     CircuitBreaker,
-    DiminishingReturnsTracker,
     ModelFallbackError,
     RunDeadline,
     Transition,
@@ -27,10 +26,8 @@ from src.agent.resilience import (
     _is_stale_connection_error,
     calculate_backoff,
     parse_json_resilient,
-    partition_tool_calls,
     retry_with_backoff,
     truncate_tool_result,
-    withhold_and_recover,
 )
 
 # ---------------------------------------------------------------------------
@@ -129,48 +126,6 @@ class TestCircuitBreaker:
         assert cb.is_open is True
         time.sleep(0.02)
         assert cb.is_open is False
-
-
-# ---------------------------------------------------------------------------
-# DiminishingReturnsTracker
-# ---------------------------------------------------------------------------
-
-
-class TestDiminishingReturnsTracker:
-    def test_not_triggered_early(self):
-        tracker = DiminishingReturnsTracker(min_delta_chars=500, lookback_window=3)
-        tracker.record_iteration(100)
-        tracker.record_iteration(100)
-        assert tracker.should_stop is False
-
-    def test_triggered_after_window(self):
-        tracker = DiminishingReturnsTracker(min_delta_chars=500, lookback_window=3)
-        tracker.record_iteration(100)
-        tracker.record_iteration(200)
-        tracker.record_iteration(300)
-        assert tracker.should_stop is True
-
-    def test_not_triggered_with_sufficient_content(self):
-        tracker = DiminishingReturnsTracker(min_delta_chars=500, lookback_window=3)
-        tracker.record_iteration(600)
-        tracker.record_iteration(700)
-        tracker.record_iteration(800)
-        assert tracker.should_stop is False
-
-    def test_mixed_iterations(self):
-        tracker = DiminishingReturnsTracker(min_delta_chars=500, lookback_window=3)
-        tracker.record_iteration(1000)
-        tracker.record_iteration(100)  # low
-        tracker.record_iteration(200)  # low
-        tracker.record_iteration(50)  # low
-        assert tracker.should_stop is True
-
-    def test_iteration_count(self):
-        tracker = DiminishingReturnsTracker()
-        assert tracker.iteration_count == 0
-        tracker.record_iteration(100)
-        tracker.record_iteration(200)
-        assert tracker.iteration_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -521,135 +476,6 @@ class TestParseJsonResilient:
         raw = '{"key": "line1\\nline2"}'
         result = parse_json_resilient(raw)
         assert result is not None
-
-
-# ---------------------------------------------------------------------------
-# partition_tool_calls
-# ---------------------------------------------------------------------------
-
-
-class TestPartitionToolCalls:
-    def test_all_safe_single_batch(self):
-        class ReadOnlyTool:
-            is_read_only = True
-
-        tools = {"search": ReadOnlyTool(), "grep": ReadOnlyTool()}
-        calls = [{"name": "search"}, {"name": "grep"}]
-        batches = partition_tool_calls(calls, tools)
-        assert len(batches) == 1
-        assert batches[0]["is_parallel"] is True
-        assert len(batches[0]["calls"]) == 2
-
-    def test_all_unsafe_serial(self):
-        class WriteTool:
-            is_read_only = False
-
-        tools = {"write1": WriteTool(), "write2": WriteTool()}
-        calls = [{"name": "write1"}, {"name": "write2"}]
-        batches = partition_tool_calls(calls, tools)
-        assert len(batches) == 2
-        assert all(not b["is_parallel"] for b in batches)
-
-    def test_mixed_partitioned(self):
-        class ReadTool:
-            is_read_only = True
-
-        class WriteTool:
-            is_read_only = False
-
-        tools = {"read": ReadTool(), "write": WriteTool(), "read2": ReadTool()}
-        calls = [{"name": "read"}, {"name": "write"}, {"name": "read2"}]
-        batches = partition_tool_calls(calls, tools)
-        assert len(batches) == 3
-        assert batches[0]["is_parallel"] is True
-        assert batches[1]["is_parallel"] is False
-        assert batches[2]["is_parallel"] is True
-
-    def test_unknown_tool_treated_as_unsafe(self):
-        calls = [{"name": "unknown_tool"}]
-        batches = partition_tool_calls(calls, {})
-        assert len(batches) == 1
-        assert batches[0]["is_parallel"] is False
-
-    def test_exception_in_check_treated_as_unsafe(self):
-        class BrokenTool:
-            @property
-            def is_read_only(self):
-                raise RuntimeError("broken")
-
-        tools = {"broken": BrokenTool()}
-        calls = [{"name": "broken"}]
-        batches = partition_tool_calls(calls, tools)
-        assert batches[0]["is_parallel"] is False
-
-
-# ---------------------------------------------------------------------------
-# withhold_and_recover
-# ---------------------------------------------------------------------------
-
-
-class TestWithholdAndRecover:
-    @pytest.mark.asyncio
-    async def test_success_no_recovery_needed(self):
-        async def op():
-            return "ok"
-
-        async def recover(err):
-            return "recovered"
-
-        result, recovered = await withhold_and_recover(op, recover)
-        assert result == "ok"
-        assert recovered is False
-
-    @pytest.mark.asyncio
-    async def test_recovery_on_failure(self):
-        async def op():
-            raise RuntimeError("failed")
-
-        async def recover(err):
-            return "recovered"
-
-        result, recovered = await withhold_and_recover(op, recover)
-        assert result == "recovered"
-        assert recovered is True
-
-    @pytest.mark.asyncio
-    async def test_fallback_when_both_fail(self):
-        async def op():
-            raise RuntimeError("op failed")
-
-        async def recover(err):
-            raise RuntimeError("recover failed")
-
-        result, recovered = await withhold_and_recover(op, recover, fallback_result="fallback")
-        assert result == "fallback"
-        assert recovered is True
-
-    @pytest.mark.asyncio
-    async def test_raises_when_no_fallback(self):
-        async def op():
-            raise ValueError("op failed")
-
-        async def recover(err):
-            raise RuntimeError("recover failed")
-
-        with pytest.raises(ValueError, match="op failed"):
-            await withhold_and_recover(op, recover)
-
-    @pytest.mark.asyncio
-    async def test_recovery_receives_original_error(self):
-        captured = {}
-
-        async def op():
-            raise ValueError("specific error")
-
-        async def recover(err):
-            captured["error"] = err
-            return "fixed"
-
-        await withhold_and_recover(op, recover)
-        assert isinstance(captured["error"], ValueError)
-        assert "specific" in str(captured["error"])
 
 
 # ---------------------------------------------------------------------------

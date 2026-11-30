@@ -11,12 +11,13 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse
 
-import httpx
+from src.services.blob_client import (
+    BlobHttpClient,
+    sibling_blob_url,
+    validate_blob_object_url,
+)
 
-BLOB_API_VERSION = "2023-11-03"
-STORAGE_SCOPE = "https://storage.azure.com/.default"
 ADMIN_CONFIG_BLOB_NAME = "admin-config.json"
 AUTOMATIC_RUN_STATE_BLOB_NAME = "automatic-run-state.json"
 
@@ -48,39 +49,11 @@ def _serialize(payload: dict[str, Any]) -> bytes:
 
 
 def _blob_url_from_checkpoint(checkpoint_url: str, blob_name: str = ADMIN_CONFIG_BLOB_NAME) -> str:
-    parsed = urlparse(checkpoint_url.strip())
-    parts = [part for part in parsed.path.split("/") if part]
-    hostname = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme != "https"
-        or not hostname.endswith(".blob.core.windows.net")
-        or len(parts) < 2
-        or parsed.username
-        or parsed.password
-        or parsed.port
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("checkpoint_blob_url must identify an Azure Blob over HTTPS")
-    return f"https://{hostname}/{parts[0]}/{blob_name}"
+    return sibling_blob_url(checkpoint_url, blob_name, label="checkpoint_blob_url")
 
 
 def _validate_blob_url(blob_url: str) -> str:
-    parsed = urlparse(blob_url.strip())
-    parts = [part for part in parsed.path.split("/") if part]
-    hostname = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme != "https"
-        or not hostname.endswith(".blob.core.windows.net")
-        or len(parts) != 2
-        or parsed.username
-        or parsed.password
-        or parsed.port
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("admin_config_blob_url must identify one Azure Blob over HTTPS")
-    return f"https://{hostname}/{parts[0]}/{parts[1]}"
+    return validate_blob_object_url(blob_url, label="admin_config_blob_url")
 
 
 class AdminConfigStore:
@@ -134,28 +107,14 @@ class BlobAdminConfigStore(AdminConfigStore):
 
     def __init__(self, blob_url: str):
         self._url = blob_url
-        self._credential = None
+        self._blob = BlobHttpClient(timeout_s=_REQUEST_TIMEOUT_S)
 
     @property
     def configured(self) -> bool:
         return True
 
-    def _token(self) -> str:
-        if self._credential is None:
-            from src.config import get_azure_credential
-
-            self._credential = get_azure_credential()
-        return self._credential.get_token(STORAGE_SCOPE).token
-
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._token()}",
-            "x-ms-version": BLOB_API_VERSION,
-        }
-
     async def read(self) -> AdminConfigSnapshot:
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.get(self._url, headers=self._headers())
+        response = await self._blob.get(self._url)
         if response.status_code == 404:
             return AdminConfigSnapshot(payload={}, etag=None)
         response.raise_for_status()
@@ -170,16 +129,11 @@ class BlobAdminConfigStore(AdminConfigStore):
         return AdminConfigSnapshot(payload=payload, etag=response.headers.get("ETag"))
 
     async def write(self, payload: dict[str, Any], etag: Optional[str]) -> str:
-        headers = self._headers()
-        headers.update(
-            {
-                "x-ms-blob-type": "BlockBlob",
-                "Content-Type": "application/json; charset=utf-8",
-                "If-Match" if etag else "If-None-Match": etag or "*",
-            }
+        response = await self._blob.put_block_blob(
+            self._url,
+            _serialize(payload),
+            etag=etag,
         )
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.put(self._url, headers=headers, content=_serialize(payload))
         if response.status_code == 412:
             raise AdminConfigConflictError(self._url)
         response.raise_for_status()

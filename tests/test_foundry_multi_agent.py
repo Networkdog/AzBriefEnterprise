@@ -25,10 +25,6 @@ def _specialist_result(
             "resource_graph": [
                 "query:Resources | where type =~ 'microsoft.storage/storageaccounts'"
             ],
-            "azure_mcp": [
-                "resource:/subscriptions/sub/resourceGroups/rg/providers/"
-                "Microsoft.Storage/storageAccounts/a"
-            ],
             "azure_api": ["cost:subscription/sub/2026-08"],
         }[role]
     return json.dumps(
@@ -53,7 +49,6 @@ def _settings(**overrides) -> Settings:
         "foundry_project_endpoint": _ENDPOINT,
         "foundry_coordinator_agent_name": "azbrief-coordinator",
         "foundry_resource_graph_agent_name": "azbrief-resource-graph",
-        "foundry_azure_mcp_agent_name": "azbrief-azure-mcp",
         "foundry_azure_api_agent_name": "azbrief-azure-api",
         "foundry_report_writer_agent_name": "azbrief-report-writer",
         "foundry_quality_reviewer_agent_name": "azbrief-quality-reviewer",
@@ -73,9 +68,6 @@ def recorded_calls(monkeypatch):
     answers = {
         "azbrief-resource-graph": _specialist_result(
             "resource_graph", "3 storage accounts match the retirement condition"
-        ),
-        "azbrief-azure-mcp": _specialist_result(
-            "azure_mcp", "All matching storage accounts are available"
         ),
         "azbrief-azure-api": _specialist_result(
             "azure_api", "The matching service cost was measured over 30 days"
@@ -142,11 +134,9 @@ class TestSpecialistCollaboration:
         assert merged.startswith("Azure Update: TLS retirement")
         assert foundry_backend.SPECIALIST_CONTEXT_HEADER in merged
         assert "Resource Graph KQL and result analysis" in merged
-        assert "Azure MCP tenant analysis" in merged
         assert "ARM, Cost Management, and Billing analysis" in merged
         assert {call["agent"] for call in recorded_calls} == {
             "azbrief-resource-graph",
-            "azbrief-azure-mcp",
             "azbrief-azure-api",
         }
         completed = [entry for entry in logs if entry["event"] == "foundry_specialist_completed"]
@@ -177,9 +167,7 @@ class TestSpecialistCollaboration:
 
         assert set(calls["resource_graph"]["local_tools"]) == {"query_azure_resources"}
         assert set(calls["azure_api"]["local_tools"]) == {"get_cost_by_service"}
-        assert "local_tools" not in calls["azure_mcp"]
         assert calls["resource_graph"]["task_id"] == "specialist:resource_graph"
-        assert calls["azure_mcp"]["task_id"] == "specialist:azure_mcp"
         assert calls["azure_api"]["task_id"] == "specialist:azure_api"
         assert all(call["trace_id"] == "trace-1" for call in calls.values())
 
@@ -192,10 +180,8 @@ class TestSpecialistCollaboration:
         await node({"update_context": "ctx"})
 
         prompts = {call["agent"]: call["prompt"] for call in recorded_calls}
-        for agent in ("azbrief-azure-mcp", "azbrief-azure-api"):
-            assert f"Azure tenant ID: {_TENANT}" in prompts[agent]
-            assert f"Azure subscription ID: {_SUBSCRIPTION}" in prompts[agent]
-        assert "never pass the literal `default`" in prompts["azbrief-azure-mcp"]
+        assert f"Azure tenant ID: {_TENANT}" in prompts["azbrief-azure-api"]
+        assert f"Azure subscription ID: {_SUBSCRIPTION}" in prompts["azbrief-azure-api"]
         assert "Azure tenant ID:" not in prompts["azbrief-resource-graph"]
 
     @pytest.mark.asyncio
@@ -206,14 +192,13 @@ class TestSpecialistCollaboration:
         await node({"update_context": "ctx"})
 
         prompts = {call["agent"]: call["prompt"] for call in recorded_calls}
-        assert "Azure subscription ID:" not in prompts["azbrief-azure-mcp"]
         assert "Azure subscription ID:" not in prompts["azbrief-azure-api"]
 
     @pytest.mark.asyncio
     async def test_failed_specialist_becomes_an_explicit_gap(self, sdk_present, monkeypatch):
         async def fake_invoke(endpoint, agent, prompt, timeout_s, **kwargs):
             role = agent.removeprefix("azbrief-").replace("-", "_")
-            if role == "azure_mcp":
+            if role == "azure_api":
                 raise RuntimeError("unavailable")
             return _specialist_result(role, "grounded")
 
@@ -221,8 +206,8 @@ class TestSpecialistCollaboration:
         node = foundry_backend.build_specialist_collaboration_node(_settings())
         merged = (await node({"update_context": "ctx"}))["update_context"]
 
-        assert "azure_mcp specialist failed: RuntimeError" in merged
-        assert "Azure MCP tenant analysis [partial]" in merged
+        assert "azure_api specialist failed: RuntimeError" in merged
+        assert "ARM, Cost Management, and Billing analysis [partial]" in merged
         assert "Resource Graph KQL and result analysis [ok]" in merged
 
     @pytest.mark.asyncio
@@ -262,14 +247,14 @@ class TestSpecialistCollaboration:
     async def test_wrong_evidence_prefix_is_rejected(self, sdk_present, monkeypatch):
         async def fake_invoke(endpoint, agent, prompt, timeout_s, **kwargs):
             role = agent.removeprefix("azbrief-").replace("-", "_")
-            evidence = ["https://example.com/not-tenant-evidence"] if role == "azure_mcp" else None
+            evidence = ["https://example.com/not-tenant-evidence"] if role == "azure_api" else None
             return _specialist_result(role, "grounded", evidence=evidence)
 
         monkeypatch.setattr(foundry_backend, "_invoke_foundry_agent", fake_invoke)
         node = foundry_backend.build_specialist_collaboration_node(_settings())
         merged = (await node({"update_context": "ctx"}))["update_context"]
 
-        assert "azure_mcp specialist returned invalid output" in merged
+        assert "azure_api specialist returned invalid output" in merged
 
     @pytest.mark.asyncio
     async def test_leading_zero_claim_id_is_rejected(self, sdk_present, monkeypatch):

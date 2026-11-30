@@ -3,35 +3,34 @@
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `agent`
 
 Azure Update 한 건을 근거 기반 `AnalysisResult`로 바꾸는 핵심 계층입니다. Foundry Hosted Agent
-안에서 LangGraph를 실행하고, 여섯 specialist Prompt Agent와 role-scoped read-only tool을
+안에서 LangGraph를 실행하고, 다섯 specialist Prompt Agent와 role-scoped read-only tool을
 호출하며, 결과의 품질과 실행 안전성을 검증합니다.
 
 ## 구성 지도
 
 | 파일/디렉터리 | 책임 |
 |---|---|
-| [`analyzer.py`](analyzer.py) | Pydantic domain model과 Plan-Execute-Evaluate-Report LangGraph |
+| [`models.py`](models.py) | 제어면과 Hosted Agent가 공유하는 Pydantic 도메인 모델 및 은퇴 카운트다운 추출 |
+| [`analyzer.py`](analyzer.py) | Plan-Execute-Evaluate-Report LangGraph 상태 머신 |
 | [`foundry_backend.py`](foundry_backend.py) | Prompt Agent Responses adapter와 specialist collaboration |
 | [`hosted_contract.py`](hosted_contract.py) | 분석·맞춤화·출시 전 평가를 위한 strict v3 wire model과 기존 v2 비범위 요청 호환 |
 | [`scope.py`](scope.py) | Management Group/Subscription/Resource Group 분석 범위와 비동기 context 격리 |
 | [`hosted_client.py`](hosted_client.py) | Entra token으로 Hosted endpoint를 호출하는 control-plane proxy |
 | [`tools.py`](tools.py) | LangChain `BaseTool`, Pydantic input, KQL 실행·복구, tool registry |
 | [`context_store.py`](context_store.py) | budget 초과 tool result를 `[ref=Rn]`으로 검색 가능하게 보존 |
-| [`resilience.py`](resilience.py) | backoff, circuit breaker, deadline, output recovery, concurrency partition |
+| [`resilience.py`](resilience.py) | backoff, circuit breaker, deadline, output recovery |
 | [`action_verification.py`](action_verification.py) | action item의 정적·LLM·policy 3계층 안전 gate |
 | [`geval.py`](geval.py) | 최종 보고서의 의미적 품질 평가 |
 | [`trajectory.py`](trajectory.py) | 도구 성공률·retry·revision을 보는 결정론적 process 평가 |
 | [`telemetry.py`](telemetry.py) | trace/span과 token/tool observability |
 | [`kql_knowledge.py`](kql_knowledge.py) | tenant-neutral seed를 읽고 runtime query/schema 지식은 ignored data 경로에 저장 |
-| [`history.py`](history.py) | retirement와 과거 분석 이력 보조 데이터 |
-| [`pattern_memory.py`](pattern_memory.py) | 반복 분석 pattern의 best-effort 로컬 저장 |
 | [`prompts/`](prompts/README.md) | phase, 언어, category별 prompt 조립 |
 
 ## 분석 흐름
 
 ```mermaid
 flowchart LR
-  I[Hosted v3 analysis or evaluation request] --> E[Resource Graph + Azure MCP + Azure API]
+  I[Hosted v3 analysis or evaluation request] --> E[Resource Graph + Azure API]
   E --> P[Coordinator plan]
     P --> X[Execute tools]
     X --> V[Evaluate evidence]

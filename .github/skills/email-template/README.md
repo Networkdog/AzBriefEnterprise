@@ -2,8 +2,8 @@
 
 [프로젝트 README](../../../README.md) > [skills](../README.md) > `email-template`
 
-분석 결과를 **반응형 HTML/plain-text 이메일로 렌더링하고 Azure Communication Services로
-전달하는 경로**를 수정할 때 사용하는 skill입니다. 상세 호환성 규칙은 [`SKILL.md`](SKILL.md)에
+분석 결과를 **반응형 HTML/plain-text 이메일로 렌더링하고 Microsoft Graph `sendMail`로
+직접 전달하는 경로**를 수정할 때 사용하는 skill입니다. 상세 호환성 규칙은 [`SKILL.md`](SKILL.md)에
 있습니다.
 
 ## 코드 연결
@@ -11,9 +11,9 @@
 | 경로 | 책임 |
 |---|---|
 | [`src/email/templates.py`](../../../src/email/templates.py) | 마크다운 변환, 섹션 formatter, HTML template, responsive/Outlook CSS |
-| [`src/email/service.py`](../../../src/email/service.py) | 단건·digest 조립, ACS 전송, plain-text fallback |
+| [`src/email/service.py`](../../../src/email/service.py) | 단건·digest 조립, Microsoft Graph 전송, plain-text fallback |
 | [`src/i18n/labels`](../../../src/i18n/labels/) | 언어별 화면/이메일 label |
-| [`src/agent/analyzer.py`](../../../src/agent/analyzer.py) | renderer가 소비하는 `AnalysisResult` 모델 |
+| [`src/agent/models.py`](../../../src/agent/models.py) | renderer가 소비하는 `AnalysisResult` 모델과 은퇴 카운트다운 추출 |
 | [`src/services/microsoft_learn.py`](../../../src/services/microsoft_learn.py) | 공식 문서 본문의 설명 있는 시각 자료 후보 추출 |
 
 ## 사용 예시

@@ -26,7 +26,6 @@ from src.agent.resilience import (
 )
 from src.services.billing import BillingService
 from src.services.cost_management import CostManagementService
-from src.services.log_analytics import LogAnalyticsService
 from src.services.microsoft_learn import MicrosoftLearnService
 from src.services.resource_graph import ResourceGraphQueryBuilder, ResourceGraphService
 
@@ -35,27 +34,14 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 # Concurrency-safety registry
 # ---------------------------------------------------------------------------
-# Names of tools that MUTATE state (create/update/delete Azure resources or send
-# side effects). The execution scheduler runs read-only tools in parallel and
-# any tool listed here SERIALLY, one at a time, after the parallel batch.
-#
-# AzBrief is intentionally read-only: every current tool issues Resource Graph
-# queries, REST GETs, doc searches, or cost/log reads — so this set is empty and
-# all tasks run in parallel. Register a tool's ``name`` here the moment a
-# write-capable tool is added, and the scheduler will fail-closed to serial
-# execution for it without any other change. See ``AzureUpdateAnalyzer._execution_node``.
 WRITE_TOOL_NAMES: frozenset[str] = frozenset()
 
 # ---------------------------------------------------------------------------
 # KQL routing registry
 # ---------------------------------------------------------------------------
-# Names of tools whose arguments carry a KQL query (Resource Graph or Log
-# Analytics). LLM-assisted repair of these arguments MUST use the Resource
-# Graph specialist, never the coordinator or quality reviewer.
 KQL_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "query_azure_resources",
-        "query_log_analytics",
         "explore_resource_schema",
     }
 )
@@ -2987,205 +2973,6 @@ class ListBillingProfilesTool(BaseTool):
         return "\n".join(lines)
 
 
-# ============================================================================
-# Log Analytics Tools
-# ============================================================================
-
-
-class QueryLogAnalyticsInput(BaseModel):
-    """Input for querying Log Analytics."""
-
-    query: str = Field(description="KQL query string")
-    hours: int = Field(default=24, description="Past N hours range (default: 24)")
-
-
-class QueryLogAnalyticsTool(BaseTool):
-    """Tool to query Azure Log Analytics."""
-
-    name: str = "query_log_analytics"
-    description: str = """Executes KQL queries on Azure Log Analytics workspace.
-    
-    Can analyze operational logs, security events, performance metrics, etc.
-    Useful for understanding current operational status during Azure Update analysis.
-    
-    Key tables:
-    - AzureActivity: Azure activity log
-    - SigninLogs: Sign-in activity
-    - SecurityEvent: Security events
-    - Perf: Performance counters
-    - ContainerLog: Container logs
-    """
-    args_schema: Type[BaseModel] = QueryLogAnalyticsInput
-
-    _service: Optional[LogAnalyticsService] = None
-
-    def __init__(self, service: Optional[LogAnalyticsService] = None, **kwargs):
-        """Initialize with optional service."""
-        super().__init__(**kwargs)
-        self._service = service or LogAnalyticsService()
-
-    def _run(self, query: str, hours: int = 24) -> str:
-        """Sync execution not supported."""
-        raise NotImplementedError("Use async version")
-
-    async def _arun(self, query: str, hours: int = 24) -> str:
-        """Query Log Analytics asynchronously."""
-        from datetime import timedelta
-
-        try:
-            result = await self._service.query_logs(query, timedelta(hours=hours))
-
-            if not result.get("success"):
-                return f"Log Analytics query error: {result.get('error', 'Unknown error')}"
-
-            data = result.get("data", [])
-            if not data:
-                return "No query results."
-
-            output_lines = [f"## Log Analytics query results ({len(data)} rows)\n"]
-
-            # Format as table
-            if data:
-                columns = list(data[0].keys())
-                output_lines.append("| " + " | ".join(columns) + " |")
-                output_lines.append("| " + " | ".join(["---"] * len(columns)) + " |")
-
-                for row in data[:30]:
-                    values = [str(row.get(col, ""))[:50] for col in columns]
-                    output_lines.append("| " + " | ".join(values) + " |")
-
-                if len(data) > 30:
-                    output_lines.append(f"\n... and {len(data) - 30} more rows")
-
-            return "\n".join(output_lines)
-
-        except Exception as e:
-            logger.error("Log Analytics query failed", error=str(e))
-            return f"Log Analytics query error: {str(e)}"
-
-
-class GetRecentErrorsInput(BaseModel):
-    """Input for getting recent errors."""
-
-    hours: int = Field(default=24, description="Past N hours range (default: 24)")
-
-
-class GetRecentErrorsTool(BaseTool):
-    """Tool to get recent errors from Log Analytics."""
-
-    name: str = "get_recent_errors"
-    description: str = """Retrieves recent error logs from Azure Log Analytics.
-    
-    Useful for understanding the current error state of the operational environment before applying Azure Updates.
-    Evaluate whether the update can resolve existing issues or poses new risks.
-    """
-    args_schema: Type[BaseModel] = GetRecentErrorsInput
-
-    _service: Optional[LogAnalyticsService] = None
-
-    def __init__(self, service: Optional[LogAnalyticsService] = None, **kwargs):
-        """Initialize with optional service."""
-        super().__init__(**kwargs)
-        self._service = service or LogAnalyticsService()
-
-    def _run(self, hours: int = 24) -> str:
-        """Sync execution not supported."""
-        raise NotImplementedError("Use async version")
-
-    async def _arun(self, hours: int = 24) -> str:
-        """Get recent errors asynchronously."""
-        try:
-            result = await self._service.get_recent_errors(hours=hours)
-
-            if not result.get("success"):
-                return f"Error log query failed: {result.get('error', 'Unknown error')}"
-
-            errors = result.get("errors", [])
-            if not errors:
-                return f"✅ No errors found in the last {hours} hours."
-
-            output_lines = [
-                f"## Recent error log ({hours} hours)\n",
-                f"**Total error types**: {len(errors)}\n",
-            ]
-
-            for i, error in enumerate(errors[:20], 1):
-                count = error.get("ErrorCount", 0)
-                msg = error.get("ErrorMessage", "Unknown")[:100]
-                output_lines.append(f"{i}. **[{count} occurrences]** {msg}")
-
-            return "\n".join(output_lines)
-
-        except Exception as e:
-            logger.error("Recent errors query failed", error=str(e))
-            return f"Error log query failed: {str(e)}"
-
-
-class GetActivityLogSummaryInput(BaseModel):
-    """Input for getting activity log summary."""
-
-    hours: int = Field(default=24, description="Past N hours range (default: 24)")
-
-
-class GetActivityLogSummaryTool(BaseTool):
-    """Tool to get Azure Activity Log summary."""
-
-    name: str = "get_activity_log_summary"
-    description: str = """Retrieves Azure Activity Log summary.
-    
-    Provides a summary of recent Azure operations:
-    - Total operations and failure rate
-    - Top callers information
-    - Activity by resource group
-    
-    Useful for understanding recent changes before applying Azure Updates.
-    """
-    args_schema: Type[BaseModel] = GetActivityLogSummaryInput
-
-    _service: Optional[LogAnalyticsService] = None
-
-    def __init__(self, service: Optional[LogAnalyticsService] = None, **kwargs):
-        """Initialize with optional service."""
-        super().__init__(**kwargs)
-        self._service = service or LogAnalyticsService()
-
-    def _run(self, hours: int = 24) -> str:
-        """Sync execution not supported."""
-        raise NotImplementedError("Use async version")
-
-    async def _arun(self, hours: int = 24) -> str:
-        """Get activity log summary asynchronously."""
-        try:
-            result = await self._service.get_activity_log_summary(hours=hours)
-
-            if not result.get("success"):
-                return f"Activity Log query failed: {result.get('error', 'Unknown error')}"
-
-            output_lines = [
-                f"## Azure Activity Log Summary ({hours} hours)\n",
-                f"- **Total operations**: {result.get('total_operations', 0):,}",
-                f"- **Failed operations**: {result.get('total_failures', 0):,}",
-                f"- **Failure rate**: {result.get('failure_rate', 0):.1f}%\n",
-            ]
-
-            operations = result.get("operations", [])
-            if operations:
-                output_lines.append("### Top operations")
-                for i, op in enumerate(operations[:10], 1):
-                    success = op.get("SuccessCount", 0)
-                    fail = op.get("FailCount", 0)
-                    output_lines.append(
-                        f"{i}. {op.get('OperationName', 'N/A')}\n"
-                        f"   - Success: {success}, Failed: {fail}"
-                    )
-
-            return "\n".join(output_lines)
-
-        except Exception as e:
-            logger.error("Activity log summary query failed", error=str(e))
-            return f"Activity Log query failed: {str(e)}"
-
-
 # ---------------------------------------------------------------------------
 # Service Region Availability Tool (via ARM providers API)
 # ---------------------------------------------------------------------------
@@ -4308,12 +4095,10 @@ def get_all_tools() -> list[BaseTool]:
     Shares service instances across tools to avoid duplicate connections,
     credential discovery, and subscription enumeration.
     """
-    # Shared service instances — one per service type
     rg_service = ResourceGraphService()
     learn_service = MicrosoftLearnService()
     cost_service = CostManagementService()
     billing_service = BillingService()
-    log_service = LogAnalyticsService()
 
     return [
         # Basic Resource Graph tools
@@ -4328,7 +4113,7 @@ def get_all_tools() -> list[BaseTool]:
         # Resource Configuration & Dependency tools (Deep Environment Intelligence)
         GetResourceConfigurationsTool(service=rg_service),
         GetResourceDependenciesTool(service=rg_service),
-        # Azure Advisor & Service Health (via Resource Graph)
+        # Azure Advisor & Service Health
         GetAdvisorRecommendationsTool(),
         GetServiceHealthTool(service=rg_service),
         # Impact analysis tools (via REST API)
@@ -4342,10 +4127,6 @@ def get_all_tools() -> list[BaseTool]:
         # Azure Billing tools
         ListBillingAccountsTool(service=billing_service),
         ListBillingProfilesTool(service=billing_service),
-        # Log Analytics tools
-        QueryLogAnalyticsTool(service=log_service),
-        GetRecentErrorsTool(service=log_service),
-        GetActivityLogSummaryTool(service=log_service),
         # Microsoft Learn documentation tools
         SearchAzureDocsTool(service=learn_service),
         FetchDocumentationLinkTool(service=learn_service),

@@ -140,6 +140,12 @@ Thumbs.db
 
 # Azure
 .azure/
+artifacts/
+infra/appservice/*.parameters.json
+!infra/appservice/*.parameters.example.json
+infra/appservice/deploy.config.json
+logicapp/local.settings.json
+logicapp/infra/deploy.mail-logicapp.json
 
 # Local development
 *.local

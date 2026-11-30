@@ -1,7 +1,7 @@
 """Durable checkpoint for orchestrated digest runs.
 
 The "analysed up to" watermark lives in a blob written with the workload's
-managed identity, so a Container Apps Job and the Container App share one
+managed identity, so the WebJob and the web app share one
 source of truth without any local state.
 
 Two invariants make a lost run cost duplicate work rather than a skipped update:
@@ -23,15 +23,13 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
-import httpx
 from structlog import get_logger
 
 from src.config import get_settings
+from src.services.blob_client import BlobHttpClient
 
 logger = get_logger()
 
-BLOB_API_VERSION = "2021-08-06"
-STORAGE_SCOPE = "https://storage.azure.com/.default"
 CHECKPOINT_KEY = "last_successful_run_at"
 
 _REQUEST_TIMEOUT_S = 30
@@ -125,45 +123,27 @@ class BlobCheckpointStore(CheckpointStore):
 
     def __init__(self, blob_url: str):
         self._url = blob_url
-        self._credential = None
+        self._blob = BlobHttpClient(timeout_s=_REQUEST_TIMEOUT_S)
 
     @property
     def configured(self) -> bool:
         return True
 
-    def _token(self) -> str:
-        if self._credential is None:
-            from src.config import get_azure_credential
-
-            self._credential = get_azure_credential()
-        return self._credential.get_token(STORAGE_SCOPE).token
-
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._token()}",
-            "x-ms-version": BLOB_API_VERSION,
-        }
-
     async def _read(self) -> tuple[Optional[datetime], Optional[str]]:
         """Return the stored watermark and the blob's ETag."""
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.get(self._url, headers=self._headers())
+        response = await self._blob.get(self._url)
         if response.status_code == 404:
             return None, None
         response.raise_for_status()
         return _parse_checkpoint(response.text), response.headers.get("ETag")
 
     async def _write(self, watermark: datetime, etag: Optional[str]) -> None:
-        headers = self._headers()
-        headers["x-ms-blob-type"] = "BlockBlob"
-        headers["Content-Type"] = "application/json"
-        # Without the guard two concurrent runs could interleave read and write.
-        headers["If-Match" if etag else "If-None-Match"] = etag or "*"
-
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.put(
-                self._url, headers=headers, content=_serialize(watermark).encode("utf-8")
-            )
+        response = await self._blob.put_block_blob(
+            self._url,
+            _serialize(watermark).encode("utf-8"),
+            content_type="application/json",
+            etag=etag,
+        )
         if response.status_code == 412:
             raise PreconditionFailed(self._url)
         response.raise_for_status()

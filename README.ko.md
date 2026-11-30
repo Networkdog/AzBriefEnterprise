@@ -9,15 +9,13 @@
 [![Python](https://img.shields.io/badge/python-3.10+-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Microsoft Foundry](https://img.shields.io/badge/Microsoft_Foundry-Hosted_Agent-0078D4.svg?style=flat&logo=microsoftazure&logoColor=white)](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents)
 [![LangGraph](https://img.shields.io/badge/LangGraph-agent-blue.svg?style=flat)](https://github.com/langchain-ai/langgraph)
-[![Container Apps](https://img.shields.io/badge/Container_Apps-job%20%2B%20app-0078D4.svg?style=flat&logo=microsoftazure&logoColor=white)](https://learn.microsoft.com/azure/container-apps/)
+[![App Service](https://img.shields.io/badge/App_Service-web%20app%20%2B%20WebJob-0078D4.svg?style=flat&logo=microsoftazure&logoColor=white)](https://learn.microsoft.com/azure/app-service/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Container Apps Job (cron) → Microsoft Foundry Hosted Agent → Communication Services
-· Container App 제어면 + `/admin` + `/mcp` · 기본값은 VNet 주입 + Private Endpoint
+App Service WebJob (cron) → Microsoft Foundry Hosted Agent → Microsoft Graph `sendMail`
+· App Service 웹앱 제어면 + `/admin` + `/archive` · 공용 Plan·Storage·Key Vault·Foundry 재사용
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FNetworkdog%2FAzBriefEnterprise%2Fmain%2Finfra%2Fazbrief-enterprise-deploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FNetworkdog%2FAzBriefEnterprise%2Fmain%2Finfra%2FcreateUiDefinition.json)
-
-[고객 배포 가이드](infra/CUSTOMER_DEPLOYMENT.md): 기반 배포 후 고객별 설정과 인수 검증을 진행합니다.
+한 번에 배포: [`scripts/deploy_appservice.ps1`](scripts/deploy_appservice.ps1) ([자세히](#배포))
 
 </div>
 
@@ -38,14 +36,16 @@ Container Apps Job (cron) → Microsoft Foundry Hosted Agent → Communication S
 - [엔드투엔드 동작](#엔드투엔드-동작)
 - [빠른 시작](#빠른-시작)
 - [배포](#배포)
-  - [원클릭 배포](#원클릭-배포)
-  - [네트워크 격리](#네트워크-격리-networkisolationmode)
+  - [한 번에 배포](#한-번에-배포)
+  - [지속적 배포 (GitHub Actions)](#지속적-배포-github-actions)
+  - [네트워크와 접근 제어](#네트워크와-접근-제어-kt-및-엔터프라이즈-프로필)
+  - [Microsoft Graph 직접 메일 발송](#microsoft-graph-직접-메일-발송)
   - [배포 후 단계](#배포-후-단계)
   - [예약 실행 운영](#예약-실행-운영)
 - [멀티 에이전트 파이프라인](#멀티-에이전트-파이프라인)
 - [관리자 콘솔](#관리자-콘솔)
 - [분석 아카이브](#분석-아카이브)
-- [피드백과 웹 미리보기](#피드백과-웹-미리보기)
+- [웹 미리보기](#웹-미리보기)
 - [분석 동작 방식](#분석-동작-방식)
 - [구독자별 보고서](#구독자별-보고서)
 - [구성](#구성)
@@ -127,14 +127,13 @@ digest를 팀 구성원의 받은 편지함으로 전달합니다.
 
 | | |
 |---|---|
-| **거버넌스가 적용된 전문가 팀** | 하나의 Foundry Hosted Agent가 전체 LangGraph 런타임을 소유하고, 서로 다른 여섯 Prompt Agent가 조정, Resource Graph, Azure MCP, Azure API, 보고서 작성, 품질 검토 전문성을 제공합니다 |
-| **모델 API 키 없음** | Foundry는 Entra 전용(`disableLocalAuth`)으로 동작하며 상태 계정도 Entra 전용입니다. Container App API/MCP 접근은 범위가 제한된 별도의 제어면 키를 사용합니다 |
-| **기본값은 프라이빗** | `vnetInjection`이 에이전트 컴퓨트를 위임 서브넷에 주입하고 Container Apps를 같은 VNet에 통합하며 Foundry, Key Vault, 상태 계정을 Private Endpoint 뒤에 둡니다 |
+| **거버넌스가 적용된 전문가 팀** | 하나의 Foundry Hosted Agent가 전체 LangGraph 런타임을 소유하고, 서로 다른 다섯 Prompt Agent가 조정, Resource Graph, Azure API, 보고서 작성, 품질 검토 전문성을 제공합니다 |
+| **모델 API 키 없음** | Foundry는 Entra 전용(`disableLocalAuth`)으로 동작하며 상태 계정도 Entra 전용입니다. 웹앱의 `/api/analyze` 접근은 Key Vault에 보관한 범위 제한 제어면 키를 사용합니다 |
+| **공용 플랫폼 재사용** | 웹앱과 WebJob은 **이미 있는** App Service Plan에 올라가고 기존 Storage Account, Key Vault, Foundry 프로젝트를 사용합니다. 템플릿은 identity, 사이트, 단일 private Blob container(`azbrief`), 최소 권한 역할 할당만 추가합니다 |
 | **관리형 분석 컴퓨트** | Foundry가 세션마다 격리된 Hosted Agent sandbox를 프로비저닝하고 endpoint, 수명 주기, 확장, 신원, 관측성을 관리합니다 |
 | **관리자 콘솔** | 명시적인 principal 허용 목록과 Entra ID 로그인을 적용한 `/admin`에서 실행 시작, 구성 확인, 실행 이력 검토가 가능합니다 |
-| **분석 아카이브** | `/archive`가 canonical 분석의 모든 버전을 private Blob Storage에 보존하고, 구독자 PII를 저장하지 않으면서 인증된 검색, 필터, 딥링크, 감사 출처를 제공합니다 |
-| **MCP 제어면** | `/mcp`의 인증된 Streamable HTTP가 분석 로직을 Container Apps로 되돌리지 않으면서 최근 업데이트, Hosted Agent 분석, digest 실행 상태를 제공합니다 |
-| **내구성 체크포인트** | "분석 완료 시점" watermark를 실행 완료 후에만 앞으로 이동하는 blob으로 저장하므로 중단된 실행은 업데이트를 건너뛰지 않고 같은 구간을 반복합니다 |
+| **분석 아카이브** | `/archive`가 canonical 분석의 모든 버전을 private Blob Storage(`entries/*`)에 보존하고, 구독자 PII를 저장하지 않으면서 인증된 검색, 필터, 딥링크, 감사 출처를 제공합니다 |
+| **내구성 체크포인트** | "분석 완료 시점" watermark(`state/checkpoint.json`)를 실행 완료 후에만 앞으로 이동시키므로 중단된 실행은 업데이트를 건너뛰지 않고 같은 구간을 반복합니다 |
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
@@ -158,9 +157,6 @@ digest를 팀 구성원의 받은 편지함으로 전달합니다.
 - **문서에서 검증한 명령** — 업데이트가 가리키는 Learn 페이지를 가져와 `<pre>` 명령 블록을
   본문과 별도로 추출합니다. 실제 `az`/PowerShell 명령이 컨텍스트 예산에서 사라져 단순히
   "Portal에서 확인"하라는 문구로 약화되지 않습니다.
-- **실무자 의견** — [Azure Weekly](https://azureweekly.info) digest에서 주제와 일치하는 글을
-  가져와 공식 문서에 없는 실무상의 주의점을 제공합니다.
-  `COMMUNITY_INSIGHTS_ENABLED=false`로 끌 수 있습니다.
 - **세 차례 검증하는 조치 항목** — 독자가 운영 환경에서 그대로 실행할 수 있는 보고서 부분은
   조치 항목뿐이므로 세 단계 안전 gate를 통과합니다. 결정론적 정적 gate는 rollback 없는 파괴적
   명령, 무인 `--yes`/`--force`, 미해결 `<placeholder>`, 근거에 없는 리소스 이름, 조작된 기한을
@@ -202,63 +198,52 @@ digest를 팀 구성원의 받은 편지함으로 전달합니다.
 ## 아키텍처
 
 ```
-Container Apps Job  ──  cron (0 2 * * * UTC), python -m src.scheduler
+App Service triggered WebJob  ──  5분마다, python -m src.scheduler (lease로 보호되는 디스패처)
   │
   ├─ Azure Update RSS ──────── digest 처리 구간 선택
   ├─ Hosted Agent endpoint ─── 업데이트마다 전체 분석 한 번 수행
-  ├─ Storage blob ──────────── 불변 분석 아카이브 저장 후 정방향 전용 체크포인트 기록
-  └─ Communication Services ── 구독자별 이메일
+  ├─ Storage blob (azbrief) ── 불변 분석 아카이브(entries/*) 저장 후 정방향 전용 체크포인트(state/*) 기록
+  └─ Microsoft Graph ───────── 구독자별 이메일 (Managed Identity POST /v1.0/users/{sender}/sendMail)
 
 Microsoft Foundry Hosted Agent  ──  hosted_agent_main.py → src/hosted_agent.py
   ├─ LangGraph ──────────────── Plan → Execute → Evaluate → Report
-  ├─ Prompt Agents ──────────── coordinator / Resource Graph / Azure MCP / Azure API / report / quality
+  ├─ Prompt Agents ──────────── coordinator / Resource Graph / Azure API / report / quality
   ├─ Microsoft Learn MCP ────── 기본 공식 문서 출처
   ├─ Web Search ─────────────── 최신 공개 근거 보완
-  ├─ Azure MCP Server ───────── Container Apps를 통한 읽기 전용 테넌트 근거
-  ├─ Cost/Advisor/Health/Policy/Region 근거 도구
+  ├─ Resource Graph + Cost/Advisor/Health/Policy/Region/Billing 근거 도구
   └─ 구독자 맞춤화
 
-Azure MCP Container App  ──  Entra 인증 HTTPS remote MCP
-  ├─ direct leaf tools ───────── group/resourcehealth/advisor만 제공
-  ├─ --read-only ────────────── create/update/delete 도구 없음
-  └─ managed identity ───────── 구독 Reader만 부여
-
-Container App  ──  제어면 이미지와 신원
-  ├─ /admin ─────────────────  Entra ID 로그인 + principal 허용 목록
+App Service 웹앱 (Linux, Python)  ──  제어면 코드와 신원
+  ├─ /admin ─────────────────  Entra ID 로그인(Easy Auth) + principal 허용 목록
   ├─ /archive ──────────────── canonical 분석 browser + reader 허용 목록
-  ├─ /api/* ─────────────────  orchestration API (X-API-Key)
-  └─ /mcp ──────────────────── 인증된 MCP Streamable HTTP
+  └─ /api/analyze ──────────── 단건 업데이트 분석 API (X-API-Key)
 ```
 
-Job과 App은 같은 **제어면 이미지**를 사용합니다. 피드 선택, canonical archive 영속화,
-체크포인트, 이메일 전달, Admin, API, MCP를 담당하지만 `AzureUpdateAnalyzer`를 만들지는 않습니다.
-둘 다 `HostedAgentAnalyzer`를 사용하며 Hosted Agent endpoint가 구성되지 않으면 fail closed합니다.
+WebJob과 웹앱은 **하나의 zip 패키지**로 배포되며 같은 managed identity로 같은 제어면 코드를
+실행합니다. 피드 선택, canonical archive 영속화, 체크포인트, 이메일 전달, Admin, API를
+담당하며 `AzureUpdateAnalyzer`를 만들거나 `langgraph`를 로드하지 않습니다. 둘 다
+`HostedAgentAnalyzer`를 사용하며 Hosted Agent endpoint가 구성되지 않으면 fail closed합니다.
 
 AzBrief의 분석 런타임은 **Foundry Hosted Agent**입니다. 소스는 `azure.yaml`에서 직접 배포하고,
 Foundry가 이미지를 빌드해 전용 endpoint와 Entra identity를 가진 불변 버전을 생성합니다. Hosted
-Agent는 프로젝트 범위 Responses API를 통해 서로 다른 여섯 개의 영속 Prompt Agent를 조정합니다.
-Resource Graph, Azure MCP, Azure API 전문가가 상호 보완적인 근거를 수집하고, Coordinator가 남은
-작업을 계획하며, Report Writer가 브리핑을 작성합니다. 독립적인 Quality Reviewer는 범위가 제한된
-수정을 한 번 요청할 수 있습니다. Azure 근거 도구는 Hosted Agent identity로 실행됩니다.
-파일 기반 이력과 패턴 최적화는 세션 동안 유지되는 `$HOME/.azbrief` 디렉터리를 사용합니다.
-배포된 `/app` 애플리케이션 패키지는 읽기 전용이기 때문입니다. 책임 경계와 검증 근거는
-[아키텍처 평가](.github/skills/foundry-agent-architecture/references/assessment.md)를 참고하십시오.
-제안된 [사용자 피드백 및 지속 개선 설계](.github/skills/foundry-agent-architecture/references/feedback-learning-system.md)는
-타입이 제한된 사용자별 선호와 평가 gate를 통과하는 전역 프롬프트 릴리스를 분리합니다. 아직
-런타임 기능은 아닙니다.
+Agent는 프로젝트 범위 Responses API를 통해 서로 다른 다섯 개의 영속 Prompt Agent를 조정합니다.
+Resource Graph와 Azure API 전문가가 병렬로 상호 보완적인 근거를 수집하고, Coordinator가 남은
+작업을 계획하며, Report Writer가 브리핑을 작성하고, 독립적인 Quality Reviewer가 근거 완전성과
+조치 안전성을 검증합니다. Azure 근거 도구는 Hosted Agent identity로 실행됩니다. KQL 스키마 탐색
+캐시는 세션 동안 유지되는 `$HOME/.azbrief` 디렉터리를 사용합니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
 ## 엔드투엔드 동작
 
 AzBrief Enterprise는 **제어면(control plane)** 과 **분석 런타임(analysis runtime)** 을
-의도적으로 분리합니다. Container App과 Container Apps Job은 어떤 업데이트를 언제 처리하고
+의도적으로 분리합니다. App Service 웹앱과 triggered WebJob은 어떤 업데이트를 언제 처리하고
 누구에게 전달할지 결정합니다. Microsoft Foundry Hosted Agent는 업데이트 한 건의 조사,
 테넌트 영향 평가, 보고서 생성, 구독자 맞춤화를 담당합니다.
 
 | 경계 | 소유하는 상태와 동작 | 소유하지 않는 것 |
 |---|---|---|
-| Container Apps Job (`src.scheduler`) | 예약 프로세스의 수명과 성공/실패 종료 코드 | LangGraph, Prompt Agent, 분석 도구 |
+| Triggered WebJob (`src.scheduler`) | 예약 프로세스의 수명과 성공/실패 종료 코드 | LangGraph, Prompt Agent, 분석 도구 |
 | Orchestrator (`src.orchestrator`) | RSS 처리 구간, 동시성, 실행 기록, digest 조립, 체크포인트 | 개별 업데이트의 분석 판단 |
 | Archive (`src.archive`, `src.services.archive`) | 공용 원본 문서, 불변 버전, 목록 metadata, Entra reader API/UI | 구독자별 맞춤본과 이메일 주소 |
 | Hosted proxy (`src.agent.hosted_client`) | 버전이 지정된 요청/응답 계약과 원격 호출 제한 시간 | 로컬 분석 대체 경로 |
@@ -270,14 +255,14 @@ AzBrief Enterprise는 **제어면(control plane)** 과 **분석 런타임(analys
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Job as Container Apps Job
+  participant Job as App Service WebJob
   participant CP as Orchestrator
   participant RSS as Azure Update RSS
   participant HA as Foundry Hosted Agent
   participant PA as Prompt Agents and tools
-  participant Archive as Archive blob
-  participant Mail as Communication Services
-  participant State as Checkpoint blob
+  participant Archive as Archive blob (azbrief/entries/*)
+  participant Mail as Microsoft Graph sendMail
+  participant State as Checkpoint blob (azbrief/state/*)
 
   Job->>CP: execute_run(run_id)
   CP->>State: 마지막 안전 watermark 조회
@@ -286,7 +271,7 @@ sequenceDiagram
   CP->>CP: published_date 기준 필터링 후 오래된 순서로 정렬
   loop 최대 MAX_CONCURRENT_ANALYSES
     CP->>HA: analyze_update(versioned request)
-    HA->>PA: Resource Graph + Azure MCP + Azure API evidence (parallel)
+    HA->>PA: Resource Graph + Azure API evidence (parallel)
     HA->>PA: coordinate, execute, evaluate, write, quality-review
     PA-->>HA: 근거가 포함된 AnalysisResult
     HA-->>CP: versioned completed response
@@ -314,7 +299,7 @@ sequenceDiagram
 5. 단건 실패는 다른 업데이트와 격리합니다. 영구적으로 실패하는 한 항목이 checkpoint를
   계속 붙잡지 않도록 실패 항목도 처리 완료로 간주합니다. 다만 연속 실패가 3건에 이르면 새
   원격 분석을 중단하며, 아직 시작하지 않은 항목은 watermark 뒤에 남습니다.
-6. Hosted 결과는 구독자 맞춤화 전에 `azbrief-archive`의 불변 문서로 저장합니다. Archive가
+6. Hosted 결과는 구독자 맞춤화 전에 private `azbrief` container(`entries/*`)의 불변 문서로 저장합니다. Archive가
   구성된 환경에서 저장에 실패하면 해당 항목은 watermark 완료로 표시되지 않으며 digest와
   checkpoint도 중단됩니다. 따라서 처리 구간이 archive보다 앞서갈 수 없습니다.
 7. 저장된 결과를 하나의 digest 후보 목록으로 모읍니다. 기본 digest는 관련성과 관계없이
@@ -350,7 +335,7 @@ checkpoint가 필요합니다. 운영 경보는 `completed` 하나가 아니라 
 
 ### 단건 Hosted Agent 호출
 
-Container App과 Job은 도메인 객체를 그대로 직렬화하지 않습니다.
+웹앱과 WebJob은 도메인 객체를 그대로 직렬화하지 않습니다.
 `src.agent.hosted_contract`의 Pydantic 모델이 업데이트, 작업 종류, 계약 버전, trace ID, 결과를
 정의합니다. Proxy는 이 내부 계약을 Foundry Responses 요청의 입력 텍스트로 넣고 `store=false`로
 호출합니다. 응답은 다음 순서로 검증합니다.
@@ -382,7 +367,7 @@ Hosted Agent는 요청을 받으면 `AZBRIEF_PROMPT_*` 환경 변수를 Prompt A
 
 ```mermaid
 flowchart LR
-  E[Resource Graph + Azure MCP + Azure API specialists] --> P[Coordinator plan]
+  E[Resource Graph + Azure API specialists] --> P[Coordinator plan]
   P --> X[Execute]
   X --> V[Quality reviewer: evidence completeness]
   V -->|sufficient| R[Report writer]
@@ -396,13 +381,12 @@ flowchart LR
   S --> O[AnalysisResult]
 ```
 
-**전문가 근거 수집.** `resource_graph`, `azure_mcp`, `azure_api` Prompt Agent가 서로 다른 근거
-영역을 병렬로 조사합니다. Resource Graph 전문가는 KQL 작성과 결과 해석을 담당합니다. Azure
-MCP 전문가는 인증된 읽기 전용 MCP를 통해 resource group, Resource Health, Advisor를 분석합니다.
-Azure API 전문가는 ARM, Policy, Activity Log, Cost Management/Billing 근거를 담당합니다. 각
+**전문가 근거 수집.** `resource_graph`, `azure_api` Prompt Agent가 서로 다른 근거 영역을 병렬로
+조사합니다. Resource Graph 전문가는 KQL 작성과 결과 해석을 담당합니다. Azure API 전문가는 ARM,
+Policy, Resource Health, Service Health, Advisor, Cost Management/Billing 근거를 담당합니다. 각
 결과는 stable claim ID, evidence URI, confidence, gap을 가진 strict JSON입니다. 한 전문가의
 실패는 `partial` gap으로 남아 downstream 단계가 이를 "영향 없음"으로 오인하지 않습니다.
-세 전문가가 모두 구성되지 않았거나 한 Agent 이름을 여러 역할에 재사용하면 Hosted Agent는
+다섯 전문가가 모두 구성되지 않았거나 한 Agent 이름을 여러 역할에 재사용하면 Hosted Agent는
 fail closed합니다.
 
 **Plan.** Coordinator가 업데이트 본문과 Microsoft Learn 문서를 먼저 읽고 조사 목표와
@@ -455,17 +439,16 @@ preview만 보고 리소스 부재를 결론 내릴 수 없습니다. `query_too
 - Checkpoint 쓰기 실패는 digest 실행 자체를 실패시키지 않습니다. 다음 실행에서 작업을
   반복하는 편이 업데이트를 누락하는 것보다 안전하기 때문입니다.
 
-Admin의 "run now"와 외부 API가 시작한 실행도 같은 `execute_run()`을 사용하므로 의미가
-같습니다. `/mcp`의 `analyze_azure_update`는 digest 실행을 만들지 않고 단건 Hosted Agent 분석을
-위임합니다. `get_recent_digest_runs`는 메모리의 최근 실행 기록을 읽습니다. 실행 기록은 관측을
-위한 것이며, 내구성이 필요한 처리 상태는 checkpoint만 소유합니다.
+Admin의 "run now" 실행도 같은 `execute_run()`을 사용하되 수동 선택은 예약 digest checkpoint를
+갱신하지 않습니다. 메모리의 실행 기록은 관측을 위한 것이며, 내구성이 필요한 처리 상태는
+checkpoint blob만 소유합니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
 ## 빠른 시작
 
-새 고객 설치는 [고객 배포 가이드](infra/CUSTOMER_DEPLOYMENT.md)를 따릅니다. 이 절은 로컬 개발용이며
-여기서 만드는 루트 `.env`를 고객 설정에 재사용하지 않습니다.
+Azure 배포는 [배포](#배포) 절의 `scripts/deploy_appservice.ps1`을 따릅니다. 이 절은 로컬 개발용이며
+여기서 만드는 루트 `.env`를 배포 설정에 재사용하지 않습니다.
 
 로컬 개발에서는 Azure CLI identity로 Microsoft Foundry 프로젝트에 이미 배포된 Agent를
 호출합니다. Azure OpenAI/OpenAI endpoint 또는 API key fallback은 없습니다.
@@ -494,14 +477,13 @@ FOUNDRY_PROJECT_ENDPOINT=https://your-resource.services.ai.azure.com/api/project
 FOUNDRY_HOSTED_AGENT_NAME=azbrief-analysis-hosted
 FOUNDRY_COORDINATOR_AGENT_NAME=azbrief-coordinator
 FOUNDRY_RESOURCE_GRAPH_AGENT_NAME=azbrief-resource-graph
-FOUNDRY_AZURE_MCP_AGENT_NAME=azbrief-azure-mcp
 FOUNDRY_AZURE_API_AGENT_NAME=azbrief-azure-api
 FOUNDRY_REPORT_WRITER_AGENT_NAME=azbrief-report-writer
 FOUNDRY_QUALITY_REVIEWER_AGENT_NAME=azbrief-quality-reviewer
 ```
 
-Hosted Agent 내부에서는 여섯 Prompt Agent 이름이 모두 필요하며 서로 달라야 합니다. Container
-App 또는 scheduler를 실행할 때는 `FOUNDRY_HOSTED_AGENT_NAME`이 필요합니다. Hosted Agent가
+Hosted Agent 내부에서는 다섯 Prompt Agent 이름이 모두 필요하며 서로 달라야 합니다. 웹앱
+또는 scheduler를 실행할 때는 `FOUNDRY_HOSTED_AGENT_NAME`이 필요합니다. Hosted Agent가
 없을 때 제어면은 로컬 분석으로 fallback하지 않으며, Hosted Agent도 누락된 전문가 역할을 하나의
 범용 Agent로 합치지 않습니다.
 
@@ -536,201 +518,212 @@ archive 저장까지 검증하지는 않습니다.
 
 ## 배포
 
-### 원클릭 배포
+AzBrief Enterprise는 **Azure App Service**에서 동작합니다. Linux Python **웹앱** 하나가
+`/api/analyze`, `/admin`, `/archive`를 제공하고, 같은 사이트 안의 **triggered WebJob** 하나가
+예약 digest를 실행하며, 메일은 **다중 도구 공용 Logic App Standard 릴레이**([`logicapp/`](logicapp/README.md))
+또는 웹앱/WebJob의 Managed Identity를 통한 **Microsoft Graph `sendMail`**로 발송합니다. 이
+topology는 Container Apps, 컨테이너 레지스트리, Azure Communication Services를 사용하지 않습니다.
 
-Foundry 계정과 모델 배포가 포함된 프로젝트, Container App(API + Admin + MCP), 일일 digest를
-실행하는 Container Apps Job, Key Vault, 상태·archive 저장소, 별도 평가 저장소, Communication Services로 구성된 Azure
-기반과 제어면을 배포합니다. Prompt Agent와 Hosted Agent는 Foundry 데이터 평면 객체이므로
-배포 후 단계에서 별도로 배포합니다.
+**KT 공용 MSP 환경 배포**(`Contributor` 전용, 배포자 Storage 쓰기 없음, 내장 `admin` 로그인, 오프라인
+컴파일 `azuredeploy.json` 포함 단일 아카이브 키트)는 [`infra/appservice/Build-Package.ps1`](infra/appservice/Build-Package.ps1)
+(`-IncludeDeployKit`)으로 빌드하고 [`infra/appservice/CUSTOMER_DEPLOY_KO.md`](infra/appservice/CUSTOMER_DEPLOY_KO.md)를
+따릅니다.
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FNetworkdog%2FAzBriefEnterprise%2Fmain%2Finfra%2Fazbrief-enterprise-deploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FNetworkdog%2FAzBriefEnterprise%2Fmain%2Finfra%2FcreateUiDefinition.json)
+### 한 번에 배포
 
-**먼저 [고객 배포 가이드](infra/CUSTOMER_DEPLOYMENT.md)를 확인하십시오.** 버튼은 승인된 모델과 버전,
-기존 고객 ACR, 이메일, Entra 접근을 입력하는 탭형 폼을 엽니다. VNet 격리를 유지하고 임시 공용
-접근과 정기 실행은 끄며 Key Vault purge protection을 켭니다. 준비용 앱은 80 포트와 `/`로
-응답하지만 아직 AzBrief 서비스는 아닙니다. 초기 동시 분석 수는 1입니다. 후속 설정은 VNet에
-연결된 배포 호스트에서 수행하며 고객별 소스 폴더와 azd 환경을 개발 환경과 분리합니다.
-폼은 Foundry와 VNet을 같은 리전에 배치합니다. 해당 리전의 모델·Hosted Agent 지원을 먼저 확인하십시오.
+다음 공용 리소스가 **이미 있다고 가정**합니다. 이 배포는 아래에 적은 단일 private Blob container,
+Key Vault secret, 역할 할당 외에는 이 리소스를 만들거나 수정하지 않습니다.
 
-**배포되는 항목**([infra/azbrief-enterprise-deploy.json](infra/azbrief-enterprise-deploy.json),
-[infra/enterprise/main.bicep](infra/enterprise/main.bicep)에서 작성):
+| 공용 리소스 | 요구 사항 |
+|---|---|
+| App Service Plan | **Linux**, Basic 이상(예약 WebJob에는 Always On 필요), 사이트와 같은 리전 |
+| Storage Account | 사이트에서 Blob endpoint에 접근 가능. 단일 private `azbrief` container(`state/*` + `entries/*`)는 템플릿이 생성 |
+| Key Vault | **Azure RBAC** 권한 모델 |
+| Microsoft Foundry | 계정 + 프로젝트(Entra 전용 가능) |
+
+```powershell
+az login
+Copy-Item infra/appservice/main.parameters.example.json infra/appservice/main.parameters.json
+# 편집: 공용 리소스 ID 네 개, foundryProjectName, webAppName, adminAllowedPrincipals ...
+./scripts/deploy_appservice.ps1 -ResourceGroup rg-azbrief `
+    -ParametersFile ./infra/appservice/main.parameters.json `
+    -CreateAdminEntraApp -ProvisionFoundryAgents -DeployHostedAgent -RunDispatcherOnce
+```
+
+[`scripts/deploy_appservice.ps1`](scripts/deploy_appservice.ps1)(PowerShell 7, Azure CLI)은 전체
+과정을 수행하며 다시 실행해도 안전합니다.
+
+1. Azure CLI 세션을 확인하고 `<placeholder>`가 남은 파라미터 파일을 거부합니다.
+2. `-CreateAdminEntraApp`이면 브라우저 로그인용 Entra 앱 등록을 만듭니다. 아니면 파라미터 파일에
+   `adminEntraClientId`를 지정합니다.
+3. 최초 배포 때 API key secret을 Key Vault에 만듭니다(`-RotateApiKey`로 교체). 존재 확인은 관리
+   평면으로 하므로 private endpoint 전용 vault에서도 동작하며 키는 출력하지 않습니다.
+4. [`infra/appservice/main.bicep`](infra/appservice/main.bicep)을 배포합니다.
+5. 선택적으로 다섯 Prompt Agent(`-ProvisionFoundryAgents`)와 Hosted Agent(`-DeployHostedAgent`)를
+   배포합니다.
+6. [`scripts/package_appservice.py`](scripts/package_appservice.py)로 zip 패키지를 만들어 zip
+   배포합니다. Linux wheel은 zip(`.python_packages`)에 포함하며 서버 측 빌드는 없습니다. Oryx는 앱을
+   `/tmp`에서 서비스하므로 WebJob이 코드를 볼 수 없기 때문입니다.
+7. `/health`, `azbrief-digest-dispatcher` WebJob 등록, `/api/analyze`가 로그인 페이지로
+   redirect되지 않는지, `/admin`이 익명 호출을 거부하는지 검증합니다.
+
+| 스위치 | 효과 |
+|---|---|
+| `-WhatIfOnly` | `az deployment group what-if`만 실행 |
+| `-SkipInfrastructure` | 코드만 재배포(패키지 + zip 배포 + 검증) |
+| `-InfrastructureOnly` | Bicep 배포 후 중단 |
+| `-RunDispatcherOnce` | 배포 후 WebJob을 한 번 시작 |
+| `-DispatcherSchedule` | `settings.job`에 기록하는 NCRONTAB 주기(기본 `0 */5 * * * *`) |
+
+**배포되는 항목**([infra/appservice/main.bicep](infra/appservice/main.bicep)):
 
 | 리소스 | 이름 | 비고 |
 |----------|------|-------|
-| User Assigned Managed Identity | `id-{baseName}` | Container App과 scheduler Job이 공유 |
-| Microsoft Foundry account | `aif-{baseName}-{suffix}` | `AIServices` · `allowProjectManagement` · **`disableLocalAuth`** |
-| Foundry project | `{baseName}-agents` | Hosted Agent와 Prompt Agent의 데이터 평면 작업 공간 |
-| Model deployment | 고객이 승인한 모델과 버전 | 리전·SKU·capacity 단위·할당량 확인 필요. 원본 ARM 기본값이 호환성을 보장하지는 않음 |
-| Key Vault | `kv-{baseName}-{suffix}` | RBAC 전용, 모든 런타임 secret 보관 |
-| 상태·archive 저장소 | `st{baseName}{suffix}` | Private `azbrief-state`·`azbrief-archive` container, **`allowSharedKeyAccess: false`** |
-| 평가 저장소 + Foundry AAD connection | `steval{baseName}{suffix}` | 평가 산출물용 별도 Entra 전용 Blob 계정. 고객 archive와 분리 |
-| Container Apps Environment | `cae-{baseName}-{suffix}` | 기본값에서 VNet 통합 |
-| Container App | `ca-{baseName}` | 제어면 API, `/admin`, `/archive`, `/feedback`, 인증된 `/mcp` |
-| Container Apps Job | `caj-{baseName}` | 인수 전에는 수동. 인수 후 cron, Hosted 호출, archive, checkpoint, email |
-| Hosted Agent(후속 `azd deploy`) | `{baseName}-analysis-hosted` | 전체 LangGraph 분석과 구독자 맞춤화, 전용 Entra identity |
-| Container App authConfig | `current` | 인증 설정을 제공했을 때 구성하는 Entra ID 로그인 |
-| Communication Services + Email | `acs-{baseName}-{suffix}` | Azure 관리 도메인 자동 연결 |
-| Log Analytics + Application Insights | `log-` / `appi-` | 구조화 로그와 tracing |
-| 제어면 role assignment | 5개 | Key Vault Secrets User · Storage Blob Data Contributor · Foundry User · Monitoring Metrics Publisher · RG Reader |
-| Foundry project role assignment | 2개 | Foundry 계정의 Foundry User, 평가 저장소에만 Storage Blob Data Owner |
-| Azure MCP Server(후속 `Mcp` 단계) | `ca-{baseName}-mcp` | 별도 Entra 인증 읽기 전용 서버, identity, project connection |
+| User Assigned Managed Identity | `id-{baseName}` | 웹앱과 WebJob이 하나를 공유 |
+| 웹앱 | `webAppName` | Linux, `PYTHON|3.12`, Always On, HTTPS 전용, TLS 1.2, FTPS 끔, 기본 게시 자격 증명 끔, health check `/health` |
+| WebJob | `azbrief-digest-dispatcher` | zip 안에 포함(`App_Data/jobs/triggered`). NCRONTAB `0 */5 * * * *`, `is_singleton` |
+| Easy Auth (`authsettingsV2`) | `current` | Entra ID 로그인. 클라이언트 ID를 제공했을 때만 생성 |
+| Blob container | `azbrief` | **공용** 계정에 private으로 생성(`state/*` + `entries/*`) |
+| Key Vault secret | `azbrief-api-key`(+ 선택: Entra client secret) | 값을 제공했을 때만 기록. 앱은 Key Vault reference로 읽음 |
+| 역할 할당 | 아래 표 | 계정·구독 전체가 아닌 리소스/container 범위 |
+
+| 역할 | 범위 |
+|---|---|
+| Storage Blob Data Contributor | 단일 `azbrief` container에만 |
+| Key Vault Secrets User | 공용 vault |
+| Foundry User | Foundry 계정 |
+| Monitoring Metrics Publisher | Application Insights(선택) |
 
 **보안 설계(안전한 기본값):**
 
-- **Foundry에는 로컬 키가 없습니다.** `disableLocalAuth: true`가 Entra ID token만 허용하므로
-  유출되거나 교체할 모델 키가 없습니다.
-- **상태 저장소도 Entra 전용입니다.** Storage account는 `allowSharedKeyAccess: false`를 사용하며,
-  관리 ID의 쓰기 권한은 해당 계정 하나로 제한됩니다. Checkpoint는 secret이 아니므로 실제
-  secret을 보관하는 vault의 쓰기 권한을 부여하지 않습니다. `azbrief-archive` container도 public
-  access 없이 같은 identity만 사용합니다.
-- **런타임 secret은 Key Vault에만 보관합니다.** Container App과 scheduler Job은 managed
-  identity로 값을 참조하며, template output이나 API response에 값이 나타나지 않습니다.
-- **관리자 콘솔은 두 조건을 모두 충족해야 열립니다.** Entra app registration
-  (`adminEntraClientId` + secret)과 명시적인 허용 목록(`adminAllowedPrincipals`)이 모두
-  필요합니다. 하나라도 비어 있으면 `/admin`은 404를 반환합니다.
-- **분석 Archive도 명시적으로 열어야 합니다.** 같은 Entra app을 사용하지만
-  `archiveAllowedPrincipals` 또는 Admin allow-list가 있어야 `/archive`가 활성화됩니다.
-- **Orchestrator API는 생성된 키로 보호합니다.** 필요하면 `allowedIpRanges`로 ingress를 CIDR
-  단위로 제한할 수 있습니다.
-- **두 identity를 구분합니다.** Container Apps managed identity는 checkpoint, email,
-  Admin/MCP 제어면에 사용합니다. Hosted Agent는 배포 시 생성되는 별도 identity로 tenant
-  evidence를 조회합니다. 구독 Reader와 서비스별 data-plane 역할은 **Hosted Agent identity**에
-  부여해야 하며 template은 광범위한 권한을 자동으로 부여하지 않습니다.
+- **앱 설정에 secret을 저장하지 않습니다.** `API_KEY`와 Entra client secret은 managed identity로
+  해석하는 Key Vault reference입니다.
+- **`/health`와 `/api/analyze`를 제외한 모든 경로에서 인증이 필요합니다.** Easy Auth는
+  `RedirectToLoginPage` mode이며 `['/health', '/api/analyze']`만 `excludedPaths`입니다. 따라서
+  익명 요청은 `/admin`과 `/archive`에 도달할 수 없고 application이 신뢰하는
+  `X-MS-CLIENT-PRINCIPAL*` header를 위조할 수 없습니다.
+- **관리자 콘솔은 두 조건을 모두 충족해야 열립니다.** Entra 앱 등록과 명시적 허용 목록
+  (`adminAllowedPrincipals`)이 필요하며 아니면 `/admin`은 404입니다.
+- **배포는 Microsoft Entra로 합니다.** 기본 게시 자격 증명은 꺼져 있습니다
+  (`disableBasicPublishingAuth=true`).
+- **두 identity를 구분합니다.** 웹앱 identity는 checkpoint, archive, secret, Foundry 호출용입니다.
+  Hosted Agent는 별도 identity로 tenant evidence를 조회하므로 구독 Reader와 서비스별 data-plane
+  역할은 **그 principal**에 부여합니다.
 
-### 네트워크 격리 (`networkIsolationMode`)
+> **인스턴스 한 개.** Run store와 rate limiter는 프로세스 메모리에 있고 triggered WebJob은 App
+> Service가 고른 인스턴스 하나에서 실행됩니다. 템플릿은 `numberOfWorkers: 1`로 고정합니다. 공용
+> Plan이 scale out되어도 디스패처 lease가 일정 슬롯당 한 번의 실행을 보장하지만 Admin 실행 이력은
+> 인스턴스별이 됩니다.
 
-| 값 | 변경 내용 | 선택 기준 |
-|----|----------------|------------|
-| `vnetInjection` **(기본값)** | Foundry agent compute가 위임 subnet에 주입되고, Container Apps environment가 같은 VNet에 연결되며, Foundry·Key Vault·상태/archive 저장소·평가 저장소에 **Private Endpoint**를 사용합니다 | 엔터프라이즈 기본값. Foundry와 VNet은 같은 리전이어야 함 |
-| `perimeter` | Endpoint는 공개로 유지하되 Foundry·Key Vault·Log Analytics·상태/archive 저장소·평가 저장소를 **Network Security Perimeter**에 연결합니다 | 새 VNet을 만들 수 없거나 PaaS 경계만 필요할 때. 기본 Learning mode는 차단 없이 기록만 수행 |
-| `public` | Endpoint를 공개하고 Entra token, API key, 허용 목록만 경계로 사용합니다 | 평가·데모 환경 전용 |
+### 지속적 배포 (GitHub Actions)
 
-> **`vnetInjection`이 기본값인 이유:** Foundry network injection은 **계정을 만들 때만** 구성할
-> 수 있습니다. `public`으로 배포한 계정은 나중에 injection으로 바꿀 수 없고 삭제 후 purge해야
-> 합니다. 따라서 되돌리기 어려운 선택을 기본값으로 둡니다.
+[`.github/workflows/deploy-appservice.yml`](.github/workflows/deploy-appservice.yml)은 `main`
+브랜치에 코드가 push될 때마다(및 수동 `workflow_dispatch` 실행 시) App Service 제어면을 자동으로
+배포합니다.
 
-**`vnetInjection`이 추가로 만드는 리소스**
+1. 진입점 import 검사와 결정론적 `pytest` 전체 스위트를 통과한 뒤, Linux 휠이 vendoring된 재현 가능한
+   ZIP 패키지(`scripts/package_appservice.py --vendor-dependencies`)를 빌드합니다.
+2. 저장된 client secret 없이 Azure OIDC(`azure/login@v2`)로 로그인합니다.
+3. `SelectedNetworks` 환경에서는 실행 중인 GitHub 러너 공인 IP(`/32`)를 임시 허용 규칙으로 추가하고
+   SCM 전파를 확인한 뒤 비동기 zip 배포를 수행하며, `/health`, `azbrief-digest-dispatcher` WebJob,
+   `/api/analyze` Easy Auth 제외, `/admin` 익명 차단을 검증하고 `EXIT` trap에서 임시 IP 규칙을
+   반드시 제거합니다.
 
-| 리소스 | 이름 | 비고 |
-|--------|------|------|
-| Virtual Network | `vnet-{baseName}-{suffix}` | `existingVnetResourceId`를 제공하면 기존 VNet을 변경하지 않고 사용 |
-| Foundry agent subnet | `snet-foundry-agent` (`/24`) | `Microsoft.App/environments`에 위임하며 Foundry 계정 하나가 독점 |
-| Container Apps subnet | `snet-container-apps` (`/24`) | Workload profiles environment용으로 `Microsoft.App/environments`에 위임 |
-| Private endpoint subnet | `snet-private-endpoints` (`/27`) | 위임 없음 |
-| Private DNS zone 5개 | `privatelink.services.ai.azure.com` · `privatelink.openai.azure.com` · `privatelink.cognitiveservices.azure.com` · `privatelink.vaultcore.azure.net` · `privatelink.blob.core.windows.net` | VNet에 연결. 상태·평가 저장소가 Blob zone을 공유 |
-| Private Endpoint 4개 | `pe-aif-…` · `pe-kv-…` · `pe-st…` · `pe-steval…` | Foundry(`account`) · Key Vault(`vault`) · 상태/archive 저장소(`blob`) · 평가 저장소(`blob`) |
-| Foundry project capability host | `caphostproj` | Network-injected account에 필요 |
+연합 자격 증명이 연결된 관리 ID(`id-<webAppName>-github`), 최소 권한 RBAC(리소스 그룹의
+`Website Contributor` + `Reader`, Selected VNet 클라이언트 서브넷 범위의 `Network Contributor`),
+GitHub 저장소 변수(`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_RESOURCE_GROUP`, `AZURE_WEBAPP_NAME`, `AZURE_LOCATION`)는 아래 명령 한 번으로 구성합니다.
 
-- **주소 공간은 RFC1918이어야 합니다.** Foundry agent subnet은 `10.0.0.0/8`,
-  `172.16-31.0.0/12`, `192.168.0.0/16` 밖의 범위를 거부합니다.
-- **Key Vault·상태/archive 저장소·평가 저장소는 `publicNetworkAccess: Disabled`를 사용합니다.** Container App과
-  scheduler Job은 managed identity로 Private Endpoint를 통해 secret과 checkpoint를 읽고
-  씁니다. Template이 선언한 secret 쓰기는 trusted-service exception을 통해 계속 동작합니다.
-- **기존 VNet을 사용할 때는** 세 subnet이 모두 존재하고 필요한 위임이 설정돼 있어야 합니다.
-  VNet은 Foundry 계정과 같은 리전이어야 하며, template은 자신이 소유하지 않은 subnet policy를
-  덮어쓰지 않습니다.
-- **`internalIngressOnly: true`를 사용하면** ingress가 VNet 전용이 되고 environment 기본
-  도메인을 가리키는 Private DNS zone이 자동으로 만들어집니다. Scheduler는 app ingress가
-  아니라 Foundry Hosted Agent endpoint를 직접 호출하므로 **일일 실행은 계속 동작합니다.**
-  `/admin`, `/archive`, `/feedback`, `/api/*`, `/mcp`는 VNet 안에서만 접근할 수 있습니다.
-- **별도 Azure MCP Server는 Entra 인증을 적용한 공개 HTTPS로 유지됩니다.** 기반 템플릿의
-  VNet·Private Endpoint 설정이 이 서버의 ingress까지 비공개로 바꾸지는 않습니다. 고객이 모든
-  endpoint의 비공개 구성을 요구한다면 배포 인수 전에 이 제약을 해결해야 합니다.
+```powershell
+pwsh -File .\scripts\setup_github_actions.ps1 `
+    -WebAppName <web-app-name> `
+    -ResourceGroup <resource-group> `
+    -Location koreacentral `
+    -GitHubRepository <owner>/<repo> `
+    -ApplyGitHubVariables
+```
 
-**`perimeter`가 추가로 만드는 리소스**
+### 네트워크와 접근 제어 (KT 및 엔터프라이즈 프로필)
 
-| 리소스 | 이름 | 비고 |
-|--------|------|------|
-| Network Security Perimeter | `nsp-{baseName}-{suffix}` | |
-| Profile | `azbrief` | Inbound 및 outbound rule 집합 |
-| Inbound rule(subscription) | `inbound-subscriptions` | Container App이 Foundry를 호출할 수 있도록 기본값은 배포 subscription |
-| Inbound rule(IP) | `inbound-ip` | `perimeterInboundIpRanges`가 채워졌을 때만 생성 |
-| Outbound rule(FQDN) | `outbound-fqdn` | 기본값은 `azure.microsoft.com`, `learn.microsoft.com` |
-| Resource association 5개 | `assoc-foundry` · `assoc-keyvault` · `assoc-loganalytics` · `assoc-storage` · `assoc-evaluation-storage` | |
-| Diagnostic setting | `nsp-access-logs` | `NSPAccessLogs`를 Log Analytics로 전송 |
+| 파라미터 | 효과 |
+|---|---|
+| `virtualNetworkSubnetResourceId` | 미리 생성된 `Microsoft.Web/serverFarms` 위임 서브넷에 regional VNet integration으로 연결합니다. 공용 Storage, Key Vault, Microsoft Foundry의 **private endpoint**에 접근합니다(해당 VNet에 Private DNS zone 링크 필수). |
+| `routeAllOutboundTraffic` | 기본값 **`true`**(`vnetRouteAllEnabled: true`)로 설정되어 사설 Private Endpoint 통신뿐 아니라 Azure Update RSS·Microsoft Learn **인터넷 아웃바운드**도 연결된 VNet 경로(방화벽/NAT Gateway/UDR)로 나갑니다. |
+| `customDnsServers` | 사내 DNS 포워더/방화벽 DNS 프록시 사용 시 지정하는 DNS 서버 IP 목록(최대 2개)입니다. |
+| `inboundAccessMode` | 기본값 **`SelectedNetworks`**(`publicNetworkAccess: 'Enabled'` + `ipSecurityRestrictionsDefaultAction: 'Deny'`)로 `allowedSubnetResourceIds`(`Microsoft.Web` 서비스 엔드포인트가 켜진 서브넷)와 `allowedIpRanges`(승인된 IP/CIDR)만 허용합니다. 개발용 전체 개방은 `Public`, 인바운드 Private Endpoint 전용 구성은 `PrivateOnly`(`publicNetworkAccess: 'Disabled'`)를 사용합니다. |
+| `scmUseMainIpRestrictions` | 기본값 **`true`**로 설정되어 별도 `scmAllowedSubnetResourceIds`/`scmAllowedIpRanges`를 지정하지 않으면 Kudu 배포 엔드포인트(`*.scm.azurewebsites.net`)도 동일한 Selected VNet + IP 규칙으로 보호됩니다. |
 
-- **기본 mode는 `Learning`(Transition)** 으로 요청을 차단하지 않고 기록합니다.
-  `NSPAccessLogs` table에서 차단됐을 요청을 검토한 뒤 `perimeterAccessMode: Enforced`로
-  재배포합니다. Output의 `enforcePerimeterCommand`는 Foundry association 하나만 변경하므로
-  나머지 association은 각각 검토한 변경이 필요합니다.
-- Container Apps와 Communication Services는 아직 NSP에 onboard되지 않았습니다. 이 앞단은
-  계속 ingress IP 제한과 API key로 보호합니다.
+`scripts/deploy_appservice.ps1`은 배포 전에 `scripts/preflight_appservice.py --live`를 자동 실행해
+공용 Linux Plan, `Microsoft.Web/serverFarms` 서브넷 위임, 클라이언트 서브넷의 `Microsoft.Web` 서비스
+엔드포인트, CIDR 문법, Key Vault RBAC 활성 여부를 읽기 전용으로 검증합니다. 개발/POC 구독에 공용
+기반 리소스를 새로 구성할 때는 [`scripts/provision_appservice_platform.ps1`](scripts/provision_appservice_platform.ps1)을,
+비밀키 없는 GitHub Actions OIDC 배포(`.github/workflows/deploy-appservice.yml`)를 연결할 때는
+[`scripts/setup_github_actions.ps1`](scripts/setup_github_actions.ps1)을 사용합니다.
+
+### 공용 Logic App Standard 릴레이 또는 Microsoft Graph 직접 메일 발송
+
+Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/email/transport.py`)는 두 가지
+엔터프라이즈 전송 경로를 지원합니다.
+
+1. **다중 도구 공용 Logic App Standard 릴레이(`LogicAppMailTransport`)** — `AzBriefEnterprise`,
+   `azfirewallagent`, `armbackup` 등 여러 내부 도구가 하나의 메일 게이트웨이를 공유하는 KT MSP 환경에
+   권장됩니다([`logicapp/`](logicapp/README.md), Workflow Standard `WS1` 플랜). 공용 Logic App의 단일
+   User-Assigned Managed Identity에만 Microsoft Graph `Mail.Send`(Exchange Online Application RBAC로
+   발신 사서함 제한)를 부여하고, 각 도구는 공용 Key Vault의 `shared-mail-relay-callback-url` Secret을
+   참조해 발송합니다.
+2. **Microsoft Graph 직접 호출(`GraphMailTransport`)** — `MAIL_LOGIC_APP_URL`이 비어 있으면 웹앱과
+   WebJob이 공유 User-Assigned Managed Identity로 `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`을
+   직접 호출합니다.
+
+메일을 활성화하기 전에는 `enableMail=false`(`MAIL_ENABLED=false`)이며 보고서는 console 로그에 출력됩니다.
 
 ### 배포 후 단계
 
-루트 `.env`가 없는 고객 전용 소스 폴더에서 `.venv`를 활성화하고 Azure CLI와 azd에 각각 고객
-테넌트로 로그인합니다. Azure CLI의 기본 구독도 명시적으로 설정합니다. 사전 조건, 역할 부여,
-이미지 빌드, Entra 콜백, 인수 증거와 복구 절차는 [고객 가이드](infra/CUSTOMER_DEPLOYMENT.md)를
-따르십시오.
+1. **Foundry Prompt Agent 생성** — `-ProvisionFoundryAgents`가 `python -m
+   scripts.provision_foundry_agents`와 `--check`를 실행합니다. 다섯 Agent 이름은 서로 달라야
+   합니다.
+2. **Hosted Agent 배포** — `-DeployHostedAgent`가 [`scripts/deploy_hosted_agent.ps1`](scripts/deploy_hosted_agent.ps1)을
+   실행합니다(`azd` 환경에 `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_AI_PROJECT_ENDPOINT`, Prompt Agent 이름 5개,
+   `FOUNDRY_MODEL_DEPLOYMENT` 필요. `azure.yaml`의 `codeConfiguration`으로 Foundry가 원격 빌드).
+   스크립트는 로컬 `.env`를 무시하므로(`AZBRIEF_SKIP_DOTENV=1`) 다른 Foundry 프로젝트로 우회되지
+   않습니다. 느린 모델에서는 분석 1건이 4-6분 걸릴 수 있고, Foundry 엔드포인트는 약 5분 뒤
+   `500`/`424`를 반환하며 Hosted 클라이언트가 재시도합니다. 전문가 동시 호출을 고려해 모델 배포
+   용량(TPM)을 충분히 잡으세요.
+3. **Hosted Agent identity에 권한 부여** — `azd ai agent show --output json`의
+   `instance_identity.principal_id`를 확인합니다. 먼저 Foundry 계정에 **Azure AI User**
+   (`53ca6127-db72-4b80-b1b0-d745d6d5456d`)를 부여해야 하며, 없으면 모든 전문가 호출이 `agents/write`
+   403으로 실패해 분석이 명시적 gap으로 축소됩니다. 이어서 분석할 모든 구독에 `Reader`를 부여합니다.
+   결제 계정/프로필 조회는 해당 billing 범위의 **Billing Reader**가 따로 필요합니다. 웹앱 managed
+   identity에 Reader를 부여하면 잘못된 principal에 권한을 주는 것입니다.
+4. **관리자 콘솔(선택)** — `-CreateAdminEntraApp`(또는 기존 `adminEntraClientId`와 secret)과
+   `adminAllowedPrincipals`를 설정합니다. Entra 앱에는 output `entraRedirectUri`
+   (`https://<site>.azurewebsites.net/.auth/login/aad/callback`)가 redirect URI로 필요하며 스크립트가
+   가능하면 추가합니다.
 
-```powershell
-$customer = @{
-  SubscriptionId = '<customer-subscription-id>'
-  ResourceGroup = '<resource-group>'
-  DeploymentName = '<portal-deployment-name>'
-  Environment = 'customer-prod'
-}
-./scripts/setup_customer.ps1 @customer -Stage Configure -WhatIf
-./scripts/setup_customer.ps1 @customer -Stage Configure
-./scripts/setup_customer.ps1 @customer -Stage Mcp
-./scripts/setup_customer.ps1 @customer -Stage Agents
-```
-
-스크립트는 비밀 값이 없는 `customerSetup` 출력을 읽어 별도 azd 환경을 구성하고, 버전이 고정된
-읽기 전용 Azure MCP Server와 project-managed-identity 연결을 배포합니다. 여섯 전문가 정의를
-검사한 뒤 [azure.yaml](azure.yaml)에 지정된 고객 Hosted 이름으로 게시합니다. 다른 대상의
-환경 재사용, Agent 게시 시 소스 변경, 개발용 `.env`를 거부하며 템플릿 출력의 셸 명령을
-실행하지 않습니다.
-
-1. **Hosted Agent 전용 identity**에만 승인된 근거 조회 범위의 Reader를 부여합니다.
-  Billing hierarchy와 다른 데이터 평면 권한은 고객의 별도 승인이 필요합니다.
-  `managedIdentityPrincipalId`는 Container Apps UAMI이며 Hosted identity가 아닙니다.
-  `grantReaderCommand`는 이제 Hosted principal을 명시적으로 입력하도록 요구합니다.
-2. 같은 검토된 소스로 immutable ACR digest를 빌드하고 App/Job identity에 올바른 RBAC/ABAC
-  pull-only 역할을 부여합니다. 해당 digest로 `Application` 단계를 실행합니다.
-3. 브라우저 화면을 활성화했다면 Entra Web 콜백을 추가하고 허용 사용자와 거부 사용자를 검증합니다.
-4. `Verify` 후 이메일을 끈 단건 분석에서 archive 저장을 확인하고, 명시적으로 승인된 테스트
-  이메일을 한 번 보냅니다. 단순 `completed`가 아니라 개별 처리 카운터를 확인합니다.
-5. 인수 결과를 기록한 뒤에만 `EnableSchedule -AcceptOperationalChecks`를 실행합니다.
-
-```powershell
-./scripts/setup_customer.ps1 @customer -Stage Application -Image '<registry>/azbrief-enterprise@sha256:<digest>'
-./scripts/setup_customer.ps1 @customer -Stage Verify
-./scripts/setup_customer.ps1 @customer -Stage EnableSchedule -AcceptOperationalChecks
-```
-
-`Application`은 Job을 수동으로 유지하며 두 이미지와 준비용 포트·상태 확인 설정을 함께
-갱신하고, 갱신 실패 시 되돌림 요청을 보냅니다. `Verify`는 읽기 전용으로 모델 호출이나 이메일
-발송을 하지 않습니다. `EnableSchedule`은 준비 상태를 다시 확인하고 기존 Job 설정·Key Vault
-참조를 보존하며 디스패처 cron을 확인합니다. 초기 포트 전환에 이미지 전용 CI를 사용하거나
-기존 보안 파라미터를 보존하지 않은 채 전체 템플릿을 다시 적용하지 마십시오.
-
-**검증 범위:** 로컬 테스트·스키마 검사·Bicep 컴파일은 고객의 정책·할당량, Graph 동의,
-비공개 네트워크, 원격 빌드, 권한 전파, 분석 품질, 이메일 수신을 증명하지 않습니다. 가이드의
-고객 인수 검사를 완료한 뒤에만 서비스 준비 완료로 판단합니다. 릴리스용 버튼을 공유하기 전에
-일치하는 소스·ARM·UI 파일을 함께 게시해야 하며, 로컬 수정만으로 공개 `main` 버튼이 바뀌지는
-않습니다.
+**검증 범위:** Bicep은 오류 없이 컴파일되고 저장소 테스트가 템플릿·패키지·WebJob 계약을
+검사합니다. 구독 수준 ARM preflight(`az deployment group validate`)는 대화형 로그인이 필요하므로
+첫 배포 전에 `-WhatIfOnly`를 한 번 실행하십시오.
 
 ### 예약 실행 운영
 
 | 목적 | 방법 |
 |-------------|------|
-| 새 설치의 정기 실행 활성화 | 고객 인수 후 `setup_customer.ps1 -Stage EnableSchedule -AcceptOperationalChecks` 실행. 기반 배포 기본값은 수동 |
 | 매일 실행 시각 추가 | `/admin`의 **자동 실행**에서 UTC `HH:MM` 시각 추가. Private Admin 구성 Blob에 저장됩니다 |
 | 보호된 기본 시각 변경 | `scheduleCronExpression`(UTC cron, 기본 `0 2 * * *`)으로 다시 배포 |
-| 디스패처 주기 변경 | `scheduleDispatcherCronExpression`(기본 `*/5 * * * *`)으로 다시 배포. 이 주기는 만기 일정을 확인하고 선점만 합니다 |
-| 즉시 실행 | `/admin`의 실행 버튼에서 체크포인트, 기간, 최근 개수, Update 번호 또는 Azure Update URL 선택. `runNowCommand`는 Job 디스패처를 시작하므로 만기 일정이 있을 때만 분석합니다 |
-| 한 실행의 최대 시간 조정 | `jobReplicaTimeoutSeconds` 설정(기본 12시간, 최대 7일). `RUN_TIME_BUDGET_S`는 한 시간 짧게 설정하되 짧은 타임아웃에서는 최솟값 60초를 적용합니다 |
-| 분석 window 초기화 | Output의 `checkpointBlobUrl`에 있는 blob을 삭제해 기본 24시간 window로 복귀 |
-| 실행 이력 확인 | Log Analytics 또는 `az containerapp job execution list` 사용 |
+| 디스패처 주기 변경 | `-DispatcherSchedule`(기본 `0 */5 * * * *`)로 다시 배포. WebJob은 만기 일정을 확인하고 선점만 합니다 |
+| 즉시 실행 | `/admin`의 실행 버튼, 또는 `-RunDispatcherOnce`(만기 일정이 있을 때만 분석) |
+| 한 실행의 최대 시간 조정 | `runTimeBudgetSeconds`(기본 11시간)와 `webJobIdleTimeoutSeconds`(출력 없이 2시간) |
+| 예약 실행 일시 중지 | 앱 설정 `WEBJOBS_DISABLE_SCHEDULE=1`(또는 `WEBJOBS_STOPPED=1`) |
+| 분석 window 초기화 | `azbrief` container의 `state/checkpoint.json`을 삭제해 기본 24시간 window로 복귀 |
+| 실행 이력 확인 | Kudu `https://<site>.scm.azurewebsites.net/api/triggeredwebjobs/azbrief-digest-dispatcher/history`, 웹앱 log stream, Application Insights |
 
-디스패처는 `admin-config.json`의 ETag 보호 lease를 사용하므로 Job 실행이 겹쳐도 같은 일정 슬롯을
+디스패처는 `state/admin-config.json`의 ETag 보호 lease를 사용하므로 WebJob 시작이 겹쳐도 같은 일정 슬롯을
 두 번 선점하지 않습니다. Admin의 수동 선택 실행은 예약 digest checkpoint를 갱신하지 않습니다.
 따라서 과거 기간이나 단일 업데이트를 조사해도 다음 자동 digest의 항목을 건너뛰지 않습니다.
 
-> Job은 재시도하지 않습니다(`replicaRetryLimit: 0`). 실패한 실행은 checkpoint를 옮기지 않았으므로
-> 다음 schedule이 같은 window를 다시 처리합니다. 같은 밤에 같은 분석 비용을 두 번 지불하지
-> 않기 위한 선택입니다.
+> 실패한 WebJob 실행은 재시도하지 않습니다. checkpoint를 옮기지 않았으므로 다음 디스패처 tick이
+> 같은 window를 다시 처리합니다. 플랫폼 재시작(Plan 유지 관리, 재배포)도 실행을 같은 방식으로
+> 끝냅니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
@@ -738,13 +731,12 @@ $customer = @{
 
 외부 런타임은 `azbrief-analysis-hosted` **Hosted Agent**입니다. 격리된 sandbox 안에서
 `AzureUpdateAnalyzer`가 전체 LangGraph 상태 머신, 도구 실행, 재시도, context store, 전달에
-안전한 결과 계약을 소유합니다. 여섯 개의 영속 Prompt Agent가 전문가 추론을 제공합니다.
+안전한 결과 계약을 소유합니다. 다섯 개의 영속 Prompt Agent가 전문가 추론을 제공합니다.
 Hosted Agent만 orchestrator이며 Prompt Agent끼리는 서로 호출하거나 작업을 예약하지 않습니다.
 
 ```env
 FOUNDRY_COORDINATOR_AGENT_NAME=azbrief-coordinator
 FOUNDRY_RESOURCE_GRAPH_AGENT_NAME=azbrief-resource-graph
-FOUNDRY_AZURE_MCP_AGENT_NAME=azbrief-azure-mcp
 FOUNDRY_AZURE_API_AGENT_NAME=azbrief-azure-api
 FOUNDRY_REPORT_WRITER_AGENT_NAME=azbrief-report-writer
 FOUNDRY_QUALITY_REVIEWER_AGENT_NAME=azbrief-quality-reviewer
@@ -754,27 +746,19 @@ FOUNDRY_QUALITY_REVIEWER_AGENT_NAME=azbrief-quality-reviewer
 |---|---|---|
 | `coordinator` | Planning 및 범위가 제한된 task 수정 | 업데이트와 Microsoft Learn을 먼저 읽고 전문가 결과를 조정하며 최소 근거 계획을 만듭니다. Learn MCP와 선택적 Web Search를 받지만 tenant 변경 도구는 받지 않습니다 |
 | `resource_graph` | 병렬 근거 수집 pass, 실행 중 KQL 복구 | 제한된 dialect의 Resource Graph KQL을 작성하고 schema 및 빈 filter를 탐색하며, query를 실행하고 반환된 property 값을 해석합니다. Resource Graph/schema/result-retrieval FunctionTool만 받습니다 |
-| `azure_mcp` | 병렬 근거 수집 pass | Entra 인증 읽기 전용 Azure MCP Server에서 resource group, Resource Health, Advisor를 사용합니다. 해당 managed MCP connection만 받으며 local ARM fallback은 없습니다 |
-| `azure_api` | 병렬 근거 수집 pass | Resource Graph 또는 Azure MCP에서 얻을 수 없는 사실을 위해 읽기 전용 ARM, Policy, Health, Advisor, Activity Log, Cost Management, Billing 도구를 사용합니다 |
+| `azure_api` | 병렬 근거 수집 pass | Resource Graph에서 얻을 수 없는 사실을 위해 읽기 전용 ARM, Policy, Health, Advisor, Cost Management, Billing 도구를 사용합니다 |
 | `report_writer` | 근거 완전성이 승인된 뒤 | 검증된 근거만 사용해 구조화된 보고서와 구독자별 언어·역할 맞춤본을 만듭니다 |
-| `quality_reviewer` | 근거 평가, 보고서 G-Eval, 조치 안전성 검토 | 불완전한 근거를 거부하고 faithfulness, actionability, readability, depth를 평가하며, 최대 한 번의 제한된 재작성을 요청하고 실행 가능한 조치를 독립적으로 검사합니다 |
+| `quality_reviewer` | 근거 평가, 선택적 G-Eval, 조치 안전성 검토 | 불완전한 근거를 거부하고 선택적으로 faithfulness, actionability, readability, depth 평가 및 최대 한 번의 재작성을 요청하며 실행 가능한 조치를 독립적으로 검사합니다 |
 
-세 근거 전문가는 동시에 실행하며 역할 prefix가 붙은 stable claim ID, evidence URI, confidence,
+두 근거 전문가는 동시에 실행하며 역할 prefix가 붙은 stable claim ID, evidence URI, confidence,
 명시적인 gap을 가진 strict JSON을 반환합니다. Timeout, 권한 오류, 잘못된 response는 사라지거나
-영향 없음으로 해석되지 않고 `partial` gap이 됩니다. Coordinator는 그 뒤 누락된 작업을
-계획합니다. 기존 Execute/Evaluate loop는 이름이 지정된 gap을 닫는 데 필요한 호출만 추가로
-수행하고 수익이 감소하면 중단합니다.
+영향 없음으로 해석되지 않고 `partial` gap이 됩니다. Coordinator는 그 뒤 누락된 작업을 계획하며,
+Execute/Evaluate loop는 이름이 지정된 gap을 닫는 데 필요한 호출만 추가로 수행합니다.
 
-Report Writer는 Quality Reviewer가 근거 완전성을 승인한 뒤에만 실행합니다. 이어서 Quality
-Reviewer는 보고서와 같은 근거 snapshot을 대상으로 semantic G-Eval을 수행합니다. 점수가 목표에
-미달하거나 치명적인 결함이 있으면 근거 위치가 명시된 feedback을 Report Writer에 정확히 한 번
-보냅니다. 수정본은 점수가 개선됐을 때만 유지하며 Reviewer는 새 사실을 추가할 수 없습니다.
-최종적으로 유지한 보고서에 조치 항목 안전 gate를 적용합니다.
-
-여섯 이름은 모두 필요하며 서로 달라야 합니다. Roster가 불완전하거나 하나의 Prompt Agent를
+다섯 이름은 모두 필요하며 서로 달라야 합니다. Roster가 불완전하거나 하나의 Prompt Agent를
 여러 역할에 재사용하면 `src.hosted_agent.get_analysis_runtime()`은 fail closed합니다. Hosted
 Agent는 `azure.yaml`의 예약되지 않은 `AZBRIEF_PROMPT_*` alias를 통해 이름을 받으며, 같은 설정이
-정확한 tenant ID와 구성된 subscription ID도 전달합니다. 런타임 준비 상태에는 이 여섯 역할
+정확한 tenant ID와 구성된 subscription ID도 전달합니다. 런타임 준비 상태에는 이 다섯 역할
 alias만 참여하며 누락되거나 알 수 없는 설정으로 gate를 충족할 수 없습니다.
 
 다음 명령으로 roster를 만들거나 갱신합니다.
@@ -814,8 +798,7 @@ OpenAI/OpenAI chat client를 만들지 않습니다.
 업데이트와 실행 이력을 확인할 수 있습니다. 수동 분석 대상은 예약 checkpoint, 양 끝 날짜를
 포함하는 기간, 최근 N개, 숫자 Update 번호 한 개 또는 Azure Update URL 한 개로 지정합니다.
 Admin과 Archive는 밝은 운영 화면, 일정한 높이의 입력란, 반응형 탐색, 로컬 Lucide 아이콘과
-고정 버전 웹 글꼴을 공유합니다. Feedback은 디자인 token·글꼴 정책을 재사용하지만 관리 탐색 없이
-독립 폼 전용 헤더를 사용합니다. 넓은 화면에서는 제한된 본문을 중앙에 둡니다. Admin은 섹션 탐색으로
+시스템 글꼴(`font-src 'self'`)을 공유합니다. 넓은 화면에서는 제한된 본문을 중앙에 둡니다. Admin은 섹션 탐색으로
 작업 영역 하나씩 표시하며 선택한 섹션을 URL fragment에 유지합니다. 변경 버튼은 관련
 입력과 같은 테두리 작업면 안에 두고, 결과 목록은 별도 하위 제목 아래에 표시합니다. 수동 실행은
 기본적으로 분석과 Archive 저장만 수행하고 이메일은 보내지 않습니다. **Digest 이메일 발송**을
@@ -839,33 +822,27 @@ Admin과 Archive는 밝은 운영 화면, 일정한 높이의 입력란, 반응�
 | `GET /api/admin/updates` | 최근 Azure 업데이트 |
 | `GET /api/admin/runs` · `GET /api/admin/runs/{id}` | 실행 이력 및 단건 실행 조회 |
 | `POST /api/admin/runs` | 범위가 제한된 수동 분석 시작, 동시 실행 한 건으로 제한 |
-| `POST /mcp` | 최근 업데이트, Hosted 분석, digest 상태용 MCP Streamable HTTP tool |
 
-Container Apps 기본 제공 인증(EasyAuth)이 로그인을 처리합니다. Sidecar가 Entra ID token을
-검증하고 `X-MS-CLIENT-PRINCIPAL*` header를 주입하며 외부에서 들어온 같은 header는 제거합니다.
+App Service 기본 제공 인증(Easy Auth)이 로그인을 처리합니다. Entra ID token을 검증하고
+`X-MS-CLIENT-PRINCIPAL*` header를 주입하며, admin·archive 경로는 인증이 필수이므로 익명 요청은
+application에 도달하지 않습니다.
 Application은 해당 identity를 `ADMIN_ALLOWED_PRINCIPALS` 허용 목록과 대조합니다. 목록이 비어
 있으면 인증된 사용자도 거부합니다. 콘솔이 꺼져 있을 때 `/admin`은 403이 아니라 **404**를
 반환합니다. 잠긴 배포는 해당 surface의 존재도 드러내지 않아야 합니다.
 
-MCP는 공식 Python SDK v2의 stateless Streamable HTTP transport를 사용합니다. 모든 MCP 요청은
-payload를 parsing하기 전에 `X-API-Key`를 검증하며, `API_KEY`가 설정되지 않았으면 서버가
-**503으로 fail closed**합니다. 노출하는 tool은 `list_recent_azure_updates`,
-`analyze_azure_update`, `get_recent_digest_runs`입니다. 분석 tool은 Container App에서 LangGraph를
-실행하지 않고 `HostedAgentAnalyzer`를 통해 Foundry endpoint로 위임합니다.
+Platform 인증은 **RedirectToLoginPage** mode이며 스스로 인증하는 경로(`/health`, `/api/analyze`)만
+`excludedPaths`로 제외합니다. `/admin`, `/archive`와 그 API는 유효한 Entra 세션이 필요하므로
+로그인하지 않은 browser는 `/.auth/login/aad`로 보내지고 로그인하지 않은 XHR은 응답 대신
+redirect됩니다.
 
-Platform 인증은 **AllowAnonymous** mode로 구성합니다. Platform 수준의 "인증 필수"는 예외 없이
-*모든* 요청에 적용되어 API key 호출도 로그인 페이지로 보냅니다. 대신 sidecar는 제시된 token을
-검증하고 application이 authorization을 수행합니다. 로그인하지 않은 browser가 `/admin`을
-요청하면 application이 `/.auth/login/aad`로 redirect하고 `/api/*`는 API key로 보호합니다.
-
-`ADMIN_REQUIRE_AUTH=false`는 로컬 개발 전용입니다. Ingress가 container로 들어가는 유일한
-경로가 아닌 곳에서 이 값을 끄면 header spoofing이 가능해집니다.
+`ADMIN_REQUIRE_AUTH=false`는 로컬 개발 전용입니다. Easy Auth가 없는 사이트에서 이 값을
+끄면 header spoofing이 가능해집니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
 ## 분석 아카이브
 
-`https://<container-app>/archive`는 Hosted Agent가 만든 **공용 canonical 분석 원본**을 검색하고
+`https://<web-app>.azurewebsites.net/archive`는 Hosted Agent가 만든 **공용 canonical 분석 원본**을 검색하고
 다시 읽는 운영 화면입니다. 구독자별 번역 또는 역할 맞춤본, 이름, 이메일 주소는 저장하지
 않습니다. 같은 Azure Update를 다시 분석해도 이전 문서를 덮어쓰지 않고 새 버전으로 보존합니다.
 
@@ -881,9 +858,8 @@ heading, 목록, `> **용어**:` 형식의 용어 설명 박스, fenced/inline c
 URL에 저장되어 새로고침, 로그인 후 복귀, 상세에서 목록으로 돌아갈 때 유지됩니다. 같은 페이지에서
 복귀하면 불러온 행과 포커스도 복원합니다. 목록·상세 요청은 별도로 관리해 늦은 응답이 현재 화면을
 덮지 않게 합니다. 목록에는 열 이름, 분석 시각, 불러온 건수, 빈 결과·로딩·재시도 상태를 표시합니다.
-건수는 확인하지 않은 저장소 전체 건수가 아닌 현재 불러온 기록 수입니다. 상세에는 목차, 링크 복사,
-불변 Archive ID만 전달하는 선택적 보고서 피드백 링크가 있습니다. `?lang=ko` 또는 `?lang=ja`는
-저장된 보고서를 번역하지 않고 화면 레이블만 변경합니다.
+건수는 확인하지 않은 저장소 전체 건수가 아닌 현재 불러온 기록 수입니다. 상세에는 목차와 링크 복사가
+있으며, `?lang=ko` 또는 `?lang=ja`는 저장된 보고서를 번역하지 않고 화면 레이블만 변경합니다.
 
 | 경로 | 설명 |
 |---|---|
@@ -891,7 +867,7 @@ URL에 저장되어 새로고침, 로그인 후 복귀, 상세에서 목록으�
 | `GET /api/archive/analyses` | 제목, 요약, 서비스, 범주, 중요성, 영향도, 관련성, 출처, 날짜를 대상으로 하는 cursor 검색. 개인화 항목인 직무연관성은 제외 |
 | `GET /api/archive/analyses/{archive_id}` | Schema와 hash를 검증한 canonical 문서 상세 |
 
-저장소는 기존 Entra 전용 Storage account의 private `azbrief-archive` container입니다. 각 분석
+저장소는 기존 Entra 전용 Storage account의 private `azbrief` container(`entries/*`)입니다. 각 분석
 버전은 `entries/{reverse_timestamp}-{uuid}.json` 경로의 Block Blob 하나이며,
 `If-None-Match: *`를 사용해 create-only로 씁니다. 같은 PUT의 Blob metadata에 목록 projection이
 들어가므로 상세 문서와 검색 index가 서로 어긋날 수 없습니다. Metadata limit을 넘는 projection은
@@ -900,40 +876,28 @@ Timeout 후 재시도할 때 동일한 byte가 이미 존재하면 멱등 성공
 byte가 있으면 충돌로 실패합니다. 상세 조회는 SHA-256과 update, report, resource, action,
 reference nested 계약까지 고정한 strict schema v1을 검증합니다.
 
-Archive Page는 Container Apps EasyAuth가 검증한 identity만 허용합니다. Reader는
+Archive Page는 App Service Easy Auth가 검증한 identity만 허용합니다. Reader는
 `ARCHIVE_ALLOWED_PRINCIPALS`에 있는 UPN, object ID, group ID와 모든 Admin principal의
-합집합이며 빈 합집합은 모두 거부합니다. `internalIngressOnly=true`이면 이메일 deep link도
-VNet 안에서만 열립니다. Blob URL, SAS token, storage credential은 API response에 노출하지
+합집합이며 빈 합집합은 모두 거부합니다. `publicNetworkAccess=Disabled`이면 이메일 deep link도
+해당 네트워크 안에서만 열립니다. Blob URL, SAS token, storage credential은 API response에 노출하지
 않습니다. Storage bearer token은 검증된 Azure Blob container endpoint에만 전송합니다. 합성
 evaluator는 금지 PII key와 nested free text의 email-like 값을 모두 검사합니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
-## 피드백과 웹 미리보기
+## 웹 미리보기
 
-`FEEDBACK_UI_ENABLED`를 켜면 `/feedback`에서 버그, 개선 요청, 보고서 컨텍스트를 기존 비공개
-저장 우선 API로 접수합니다. 이는 공개 제출 경로이며 Admin·Archive·저장된 피드백에 대한 접근
-권한이 아닙니다. 독립 폼의 언어는 `?lang=en`, `?lang=ko`, `?lang=ja`로 지정하며 기본은 영어입니다.
-브라우저의 필수 입력·길이·이메일 검증을 사용하고 요청 중에는 제출 버튼을 비활성화합니다.
-요청 실패 시 입력을 유지하며, 저장 성공 시 폼을 초기화하고 처음 전달된 report reference를
-복원합니다. 상태 메시지는 알림 실패와 제출 실패를 구분합니다. API는 접수 ID를 반환하지만
-현재 화면에는 별도 접수증 화면, 언어 전환 컨트롤, 문자 수, 이탈 경고, **새 피드백 작성** 버튼이 없습니다.
-
-Azure 호출이나 이메일 발송 없이 세 화면을 미리 확인합니다.
+Azure 호출이나 이메일 발송 없이 Admin과 Archive 화면을 미리 확인합니다.
 
 ```powershell
 & .\.venv\Scripts\Activate.ps1
 python -m scripts.preview_web --port 8765
 ```
 
-`http://127.0.0.1:8765/admin`, `/archive`, `/feedback`에서 확인합니다. 루프백 전용 **SYNTHETIC**
-미리보기는 이메일 합성 예제를 재사용하고 Archive v1을 검증합니다. 관리 변경은 메모리에만 반영하며,
-실분석은 차단하고 피드백 접수는 모의 응답으로 처리해 영구 저장하지 않습니다.
-[브라우저 검증](tests/browser/control_surfaces.cjs)은 탐색·요청 경합과 1440/768/390/320px
-레이아웃을 다루지만, Feedback 절은 제거된 언어 전환·접수증 컨트롤을 아직 전제로 합니다.
-현재 Feedback 화면의 검증 근거로 사용하기 전에 해당 assertion을 갱신해야 합니다. Python 단위
-테스트와 합성 미리보기 검사만으로 브라우저 레이아웃 검증을 주장하지 않습니다.
-실행 방법은 [테스트 문서](tests/README.md)에 있습니다.
+`http://127.0.0.1:8765/admin`과 `/archive`에서 확인합니다. 루프백 전용 **SYNTHETIC** 미리보기는
+이메일 합성 예제를 재사용하고 Archive v1을 검증합니다. 관리 변경은 메모리에만 반영하며 실분석은
+차단합니다. [브라우저 검증](tests/browser/control_surfaces.cjs)은 탐색·요청 경합과
+1440/768/390/320px 레이아웃을 검사합니다. 실행 방법은 [테스트 문서](tests/README.md)에 있습니다.
 
 디자인 참고: [IBM Carbon 데이터 표](https://carbondesignsystem.com/components/data-table/usage/),
 [Red Hat PatternFly 도구 모음](https://www.patternfly.org/components/toolbar/design-guidelines/),
@@ -945,7 +909,7 @@ python -m scripts.preview_web --port 8765
 각 업데이트는 Hosted Agent가 소유하는 [LangGraph](https://github.com/langchain-ai/langgraph)
 상태 머신을 통과합니다.
 
-1. **Specialists** — Resource Graph, Azure MCP, Azure API 근거 수집 pass를 병렬로 실행합니다.
+1. **Specialists** — Resource Graph, Azure API 근거 수집 pass를 병렬로 실행합니다.
 2. **Plan** — Coordinator가 업데이트와 전문가 gap을 읽고 조사 계획을 만듭니다.
 3. **Execute** — Resource Graph query, Learn 검색, 비용 조회, Advisor 권고, resource health,
   policy compliance, 지역 가용성 등 남은 도구를 병렬로 실행합니다.
@@ -1017,62 +981,53 @@ Prompt 예산보다 큰 도구 결과도 버리지 않습니다. 전체 텍스�
 | `AZURE_CLIENT_ID` | User-assigned managed identity client ID. 로컬 `az login`에서는 비워 둡니다 | | — |
 | `AZURE_SUBSCRIPTION_ID` | Subscription. 설정하지 않으면 전체를 대상으로 합니다 | | — |
 | `FOUNDRY_PROJECT_ENDPOINT` | Foundry project endpoint | 예 | — |
-| `FOUNDRY_HOSTED_AGENT_NAME` | Container App과 scheduler가 호출하는 전체 분석 런타임 | 예¹ | — |
+| `FOUNDRY_HOSTED_AGENT_NAME` | 웹앱과 WebJob이 호출하는 전체 분석 런타임 | 예¹ | — |
 | `FOUNDRY_HOSTED_AGENT_TIMEOUT_S` | Hosted Agent 작업 한 건의 제한 시간 | | `1800` |
 | `AZBRIEF_DATA_DIR` | Hosted Agent 이력, pattern, KQL runtime cache 디렉터리. `$HOME/.azbrief`로 자동 설정됩니다 | | runtime-managed |
 | `FOUNDRY_COORDINATOR_AGENT_NAME` | 근거 계획 및 범위가 제한된 task 수정 Prompt Agent | 예² | — |
 | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME` | Resource Graph KQL 작성, 복구, 결과 분석 Prompt Agent | 예² | — |
-| `FOUNDRY_AZURE_MCP_AGENT_NAME` | 읽기 전용 Azure MCP tenant 분석 Prompt Agent | 예² | — |
 | `FOUNDRY_AZURE_API_AGENT_NAME` | ARM, Health, Policy, Advisor, Cost Management/Billing Prompt Agent | 예² | — |
 | `FOUNDRY_REPORT_WRITER_AGENT_NAME` | 구조화된 보고서 및 구독자 맞춤화 Prompt Agent | 예² | — |
 | `FOUNDRY_QUALITY_REVIEWER_AGENT_NAME` | 근거, 보고서 품질, 조치 안전성 Prompt Agent | 예² | — |
 | `FOUNDRY_MODEL_DEPLOYMENT` | Agent definition을 provisioning할 때만 사용하는 model | * | — |
 | `FOUNDRY_COORDINATOR_WEB_SEARCH_ENABLED` | Coordinator의 기본 Microsoft Learn MCP 출처 뒤에 Web Search 추가 | | `false` |
-| `AZURE_MCP_SERVER_URL` | 읽기 전용 Azure MCP Container App의 HTTPS endpoint | Azure MCP specialist용 | — |
-| `AZURE_MCP_PROJECT_CONNECTION_NAME` | Azure MCP 인증에 사용하는 Foundry project connection | Azure MCP specialist용 | — |
 | `FOUNDRY_AGENT_TIMEOUT_S` | Agent별 제한 시간 | | `180` |
-| `CHECKPOINT_BLOB_URL` | Digest checkpoint를 저장하는 blob | | — |
+| `CHECKPOINT_BLOB_URL` | Digest checkpoint를 저장하는 blob (`.../azbrief/state/checkpoint.json`) | | — |
 | `CHECKPOINT_FILE_PATH` | Blob URL이 없을 때만 사용하는 로컬 checkpoint file | | — |
-| `ARCHIVE_BLOB_CONTAINER_URL` | 불변 canonical 분석 버전용 private container | Enterprise | — |
+| `ARCHIVE_BLOB_CONTAINER_URL` | 불변 canonical 분석 버전(`entries/*`)용 private container (`.../azbrief`) | Enterprise | — |
 | `ARCHIVE_FILE_PATH` | Blob URL이 없을 때 사용하는 로컬 archive 디렉터리 | | — |
-| `ARCHIVE_BASE_URL` | 인증된 이메일 deep link에 사용하는 Container App base URL | | — |
+| `ARCHIVE_BASE_URL` | 인증된 이메일 deep link에 사용하는 웹앱 base URL | | — |
 | `ARCHIVE_UI_ENABLED` | `/archive`와 `/api/archive/*` 제공 여부 | | `false` |
-| `ARCHIVE_REQUIRE_AUTH` | EasyAuth principal 요구 여부. `false`는 로컬 개발 전용입니다 | | `true` |
+| `ARCHIVE_REQUIRE_AUTH` | Easy Auth principal 요구 여부. `false`는 로컬 개발 전용입니다 | | `true` |
 | `ARCHIVE_ALLOWED_PRINCIPALS` | 쉼표로 구분한 reader UPN/object/group ID. Admin도 포함됩니다 | | — |
-| `RUN_TIME_BUDGET_S` | 한 실행의 wall-clock 예산. Job replica timeout보다 짧아야 합니다 | | `39600` |
-| `MAX_CONCURRENT_ANALYSES` | 병렬로 분석하는 업데이트 수 | | 로컬 `3`; 고객 템플릿의 `maxConcurrentAnalyses`는 `1` |
-| `ORCHESTRATOR_ENDPOINT` | 외부 scheduler가 호출하는 Container App URL(HTTPS 전용) | | — |
-| `ORCHESTRATOR_API_KEY` | 외부 scheduler가 `X-API-Key`로 전달하는 key | | — |
-| `API_KEY` | `/api/*`와 `/mcp`용 key. 설정하지 않으면 MCP는 503을 반환합니다 | 예³ | — |
+| `RUN_TIME_BUDGET_S` | 한 실행의 wall-clock 예산. 플랫폼 재시작이 WebJob을 끝내므로 그 전에 미완료 업데이트를 이월합니다 | | `39600` |
+| `MAX_CONCURRENT_ANALYSES` | 병렬로 분석하는 업데이트 수 | | `3` |
+| `SCHEDULE_DISPATCH_ENABLED` | WebJob이 만기 일정이 있을 때만 실행하도록 함 | | `false`(App Service에서는 `true`) |
+| `API_KEY` | `/api/analyze`용 key (`X-API-Key`) | | — |
 | `ADMIN_UI_ENABLED` | `/admin`과 `/api/admin/*` 제공 여부 | | `false` |
 | `ADMIN_REQUIRE_AUTH` | 인증된 principal 요구 여부. `false`는 로컬 개발 전용입니다 | | `true` |
 | `ADMIN_ALLOWED_PRINCIPALS` | 쉼표로 구분한 UPN/object ID 허용 목록. 비어 있으면 모두 거부합니다 | | — |
-| `COMMUNICATION_SERVICES_CONNECTION_STRING` | Email service | | — |
-| `COMMUNICATION_SERVICES_ENDPOINT` | Managed identity를 통한 email endpoint. 저장한 secret이 필요 없습니다 | | — |
+| `MAIL_ENABLED` | Managed Identity 기반 Microsoft Graph `sendMail` 활성화(`false` = console 출력) | | `false` |
+| `MAIL_TIMEOUT_S` | Microsoft Graph `sendMail` 요청 한 건의 HTTP 제한 시간 | | `60` |
 | `EMAIL_SENDER_ADDRESS` / `EMAIL_RECIPIENT_ADDRESS` | 보내는 주소 / fallback 받는 주소 | | — |
 | `SUBSCRIBERS` | 구독자 목록(JSON) | | — |
 | `REPORT_LANGUAGE` | 기본 보고서 언어 | | `ko` |
-| `LOG_ANALYTICS_WORKSPACE_ID` | 운영 query용 Log Analytics workspace | | — |
 | `CUSTOM_SYSTEM_PROMPT` | 추가 분석 instruction | | — |
 | `LOG_LEVEL` | Log level | | `INFO` |
 | `REPORT_FILTERING_ENABLED` | Email에서 `not_relevant` 보고서 제외(`false`면 모두 전달) | | `false` |
-| `REQUIRE_APPROVAL_BEFORE_SEND` | 자동 발송을 보류하고 사람의 승인을 위해 preview와 log 저장 | | `false` |
 | `GEVAL_ENABLED` | G-Eval 품질 judge 활성화 | | `true` |
 | `GEVAL_TARGET_SCORE` | 1~5 척도의 통과 점수 | | `4.5` |
-| `GEVAL_RUNTIME_ENABLED` | `analyze_update` 안에서 Quality Reviewer와 최대 한 번의 Report Writer 재작성 활성화 | | `true` |
+| `GEVAL_RUNTIME_ENABLED` | `analyze_update` 안에서 선택적 Quality Reviewer + 재작성 활성화(일일 digest 기본은 비활성) | | `false` |
 | `TRAJECTORY_EVAL_ENABLED` | 각 분석 뒤 규칙 기반 Agent process 품질 평가 | | `true` |
 | `ACTION_VERIFICATION_ENABLED` | 세 단계 조치 항목 안전 gate | | `true` |
-| `COMMUNITY_INSIGHTS_ENABLED` | Azure Weekly 실무자 의견 | | `true` |
 | `OTEL_ENABLED` | Application Insights로 보내는 OpenTelemetry tracing | | `false` |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Span export용 App Insights connection string | | — |
 
 \* `FOUNDRY_MODEL_DEPLOYMENT`는 `--model`을 지정하지 않으면
 `scripts.provision_foundry_agents.py`에 필요합니다. 실행 중인 application은 이 값을 읽지 않습니다.
 
-¹ Container App과 scheduler에 필요합니다. ² 여섯 값 모두 Hosted Agent 내부에서 필요하고 서로
+¹ 웹앱과 WebJob에 필요합니다. ² 다섯 값 모두 Hosted Agent 내부에서 필요하고 서로
 다른 Agent 이름으로 확인돼야 하며, 직접 로컬 분석을 실행하는 script에도 필요합니다.
-³ MCP를 노출할 때 필요합니다. 설정하지 않았을 때 기존 `/api/*` 동작은 로컬 호환성을 위해
-계속 열려 있습니다.
 
 </details>
 
@@ -1081,14 +1036,9 @@ Prompt 예산보다 큰 도구 결과도 버리지 않습니다. 전체 텍스�
 ## API
 
 ```
-POST /api/analyze                  Azure Update URL 분석
-POST /api/rss/check                아직 처리하지 않은 업데이트 목록
-POST /api/batch/analyze            최대 10개 URL 분석
-POST /api/orchestrate/run          Checkpoint를 인식하는 digest 실행 시작
-GET  /api/orchestrate/runs/{id}    메모리의 실행 기록 한 건 조회
+POST /api/analyze                  Azure Update URL 분석 (API_KEY 설정 시 X-API-Key 필요)
 GET  /health                       상태 확인
 GET  /                             서비스 정보
-POST /mcp                          MCP Streamable HTTP (X-API-Key 필수)
 
 GET  /archive                      인증된 canonical 분석 browser
 GET  /archive/{archive_id}         분석 버전 한 건의 browser deep link
@@ -1105,10 +1055,8 @@ GET  /api/admin/runs/{id}          단건 실행
 POST /api/admin/runs               실행 시작(동시에 한 건)
 ```
 
-Machine-facing 분석/orchestration route는 `API_KEY`가 설정된 경우 `X-API-Key`를 요구합니다.
-`/api/admin/*`와 `/api/archive/*`는 대신 EasyAuth principal과 명시적인 허용 목록을 사용합니다.
-`/mcp`는 항상 fail closed합니다. 구성이 없으면 503, key가 없으면 401, key가 잘못됐으면 403을
-반환합니다.
+`/api/analyze`는 `API_KEY`가 설정된 경우 `X-API-Key`를 요구합니다.
+`/api/admin/*`와 `/api/archive/*`는 대신 Easy Auth principal과 명시적인 허용 목록을 사용합니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
@@ -1144,12 +1092,12 @@ Playwright 레이아웃을 반복 검사합니다. 실제 뷰포트 크기, 문�
 브라우저 검사는 실제 Outlook/Gmail이나 독해 속도 측정을 대신하지 않습니다.
 디자인 근거와 루프는 [src/email/README.md](src/email/README.md)에 설명되어 있습니다.
 
-### 컨테이너 이미지
+### 제어면 로컬 실행
 
 ```bash
-docker build -t azbrief-enterprise:local .
-docker run -p 8000:8000 --env-file .env azbrief-enterprise:local  # API + Admin + MCP
-docker run --env-file .env azbrief-enterprise:local python -m src.scheduler  # control-plane run; analysis is remote
+python -m uvicorn src.main:app --port 8000        # API + Admin + Archive (로컬에서는 ADMIN_REQUIRE_AUTH=false)
+python -m src.scheduler                           # 제어면 실행 한 번. 분석은 원격
+python -m scripts.package_appservice              # 배포 스크립트와 같은 dist/azbrief-appservice.zip 생성
 ```
 
 Foundry Agent adapter를 통해 Hosted Agent를 로컬에서 실행합니다.
@@ -1162,19 +1110,17 @@ azd ai agent invoke azbrief-analysis-hosted --local --input-file <request.json>
 
 `azd ai agent invoke`에서 `<request.json>`에는 외부 OpenAI Responses envelope가 아니라
 AzBrief의 내부 versioned contract(`operation`, `update`, `trace_id`)를 넣습니다. 운영 환경에서는
-Container Apps proxy가 외부 envelope를 구성합니다.
+App Service 제어면 proxy가 외부 envelope를 구성합니다.
 
 ### 인프라
 
-`infra/azbrief-enterprise-deploy.json`은 **컴파일된 output**입니다. Bicep을 수정하고 다시
-컴파일하십시오.
+`infra/appservice/main.json`은 `infra/appservice/main.bicep`의 **컴파일 산출물**입니다. 변경 후에는
+다음으로 재컴파일하고 검증하십시오.
 
 ```bash
-az bicep build --file infra/enterprise/main.bicep \
-  --outfile infra/azbrief-enterprise-deploy.json
+az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/main.json
+python -m pytest tests/test_appservice_deployment.py -o "addopts=" -q
 ```
-
-Deploy 버튼이 JSON을 가리키므로 컴파일된 template이 Bicep source와 다르면 CI가 실패합니다.
 
 ### 보고서 품질
 
@@ -1209,10 +1155,10 @@ python -m scripts.quality_campaign compare --baseline <baseline-run> \
   --candidate <candidate-run> --noise-floor 0.15 --output eval_runs/comparison.json
 ```
 
-`local`은 배포 전 현재 source와 실제 여섯 Prompt Agent roster를 평가합니다. 각 완료 case는
+`local`은 배포 전 현재 source와 실제 다섯 Prompt Agent roster를 평가합니다. 각 완료 case는
 각 시도는 `attempts/`에 보존하고 최종 case 결과만 `records/` 아래에 원자적으로 checkpoint됩니다.
 `run.json`은 case 순서, concurrency, source hash,
-immutable Agent version을 고정하고 `progress.json`은 완료 상태를 기록합니다. 각 분석이 이미 세
+immutable Agent version을 고정하고 `progress.json`은 완료 상태를 기록합니다. 각 분석이 이미 두
 evidence specialist를 병렬 호출하므로 별도 capacity 측정 전 campaign concurrency는 1로 유지합니다.
 분석 여러 건을 겹치면 Prompt Agent rate limit이 증폭될 수 있습니다. Source hash는 HEAD commit,
 tracked binary diff, Git이 ignore하지 않은 모든 untracked 파일의 경로와 byte를 포함합니다.
@@ -1239,7 +1185,7 @@ python -m scripts.evaluate_archive --records 10000
 
 ## 프로젝트 구조
 
-리포지토리 루트에는 `Dockerfile`, `azure.yaml`, `hosted_agent_main.py` 같은 표준 프로젝트
+리포지토리 루트에는 `azure.yaml`, `hosted_agent_main.py` 같은 표준 프로젝트
 metadata와 배포 entry point만 둡니다. 재사용 가능한 개발 도구는 `scripts/`에 두고, 일회성 로그
 parser, 테스트 screenshot, 브라우저 dump, session log와 배포 log는 commit하지 않습니다.
 
@@ -1247,19 +1193,18 @@ parser, 테스트 screenshot, 브라우저 dump, session log와 배포 log는 co
 AzBriefEnterprise/
 ├── src/
 │   ├── config.py               # pydantic-settings (env → Settings)
-│   ├── main.py                 # Container Apps control plane — API + /admin + /archive + /mcp
-│   ├── mcp_server.py           # authenticated MCP Streamable HTTP tools
+│   ├── main.py                 # App Service control plane — API + /admin + /archive
 │   ├── hosted_agent.py         # Foundry Hosted Agent entry point (full analysis runtime)
-│   ├── scheduler.py            # Container Apps Job control-plane entry point
+│   ├── scheduler.py            # App Service WebJob control-plane entry point
 │   ├── orchestrator.py         # Run registry, watermark cursor, checkpoint commit
 │   ├── middleware.py           # API key auth + per-IP rate limiting
-│   ├── admin/                  # Admin console (auth, page, router)
+│   ├── admin/                  # Admin console (auth, configuration, readiness, page, router)
 │   ├── archive/                # versioned contracts, reader auth, API, responsive browser
-│   ├── feedback/               # public submission form, private storage, optional notification
 │   ├── agent/                  # LangGraph agent, tools, prompts
+│   │   ├── models.py           # 공통 Pydantic 도메인 모델 및 은퇴 카운트다운 추출
 │   │   ├── analyzer.py         # Plan-Execute-Evaluate state machine
 │   │   ├── foundry_backend.py  # Prompt Agent adapter + specialist collaboration
-│   │   ├── hosted_client.py    # Container Apps → Hosted Agent proxy
+│   │   ├── hosted_client.py    # App Service → Hosted Agent proxy
 │   │   ├── hosted_contract.py  # strict versioned request/response wire models
 │   │   ├── tools.py            # Tool definitions (LangChain BaseTool)
 │   │   ├── context_store.py    # Addressable store for oversized tool results
@@ -1267,28 +1212,19 @@ AzBriefEnterprise/
 │   │   ├── geval.py            # G-Eval LLM-as-a-Judge report quality
 │   │   ├── resilience.py       # Retry, circuit breaker, run deadline
 │   │   └── prompts/            # Phase-specific prompt assembly package
-│   ├── i18n/                   # Language registry (single source of truth)
+│   ├── i18n/                   # Language registry 및 UI label bundle
 │   ├── rss/                    # Azure Update RSS parser
-│   ├── email/                  # EmailService + HTML templates
-│   ├── web_design.py           # shared web tokens and Admin/Archive navigation primitives
-│   ├── web_fonts.py            # browser font and CSP policy
-│   └── services/               # Azure data access (incl. checkpoint.py + archive.py)
+│   ├── ui/                     # 외부화된 HTML 템플릿, CSS/JS 디자인 자산, 공통 Easy Auth 파서
+│   ├── email/                  # EmailService, HTML 템플릿, CSS 자산, Graph sendMail transport
+│   └── services/               # Azure data access (blob_client.py, checkpoint.py, archive.py 포함)
+├── appservice/                 # startup.sh + zip에 포함되는 triggered WebJob
 ├── infra/
-│   ├── enterprise/main.bicep           # source of truth — edit here
-│   ├── enterprise/modules/             # modules inlined into the compiled template
-│   ├── azure-mcp-server/               # separate authenticated Azure MCP deployment
-│   ├── azbrief-enterprise-deploy.json  # compiled ARM template (Deploy button)
-│   ├── createUiDefinition.json        # guided Portal form paired with the ARM template
-│   └── CUSTOMER_DEPLOYMENT.md         # prerequisites, setup, acceptance, upgrades and recovery
-├── scripts/                    # Customer setup, local CLI, provisioning, quality evaluation
-│   ├── setup_customer.ps1      # customer-scoped staged setup and schedule activation
-│   ├── deploy_hosted_agent.ps1 # guarded Hosted Agent package/deployment/smoke
-│   └── deploy_dev.ps1          # guarded paired App/Job image upgrades after initial setup
+│   └── appservice/             # App Service topology (main.bicep/main.json, platform.bicep, modules)
+├── scripts/                    # deploy_appservice.ps1, preflight_appservice.py, setup_github_actions.ps1, package_appservice.py, Foundry 및 평가 CLI
 ├── tests/
 ├── hosted_agent_main.py        # root bootstrap referenced by azure.yaml
 ├── azure.yaml                  # Foundry Hosted Agent direct-code deployment
 ├── .agentignore                # Hosted Agent deployment package exclusions
-├── Dockerfile
 ├── pyproject.toml
 └── requirements.txt
 ```
@@ -1304,18 +1240,18 @@ dependency, cache, 실행 산출물 디렉터리는 아래 별도 정책을 따�
 | 디렉터리 | 가이드 | 핵심 책임 |
 |---|---|---|
 | `src` | [`src/README.md`](src/README.md) | 제어면과 Hosted Agent Python package 지도 |
-| `src/admin` | [`src/admin/README.md`](src/admin/README.md) | EasyAuth, 허용 목록, nonce CSP, 수동 실행 |
-| `src/archive` | [src/archive/README.md](src/archive/README.md) | 불변 canonical 문서, 인가된 검색과 보고서 상세 |
-| `src/feedback` | [src/feedback/README.md](src/feedback/README.md) | 공개 독립 제출 폼, 비공개 저장, 선택적 알림 |
+| `src/admin` | [`src/admin/README.md`](src/admin/README.md) | Easy Auth, 허용 목록, nonce CSP, 수동 실행 |
+| `src/archive` | [`src/archive/README.md`](src/archive/README.md) | 불변 canonical 문서, 인가된 검색과 보고서 상세 |
 | `src/agent` | [`src/agent/README.md`](src/agent/README.md) | LangGraph, Foundry adapter, 도구, 복원력, 안전성, 평가 |
 | `src/agent/prompts` | [`src/agent/prompts/README.md`](src/agent/prompts/README.md) | 단계별 prompt 조립 |
 | `src/agent/prompts/languages` | [`src/agent/prompts/languages/README.md`](src/agent/prompts/languages/README.md) | 언어별 style guide와 translation note |
 | `src/agent/prompts/report` | [`src/agent/prompts/report/README.md`](src/agent/prompts/report/README.md) | Report schema와 category frame |
-| `src/email` | [`src/email/README.md`](src/email/README.md) | 반응형 HTML/plain text와 ACS 전달 |
+| `src/ui` | [`src/ui/README.md`](src/ui/README.md) | 외부화된 HTML 템플릿, CSS/JS 디자인 자산, CSP 글꼴 정책, 공통 Easy Auth 파서 |
+| `src/email` | [`src/email/README.md`](src/email/README.md) | 반응형 HTML/plain text, 이메일 CSS 자산과 Microsoft Graph `sendMail` 전달 |
 | `src/i18n` | [`src/i18n/README.md`](src/i18n/README.md) | Language registry와 fallback chain |
 | `src/i18n/labels` | [`src/i18n/labels/README.md`](src/i18n/labels/README.md) | Canonical 및 번역된 UI label bundle |
 | `src/rss` | [`src/rss/README.md`](src/rss/README.md) | Live RSS, 이력 병합, URL 정규화 |
-| `src/services` | [`src/services/README.md`](src/services/README.md) | Azure/public API data access와 checkpoint |
+| `src/services` | [`src/services/README.md`](src/services/README.md) | Azure/public API data access, 공통 Blob REST 클라이언트, checkpoint, archive |
 | `scripts` | [`scripts/README.md`](scripts/README.md) | 고객 설정, 두 런타임 배포, 로컬 분석, provisioning과 evaluation |
 | `tests` | [`tests/README.md`](tests/README.md) | 영역별 pytest suite와 fixture |
 
@@ -1323,15 +1259,11 @@ dependency, cache, 실행 산출물 디렉터리는 아래 별도 정책을 따�
 
 | 디렉터리 | 가이드 | 핵심 책임 |
 |---|---|---|
-| `infra` | [`infra/README.md`](infra/README.md) | Enterprise 및 Azure MCP IaC 배포 단위 색인 |
-| `infra/enterprise` | [`infra/enterprise/README.md`](infra/enterprise/README.md) | 제품 topology의 Bicep source of truth |
-| `infra/enterprise/modules` | [`infra/enterprise/modules/README.md`](infra/enterprise/modules/README.md) | Internal ingress용 runtime-name Private DNS module |
-| `infra/azure-mcp-server` | [`infra/azure-mcp-server/README.md`](infra/azure-mcp-server/README.md) | 읽기 전용 Azure MCP `azd` 배포 단위 |
-| `infra/azure-mcp-server/infra` | [`infra/azure-mcp-server/infra/README.md`](infra/azure-mcp-server/infra/README.md) | MCP Container App, Entra, RBAC 구성 |
-| `infra/azure-mcp-server/infra/modules` | [`infra/azure-mcp-server/infra/modules/README.md`](infra/azure-mcp-server/infra/modules/README.md) | MCP 기능별 Bicep module |
+| `infra` | [`infra/README.md`](infra/README.md) | App Service 인프라 및 KT 네트워크/고객 배포 가이드 색인 |
+| `infra/appservice` | [`infra/appservice/README.md`](infra/appservice/README.md) | 제어면 Bicep 원본(`main.bicep`, `main.json`, `platform.bicep`, `modules/`) |
 | `.github` | [`.github/README.md`](.github/README.md) | 저장소 정책, 자동화, prompt, skill |
 | `.github/prompts` | [`.github/prompts/README.md`](.github/prompts/README.md) | 장시간 작업용 VS Code Chat prompt |
-| `.github/workflows` | [`.github/workflows/README.md`](.github/workflows/README.md) | CI, App/Job image rollout, 품질 workflow |
+| `.github/workflows` | [`.github/workflows/README.md`](.github/workflows/README.md) | CI와 품질 workflow |
 | `.github/skills` | [`.github/skills/README.md`](.github/skills/README.md) | 작업 유형별 저장소 지식 색인 |
 | `.vscode` | [`.vscode/README.md`](.vscode/README.md) | 공유 editor, task, debug, MCP 구성과 현재 제약 |
 
@@ -1340,7 +1272,7 @@ dependency, cache, 실행 산출물 디렉터리는 아래 별도 정책을 따�
 | Skill | 가이드 | 사용 시점 |
 |---|---|---|
 | Azure service integration | [README](.github/skills/azure-service-integration/README.md) | Data-access service와 Agent tool 추가 |
-| Email template | [README](.github/skills/email-template/README.md) | Email layout, label, ACS 경로 변경 |
+| Email template | [README](.github/skills/email-template/README.md) | Email layout, label, 메일 transport 변경 |
 | Foundry architecture | [README](.github/skills/foundry-agent-architecture/README.md) | Hosted/Prompt Agent 및 identity 경계 감사 |
 | Foundry references | [README](.github/skills/foundry-agent-architecture/references/README.md) | 시점별 평가와 live evidence 검토 |
 | KQL Resource Graph | [README](.github/skills/kql-resource-graph/README.md) | ARG query 작성·복구·완전성 개선 |
@@ -1357,7 +1289,7 @@ README를 추가하면 현재 `.gitignore` 정책에 따라 추적되지 않거�
 | 경로 | 내용 | 관리 방법 |
 |---|---|---|
 | `.venv/` | Python virtual environment | 삭제하고 requirements에서 다시 생성 |
-| `.azure/`, `infra/azure-mcp-server/.azure/` | 로컬 `azd` environment state | Secret이 포함될 수 있으므로 commit 금지 |
+| `.azure/` | 로컬 `azd` environment state | Secret이 포함될 수 있으므로 commit 금지 |
 | `data/` | Update 이력과 로컬 analysis/pattern/retirement state | Crawler/runtime이 생성하며 필요한 source data만 별도 정책으로 관리 |
 | `logs/` | 구조화된 로컬 실행 log | 진단 뒤 보존 정책에 따라 삭제 |
 | `eval_runs/` | Report, HTML, G-Eval score artifact | 재현 가능한 평가 output이며 commit 금지 |
@@ -1372,15 +1304,16 @@ README를 추가하면 현재 `.gitignore` 정책에 따라 추적되지 않거�
 |------|-----------|
 | 언어 | Python 3.10+ |
 | AI framework | `langchain-core`, `langgraph`, `azure-ai-projects` 2.5+ Responses API |
-| Agent runtime | Microsoft Foundry Hosted Agent + persisted Prompt Agents |
-| Web/MCP framework | FastAPI + Uvicorn + MCP Python SDK v2 Streamable HTTP |
+| Agent runtime | Microsoft Foundry Hosted Agent + 5 persisted Prompt Agents |
+| Web framework | FastAPI + Uvicorn |
 | 설정 | pydantic-settings |
-| Logging | structlog(JSON) + OpenTelemetry → Application Insights |
-| Azure SDK | `azure-identity`, `azure-mgmt-resourcegraph`, `azure-mgmt-costmanagement`, `azure-communication-email`, `azure-monitor-query` |
+| Logging | structlog(JSON) + OpenTelemetry / 오류 원격 분석 → Application Insights |
+| Azure SDK | `azure-identity`, `azure-mgmt-resourcegraph`, `azure-mgmt-costmanagement` |
 | HTTP | httpx(async) |
 | HTML parsing | `html.parser`를 사용하는 BeautifulSoup4(stdlib, **lxml 아님**) |
 | IaC | Bicep → ARM |
-| Compute | Foundry Hosted Agent(분석) + Container Apps Job(schedule/control) + Container App(API/Admin/MCP) |
+| Compute | Foundry Hosted Agent(분석) + App Service triggered WebJob(schedule/control) + App Service 웹앱(API/Admin/Archive) |
+| Mail | Managed Identity 직접 HTTP POST → Microsoft Graph `sendMail` |
 | CI/CD | GitHub Actions |
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
@@ -1389,17 +1322,21 @@ README를 추가하면 현재 `.gitignore` 정책에 따라 추적되지 않거�
 
 | 증상 | 원인 | 해결 방법 |
 |---------|-------|-----|
-| 분석 보고서에 영향받는 리소스가 없음 | Hosted Agent identity에 subscription Reader가 없음 | Container Apps identity가 아니라 Hosted Agent 전용 principal에 Reader 부여 |
+| 분석 보고서에 영향받는 리소스가 없음 | Hosted Agent identity에 subscription Reader가 없음 | 웹앱 managed identity가 아니라 Hosted Agent 전용 principal에 Reader 부여 |
 | `/admin`이 404 반환 | 콘솔이 비활성화됨 | `adminEntraClientId` + secret과 `adminAllowedPrincipals`를 모두 제공한 뒤 재배포 |
-| Container App 시작 시 Hosted Agent 구성 오류 | `FOUNDRY_HOSTED_AGENT_NAME` 또는 project endpoint 누락 | Hosted Agent를 배포하고 두 값을 정확히 설정. 로컬 analyzer fallback은 없음 |
+| 웹앱 시작 시 Hosted Agent 구성 오류 | `FOUNDRY_HOSTED_AGENT_NAME` 또는 project endpoint 누락 | Hosted Agent를 배포하고 두 값을 정확히 설정. 로컬 analyzer fallback은 없음 |
 | Hosted Agent가 completed response를 반환하지 않음 | Agent version, 전용 identity RBAC, network 또는 specialist Prompt Agent dependency 실패 | Roster `--check` 실행, `azd ai agent show`/monitor 확인, Hosted identity에 필요한 역할 부여 |
-| `/mcp`가 503 반환 | `API_KEY` 미설정 | 제어면 API key 설정. MCP는 익명으로 열리지 않음 |
 | `azd ai agent eval generate`가 `Data generation is not supported in this region` 반환 | Korea Central에서 Foundry 평가 데이터 생성을 지원하지 않음 | 지원하는 평가 region을 사용하거나 기존 dataset 등록. Hosted runtime에는 영향 없음 |
 | Resource Graph specialist 사용 불가 | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME`이 없는 Agent/version을 가리킴 | 해당 Agent를 수정해 provisioning. Hosted 분석은 KQL을 범용 fallback으로 보내지 않고 fail closed함 |
 | Billing 근거가 403을 반환하거나 account가 보이지 않음 | Hosted Agent identity에 billing 범위 접근 권한이 없거나 account 유형에서 해당 profile 작업을 제공하지 않음 | 관련 billing account에 Billing Reader를 부여하고 지원하지 않는 account 유형은 명시적인 gap으로 유지 |
-| `vnetInjection`으로 전환할 수 없음 | Foundry network injection은 생성할 때만 설정 가능 | Foundry account를 **삭제하고 purge**한 뒤 다시 배포 |
-| 야간 digest가 이전 build를 실행 | Job이 App과 함께 갱신되지 않음 | App과 Job을 모두 갱신하는 `deploy-container-app.yml`로 다시 배포 |
-| Email이 전송되지 않고 console에 출력됨 | Communication Services 구성 없음 | `COMMUNICATION_SERVICES_ENDPOINT`(managed identity) 또는 connection string 설정 |
+| 예약 digest가 시작되지 않음 | WebJob이 없거나 Always On이 꺼짐, 또는 `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` 설정 | Admin readiness를 확인하고 패키지를 다시 배포. WebJob은 웹앱과 같은 zip에 포함됨 |
+| 웹앱은 뜨지만 import 오류 | `scripts/package_appservice.py --vendor-dependencies`로 만들지 않은 패키지(`.python_packages` 없음) | `scripts/deploy_appservice.ps1`로 재배포하고 `az webapp log tail` 확인 |
+| WebJob API가 409 "not configured to run the web job" | `WEBSITE_SKIP_RUNNING_KUDUAGENT`가 `false`가 아님 | 설정(Bicep이 설정함) |
+| 역할이 있는데도 Blob/Key Vault가 403 | 공용 Storage/Key Vault의 공용 네트워크 접근이 (정책 등으로) 꺼져 있음 | `virtualNetworkSubnetResourceId`(`Microsoft.Web/serverFarms` 위임 서브넷)를 지정하고 그 VNet에 blob·vault private endpoint와 private DNS zone을 추가 |
+| Key Vault reference가 해석되지 않음 | Key Vault Secrets User 누락, secret 없음, 또는 사이트 VNet에서 vault 접근 불가 | 역할 할당, secret 이름, VNet integration 확인(포털에 reference 상태 표시) |
+| `/api/*` 호출이 로그인 redirect를 받음 | Easy Auth `excludedPaths`에 경로 누락 | `main.bicep`의 `globalValidation.excludedPaths`에 추가 후 재배포 |
+| Email이 전송되지 않고 console에 출력됨 | `enableMail`(`MAIL_ENABLED`)이 false이거나 수신자가 미설정됨 | 웹앱의 Managed Identity에 Microsoft Graph `Mail.Send`를 부여하고 `enableMail=true`로 재배포 |
+| Graph `sendMail`이 403 반환 | 웹앱의 Managed Identity에 Microsoft Graph `Mail.Send`가 없거나 Application Access Policy가 발신 사서함을 차단함 | `identityPrincipalId`에 `Mail.Send`(Application) 권한을 부여하고 `emailSenderAddress`를 허용 |
 | 같은 window가 두 번 분석됨 | 이전 실행이 commit 전에 실패 | 예상된 동작. Checkpoint는 완료된 실행 뒤에만 전진함 |
 
 ## 라이선스

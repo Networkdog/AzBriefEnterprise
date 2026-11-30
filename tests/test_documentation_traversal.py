@@ -644,7 +644,6 @@ async def test_specialists_receive_docs_without_copying_a_stale_snapshot_into_ba
         foundry_project_endpoint="https://example.services.ai.azure.com/api/projects/test",
         foundry_coordinator_agent_name="coordinator",
         foundry_resource_graph_agent_name="resource-graph",
-        foundry_azure_mcp_agent_name="azure-mcp",
         foundry_azure_api_agent_name="azure-api",
         foundry_report_writer_agent_name="report-writer",
         foundry_quality_reviewer_agent_name="quality-reviewer",
@@ -662,7 +661,7 @@ async def test_specialists_receive_docs_without_copying_a_stale_snapshot_into_ba
     result = await node(
         {"update_context": "Announcement", "documentation_context": "PREFETCHED_FACT"}
     )
-    assert len(prompts) == 3 and all("PREFETCHED_FACT" in prompt for prompt in prompts)
+    assert len(prompts) == 2 and all("PREFETCHED_FACT" in prompt for prompt in prompts)
     assert "PREFETCHED_FACT" not in result["update_context"]
 
 

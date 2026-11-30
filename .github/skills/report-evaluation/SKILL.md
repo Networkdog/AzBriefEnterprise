@@ -92,8 +92,8 @@ evaluator region. Do not silently skip it: either omit it explicitly or use a de
 evaluation project. The project's system-assigned identity needs account-scoped Foundry User; the
 control-plane UAMI's assignment is a different principal and is not sufficient. The enterprise Bicep
 connects the single dedicated AzBrief Entra-only Storage Account and grants the project identity
-the required account-scoped Blob Data Owner. Foundry uses its own managed containers, separate from
-`azbrief-state` and `azbrief-archive`; App/Job grants cover only those application containers.
+the required account-scoped Blob Data Owner. Foundry uses its own managed containers, separate from the application's `azbrief` container;
+App/Job grants cover only that application container.
 Container separation is not a hard security boundary against the Foundry project identity.
 Keep the account private in the private-network profile, and do not invent an arbitrary container
 name or change the connection to a container-only contract. Existing evaluation artifacts and

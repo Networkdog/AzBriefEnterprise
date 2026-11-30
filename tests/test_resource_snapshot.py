@@ -215,9 +215,11 @@ async def test_snapshot_tools_replace_live_evidence_sources(snapshot_dir: Path) 
 
 
 def test_snapshot_runtime_files_are_excluded_from_both_deployments() -> None:
+    from scripts import package_appservice
+
     root = Path(__file__).parents[1]
     agentignore = (root / ".agentignore").read_text(encoding="utf-8")
-    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    entries = package_appservice.collect_entries()
 
     assert re.search(r"(?m)^scripts/$", agentignore)
-    assert "COPY scripts/" not in dockerfile
+    assert not [name for name in entries if name.startswith("scripts/")]

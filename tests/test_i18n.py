@@ -146,12 +146,10 @@ class TestRendersWithNewLanguage:
     def test_template_helpers_accept_an_unregistered_language(self):
         from src.email.templates import (
             format_additional_checks_html,
-            get_importance_colors,
             get_relevance_colors,
         )
 
         assert get_relevance_colors("relevant", "fr")["label"]
-        assert get_importance_colors("high", "fr")["label"]
         assert "check" in format_additional_checks_html(["check"], "fr")
 
     def test_html_lang_attribute_uses_the_registry(self):

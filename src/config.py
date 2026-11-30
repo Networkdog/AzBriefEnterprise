@@ -1,71 +1,41 @@
 """Configuration management for AzBrief Enterprise."""
 
-import base64
-import binascii
 import json
-
-# Load .env file and export to os.environ for Azure SDK
-# This is needed because DefaultAzureCredential reads from os.environ directly
-# Use override=False so platform-set env vars (Container Apps) take precedence
 import os as _os
 import re
 from functools import lru_cache
-from typing import Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from src.agent.scope import AnalysisScope
 from src.i18n import DEFAULT_LANGUAGE, is_supported, normalize_language, supported_language_codes
+from src.services.blob_client import validate_blob_container_url
 
-load_dotenv(override=not _os.environ.get("CONTAINER_APP_NAME"))
+if not _os.environ.get("AZBRIEF_SKIP_DOTENV"):
+    load_dotenv(override=not _os.environ.get("WEBSITE_SITE_NAME"))
 
 SPECIALIST_AGENT_ROLES = (
     "coordinator",
     "resource_graph",
-    "azure_mcp",
     "azure_api",
     "report_writer",
     "quality_reviewer",
 )
-EVIDENCE_SPECIALIST_ROLES = ("resource_graph", "azure_mcp", "azure_api")
-
-_AZURE_BLOB_HOST_SUFFIXES = (
-    ".blob.core.windows.net",
-    ".blob.core.usgovcloudapi.net",
-    ".blob.core.chinacloudapi.cn",
-    ".blob.core.cloudapi.de",
-)
-_STORAGE_ACCOUNT_RE = re.compile(r"^[a-z0-9]{3,24}$")
-_BLOB_CONTAINER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$")
+EVIDENCE_SPECIALIST_ROLES = ("resource_graph", "azure_api")
 
 
 def normalize_archive_blob_container_url(value: str) -> str:
     """Validate one Azure Blob container URL before a Storage token can use it."""
-    normalized = value.strip().rstrip("/")
-    parsed = urlparse(normalized)
-    hostname = (parsed.hostname or "").lower()
-    suffix = next(
-        (candidate for candidate in _AZURE_BLOB_HOST_SUFFIXES if hostname.endswith(candidate)),
-        "",
-    )
-    account = hostname[: -len(suffix)] if suffix else ""
-    container = parsed.path.lstrip("/")
-    if (
-        parsed.scheme != "https"
-        or not suffix
-        or not _STORAGE_ACCOUNT_RE.fullmatch(account)
-        or not _BLOB_CONTAINER_RE.fullmatch(container)
-        or "/" in container
-        or parsed.username
-        or parsed.password
-        or parsed.port
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("archive Blob URL must identify one Azure Storage HTTPS container")
-    return normalized
+    try:
+        return validate_blob_container_url(value)
+    except ValueError as exc:
+        raise ValueError(
+            "archive Blob URL must identify one Azure Storage HTTPS container"
+        ) from exc
 
 
 class Subscriber(BaseModel):
@@ -83,6 +53,7 @@ class Subscriber(BaseModel):
     name: str
     role: str = ""
     language: str = DEFAULT_LANGUAGE
+    management_groups: list[str] = []  # Management Group IDs (empty = all)
     subscriptions: list[str] = (
         []
     )  # Subscription IDs this subscriber is responsible for (empty = all)
@@ -100,6 +71,22 @@ class Subscriber(BaseModel):
         degrades to a generic guide plus fallback labels for it.
         """
         return normalize_language(v)
+
+    @field_validator("management_groups", "subscriptions", "resource_groups", mode="before")
+    @classmethod
+    def normalize_hierarchy_scope(cls, value, info) -> list[str]:
+        """Apply the same fail-closed Azure scope validation to every config source."""
+        scope = AnalysisScope(**{info.field_name: value})
+        return list(getattr(scope, info.field_name))
+
+    @model_validator(mode="after")
+    def validate_hierarchy_scope(self) -> "Subscriber":
+        """Preserve parent subscriptions and reject conflicting hierarchy fields."""
+        scope = AnalysisScope.from_subscriber(self)
+        self.management_groups = list(scope.management_groups)
+        self.subscriptions = list(scope.subscriptions)
+        self.resource_groups = list(scope.resource_groups)
+        return self
 
 
 class FoundryAgentSpec(BaseModel):
@@ -139,37 +126,59 @@ class Settings(BaseSettings):
 
     # Azure Identity
     azure_client_id: Optional[str] = Field(default=None, description="Managed Identity Client ID")
+    azbrief_managed_identity_client_id: Optional[str] = Field(
+        default=None,
+        description="Explicit User-Assigned Managed Identity Client ID alias for KT App Service",
+    )
+    azbrief_managed_identity_resource_id: Optional[str] = Field(
+        default=None,
+        description="Explicit User-Assigned Managed Identity ARM resource ID",
+    )
     azure_tenant_id: str = Field(..., description="Azure Tenant ID")
     azure_subscription_id: Optional[str] = Field(
         default=None,
         description="Azure Subscription ID (optional - if not set, use all accessible subscriptions in tenant)",
     )
-
-    # Azure Communication Services
-    communication_services_connection_string: Optional[str] = Field(
+    azbrief_subscription_ids: Optional[str] = Field(
         default=None,
-        description="Azure Communication Services connection string (optional - if not set, output to console)",
+        description="Optional comma-separated target subscription IDs for KT App Service scope",
     )
-    communication_services_endpoint: Optional[str] = Field(
+
+    # Mail delivery — shared Logic App Standard HTTP relay OR direct Microsoft Graph sendMail
+    mail_enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable email delivery through the shared Logic App Standard relay (when "
+            "MAIL_LOGIC_APP_URL is set) or direct Microsoft Graph sendMail via Managed Identity. "
+            "When False, reports print to the console."
+        ),
+    )
+    mail_logic_app_url: Optional[str] = Field(
         default=None,
         description=(
-            "Azure Communication Services resource endpoint, e.g. "
-            "https://<name>.communication.azure.com. Used with Managed Identity "
-            "when no connection string is configured, so the enterprise profile "
-            "can run without a stored ACS secret."
+            "Optional HTTPS callback URL of the shared Logic App Standard mail workflow "
+            "(resolved via Key Vault reference). Never logged."
         ),
+    )
+    mail_logic_app_audience: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional Microsoft Entra Application ID URI when Easy Auth protects the shared "
+            "Logic App trigger."
+        ),
+    )
+    mail_timeout_s: int = Field(
+        default=30,
+        ge=5,
+        le=300,
+        description="HTTP timeout for one mail submission (Logic App relay or Microsoft Graph).",
     )
     email_sender_address: Optional[str] = Field(default=None, description="Email sender address")
     email_recipient_address: Optional[str] = Field(
         default=None, description="Email recipient address"
     )
 
-    # Log Analytics
-    log_analytics_workspace_id: Optional[str] = Field(
-        default=None, description="Log Analytics workspace ID for querying logs (optional)"
-    )
-
-    # Custom Prompt (injected from Automation Account Variable, etc.)
+    # Custom Prompt
     custom_system_prompt: Optional[str] = Field(
         default=None,
         description="Additional system prompt (injected via CUSTOM_SYSTEM_PROMPT env var)",
@@ -192,32 +201,18 @@ class Settings(BaseSettings):
         description="Console log level override (default: same as LOG_LEVEL)",
     )
 
-    # Azure Monitor Log Ingestion (optional — send structured logs to Log Analytics)
-    azure_monitor_ingestion_endpoint: Optional[str] = Field(
-        default=None,
-        description="Azure Monitor Data Collection Endpoint (DCE) URL",
-    )
-    azure_monitor_dcr_rule_id: Optional[str] = Field(
-        default=None,
-        description="Data Collection Rule (DCR) immutable ID (dcr-...)",
-    )
-    azure_monitor_dcr_stream_name: str = Field(
-        default="Custom-AzBrief_CL",
-        description="DCR stream name for log ingestion",
-    )
-
-    # OpenTelemetry distributed tracing (optional — requires azbrief[telemetry] extra)
+    # OpenTelemetry tracing and redacted error logs (optional)
     otel_enabled: bool = Field(
         default=False,
         description=(
-            "Enable OpenTelemetry tracing of the analysis transaction and tool calls. "
-            "Requires the 'telemetry' extra (azure-monitor-opentelemetry) and "
-            "APPLICATIONINSIGHTS_CONNECTION_STRING. No-op when either is absent."
+            "Enable OpenTelemetry tracing and redacted application warning/error logs. "
+            "Requires azure-monitor-opentelemetry and APPLICATIONINSIGHTS_CONNECTION_STRING. "
+            "OTEL_SDK_DISABLED=true disables export for offline tests."
         ),
     )
     applicationinsights_connection_string: Optional[str] = Field(
         default=None,
-        description="Application Insights connection string for OpenTelemetry span export",
+        description="Workspace-based Application Insights connection string for traces and errors",
     )
 
     report_language: str = Field(
@@ -262,6 +257,7 @@ class Settings(BaseSettings):
     # Batch Analysis Concurrency
     max_concurrent_analyses: int = Field(
         default=3,
+        ge=1,
         description="Maximum number of updates to analyze concurrently in batch mode (1=sequential)",
     )
 
@@ -269,9 +265,9 @@ class Settings(BaseSettings):
     run_time_budget_s: int = Field(
         default=39600,
         description=(
-            "Wall-clock budget in seconds for one end-to-end run. A Container Apps Job kills the "
-            "replica at replicaTimeout (12h by default), so the default leaves an hour of headroom "
-            "(39600s = 11h) to finish in-flight work and commit the checkpoint. Set to 0 to disable."
+            "Wall-clock budget in seconds for one end-to-end run. The WebJob has no hard "
+            "wall-clock limit, but plan maintenance restarts the site, so the default (39600s = 11h) "
+            "leaves time to defer unfinished updates and commit the checkpoint. Set to 0 to disable."
         ),
     )
 
@@ -282,43 +278,6 @@ class Settings(BaseSettings):
             "When True, updates classified as not_relevant (should_notify=False) are suppressed "
             "from email notifications to reduce noise. When False (default), every analyzed update "
             "is delivered — no report is omitted by relevance filtering."
-        ),
-    )
-
-    # Controlled autonomy: human-in-the-loop approval before email dispatch
-    require_approval_before_send: bool = Field(
-        default=False,
-        description=(
-            "When True, analysis reports are NEVER auto-dispatched by email. The rendered "
-            "report is saved to out/ and logged as pending approval for a human to review and "
-            "send manually. Applies to single, subscriber, and digest delivery. Default False "
-            "(fully autonomous). AzBrief only ever sends email — it never changes Azure resources."
-        ),
-    )
-
-    # Practitioner commentary (Azure Weekly digest)
-    community_insights_enabled: bool = Field(
-        default=True,
-        description=(
-            "Enrich analyses with practitioner commentary crawled from the Azure Weekly digest "
-            "(azureweekly.info, robots.txt allows all). Supplies real-world caveats and conflicts "
-            "that official documentation does not carry. Read-only, cached weekly, and treated as "
-            "untrusted third-party text in the prompt. Degrades silently when unreachable."
-        ),
-    )
-    community_insights_issues: int = Field(
-        default=8,
-        description="Number of recent Azure Weekly issues to crawl when refreshing the cache",
-    )
-    community_insights_full_text: int = Field(
-        default=2,
-        ge=0,
-        le=4,
-        description=(
-            "For this many top-ranked matches, fetch the full article body from the Microsoft "
-            "Tech Community board feed and extract stated constraints. The digest blurb is only "
-            "~200 characters and never carries prerequisites; the article body does. Set 0 to "
-            "disable full-text retrieval."
         ),
     )
 
@@ -346,11 +305,11 @@ class Settings(BaseSettings):
         description="Maximum generate→evaluate→improve iterations in the quality loop",
     )
     geval_runtime_enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Run the quality-reviewer Prompt Agent inside analyze_update and let it drive "
             "one report-writer revision when the score misses geval_target_score. "
-            "Requires geval_enabled."
+            "Off by default in production to avoid 5-11 extra LLM calls per update."
         ),
     )
 
@@ -409,8 +368,12 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "Foundry Hosted Agent that owns the complete Plan-Execute-Evaluate-Report "
-            "workflow and subscriber customization. Required by Container Apps runtimes."
+            "workflow and subscriber customization. Required by the App Service web app and WebJob."
         ),
+    )
+    foundry_hosted_agent_version: Optional[str] = Field(
+        default=None,
+        description="Optional explicit Foundry Hosted Agent version (empty uses latest active version).",
     )
     foundry_hosted_agent_timeout_s: int = Field(
         default=1800,
@@ -425,10 +388,6 @@ class Settings(BaseSettings):
         description=(
             "Prompt Agent specialized in Resource Graph KQL authoring and result analysis."
         ),
-    )
-    foundry_azure_mcp_agent_name: Optional[str] = Field(
-        default=None,
-        description="Prompt Agent specialized in read-only Azure MCP tenant analysis.",
     )
     foundry_azure_api_agent_name: Optional[str] = Field(
         default=None,
@@ -445,8 +404,24 @@ class Settings(BaseSettings):
     foundry_model_deployment: Optional[str] = Field(
         default=None,
         description=(
-            "Model deployment used only by scripts/provision_foundry_agents.py when "
-            "creating or updating agent definitions. The running app does not call it directly."
+            "Single-model override for Prompt Agent provisioning; existing same-model "
+            "generation settings remain unmanaged."
+        ),
+    )
+    foundry_core_model_deployment: Optional[str] = Field(
+        default=None,
+        description="Core Prompt Agent deployment (default: gpt-5-terra). Provisioning only.",
+    )
+    foundry_core_reasoning_effort: Literal["low", "medium", "high"] = Field(
+        default="medium",
+        description="Required reasoning effort for the core provisioning tier.",
+    )
+    foundry_coordinator_learn_transport: Literal["managed_mcp", "hosted"] = Field(
+        default="managed_mcp",
+        description=(
+            "Coordinator documentation transport selected at Prompt Agent provisioning. "
+            "hosted uses the existing allow-listed Microsoft Learn tools inside the Hosted "
+            "Agent instead of Foundry's managed MCP discovery proxy."
         ),
     )
     foundry_coordinator_web_search_enabled: bool = Field(
@@ -454,17 +429,6 @@ class Settings(BaseSettings):
         description=(
             "Provision Web Search on the coordinator Prompt Agent. Microsoft Learn remains "
             "the primary source and Web Search may only supplement missing or current facts."
-        ),
-    )
-    azure_mcp_server_url: Optional[str] = Field(
-        default=None,
-        description="HTTPS endpoint of the read-only Azure MCP Server Container App.",
-    )
-    azure_mcp_project_connection_name: Optional[str] = Field(
-        default=None,
-        description=(
-            "Foundry project connection name that authenticates the Azure MCP Prompt Agent "
-            "to the Azure MCP Server."
         ),
     )
     foundry_agent_timeout_s: int = Field(
@@ -475,7 +439,6 @@ class Settings(BaseSettings):
     @field_validator(
         "foundry_coordinator_agent_name",
         "foundry_resource_graph_agent_name",
-        "foundry_azure_mcp_agent_name",
         "foundry_azure_api_agent_name",
         "foundry_report_writer_agent_name",
         "foundry_quality_reviewer_agent_name",
@@ -505,13 +468,13 @@ class Settings(BaseSettings):
         return getattr(self, f"foundry_{role}_agent_name")
 
     # ── Scheduling & durable state ──────────────────────────────
-    # A Container Apps Job runs the scheduled digest and the Container App
+    # A triggered WebJob runs the scheduled digest and the App Service web app
     # serves API/Admin/MCP. Both delegate analysis to the Hosted Agent.
     schedule_cron_expression: str = Field(
         default="0 2 * * *",
         description=(
             "Deployment-owned UTC cron retained as the protected default schedule. "
-            "The Container Apps Job itself runs a short dispatcher cadence."
+            "The WebJob itself runs a short dispatcher cadence."
         ),
     )
     checkpoint_blob_url: Optional[str] = Field(
@@ -554,28 +517,6 @@ class Settings(BaseSettings):
         default=None,
         description="Public or VNet-local HTTPS base URL used for authenticated archive links.",
     )
-    orchestrator_endpoint: Optional[str] = Field(
-        default=None,
-        description=(
-            "Base URL of the Container App orchestrator, e.g. https://ca-azbrief."
-            "<region>.azurecontainerapps.io. Used by an external scheduler that "
-            "drives runs over HTTP instead of the built-in Container Apps Job."
-        ),
-    )
-    orchestrator_api_key: Optional[str] = Field(
-        default=None,
-        description=(
-            "API key an external scheduler presents to the orchestrator endpoint. "
-            "Matches the Container App's API_KEY setting."
-        ),
-    )
-    orchestrator_timeout_s: int = Field(
-        default=120,
-        description=(
-            "HTTP timeout for an external scheduler's call to the orchestrator. The "
-            "call only starts the run, so this does not bound the analysis itself."
-        ),
-    )
 
     # ── Admin page (enterprise profile) ─────────────────────────
     admin_ui_enabled: bool = Field(
@@ -589,7 +530,7 @@ class Settings(BaseSettings):
     admin_require_auth: bool = Field(
         default=True,
         description=(
-            "Require an authenticated principal (Container Apps Entra ID sign-in) "
+            "Require an authenticated principal (App Service Entra ID sign-in) "
             "for every admin route. Disable only for local development."
         ),
     )
@@ -600,109 +541,122 @@ class Settings(BaseSettings):
             "ID). An empty list denies everyone, so the page fails closed."
         ),
     )
-    admin_readiness_resource_group: Optional[str] = Field(
+    auth_provider: Literal["entra", "password"] = Field(
+        default="entra",
+        description=(
+            "Browser authentication provider for /admin and /archive: 'entra' uses App Service "
+            "Easy Auth (Microsoft Entra ID); 'password' uses built-in ID/Password session sign-in."
+        ),
+    )
+    admin_username: str = Field(
+        default="admin",
+        description="Administrator sign-in username when auth_provider is 'password'.",
+    )
+    admin_password: Optional[str] = Field(
         default=None,
-        description="Resource group inspected by the Admin readiness dashboard.",
+        description=(
+            "Optional administrator password resolved from Key Vault (@Microsoft.KeyVault(...)) "
+            "when auth_provider is 'password'."
+        ),
     )
-    admin_readiness_foundry_account: Optional[str] = Field(
+    admin_password_hash: Optional[str] = Field(
         default=None,
-        description="Foundry account expected by the Admin readiness dashboard.",
+        description=(
+            "Salted OWASP scrypt verifier (scrypt:N:r:p:salt:digest) used when auth_provider "
+            "is 'password' and admin_password is unset."
+        ),
     )
-    admin_readiness_foundry_project: Optional[str] = Field(
-        default=None,
-        description="Foundry project expected by the Admin readiness dashboard.",
-    )
-    admin_readiness_foundry_model_deployment: Optional[str] = Field(
-        default=None,
-        description="Foundry model deployment expected by the Admin readiness dashboard.",
-    )
-    admin_readiness_container_environments: str = Field(
-        default="",
-        description="Container Apps environments expected by the readiness dashboard.",
-    )
-    admin_readiness_container_apps: str = Field(
-        default="",
-        description="Container Apps expected by the readiness dashboard.",
-    )
-    admin_readiness_container_jobs: str = Field(
-        default="",
-        description="Container Apps Jobs expected by the readiness dashboard.",
-    )
-    admin_readiness_prompt_agents: str = Field(
-        default="",
-        description="Prompt Agent role-to-name map expected by the readiness dashboard.",
-    )
-    admin_readiness_support_resources: str = Field(
-        default="",
-        description="Supporting Azure resources expected by the readiness dashboard.",
+    auth_session_hours: int = Field(
+        default=8,
+        ge=1,
+        le=24,
+        description="Maximum lifetime in hours for one built-in password session.",
     )
 
-    @staticmethod
-    def _decode_readiness_json(value: str):
-        """Decode plain or Base64 JSON without accepting ad-hoc object syntax."""
-        if not value:
-            return None
-        candidates = [value]
-        try:
-            decoded = base64.b64decode(value, validate=True).decode("utf-8")
-            candidates.append(decoded)
-        except (binascii.Error, TypeError, UnicodeDecodeError, ValueError):
-            pass
-        for candidate in candidates:
-            try:
-                return json.loads(candidate)
-            except (json.JSONDecodeError, TypeError):
-                continue
-        return None
+    @field_validator("auth_provider", mode="before")
+    @classmethod
+    def normalize_auth_provider(cls, value) -> str:
+        if value is None or str(value).strip() == "":
+            return "entra"
+        normalized = str(value).strip().lower()
+        if normalized not in {"entra", "password"}:
+            raise ValueError("auth_provider must be 'entra' or 'password'")
+        return normalized
+    admin_configuration_source: Literal["managed", "environment"] = Field(
+        default="managed",
+        description=(
+            "managed keeps subscribers, administrators, and extra UTC schedules editable in the "
+            "Admin console (durable blob). environment makes application settings the only source: "
+            "the console becomes read-only and only automatic-run lease state is persisted."
+        ),
+    )
+    automatic_run_times_utc: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description=(
+            "JSON array of UTC HH:MM times added to the protected default schedule when "
+            'admin_configuration_source is environment (e.g. \'["02:00", "14:30"]\').'
+        ),
+    )
 
-    def get_admin_readiness_container_environments(self) -> list[str]:
-        """Return expected Container Apps environment names."""
-        value = self._decode_readiness_json(self.admin_readiness_container_environments)
-        return (
-            [str(item).strip() for item in value if str(item).strip()]
-            if isinstance(value, list)
-            else []
-        )
-
-    def get_admin_readiness_container_apps(self) -> list[str]:
-        """Return expected Container App names."""
-        value = self._decode_readiness_json(self.admin_readiness_container_apps)
-        return (
-            [str(item).strip() for item in value if str(item).strip()]
-            if isinstance(value, list)
-            else []
-        )
-
-    def get_admin_readiness_container_jobs(self) -> list[str]:
-        """Return expected Container Apps Job names."""
-        value = self._decode_readiness_json(self.admin_readiness_container_jobs)
-        return (
-            [str(item).strip() for item in value if str(item).strip()]
-            if isinstance(value, list)
-            else []
-        )
-
-    def get_admin_readiness_prompt_agents(self) -> dict[str, str]:
-        """Return expected Prompt Agent role-to-name mappings."""
-        value = self._decode_readiness_json(self.admin_readiness_prompt_agents)
-        if not isinstance(value, dict):
-            return {}
-        return {
-            str(role).strip(): str(name).strip()
-            for role, name in value.items()
-            if str(role).strip() and str(name).strip()
-        }
-
-    def get_admin_readiness_support_resources(self) -> list[dict[str, str]]:
-        """Return expected supporting Azure resource descriptors."""
-        value = self._decode_readiness_json(self.admin_readiness_support_resources)
-        if not isinstance(value, list):
+    @field_validator("automatic_run_times_utc", mode="before")
+    @classmethod
+    def parse_automatic_run_times_utc(cls, value) -> list[str]:
+        """Parse and validate daily UTC HH:MM schedule times."""
+        if value is None or value == "":
             return []
-        return [
-            {str(key): str(item_value) for key, item_value in item.items()}
-            for item in value
-            if isinstance(item, dict)
-        ]
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            try:
+                parsed_raw = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "automatic run time must be a JSON array of HH:MM strings"
+                ) from exc
+        else:
+            parsed_raw = value
+        if not isinstance(parsed_raw, list):
+            raise ValueError("automatic run time must be a JSON array of HH:MM strings")
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for item in parsed_raw:
+            candidate = str(item).strip() if isinstance(item, str) else ""
+            if not re.fullmatch(r"\d{2}:\d{2}", candidate):
+                raise ValueError("automatic run time must use HH:MM in UTC")
+            hours, minutes = (int(part) for part in candidate.split(":"))
+            if not (0 <= hours <= 23 and 0 <= minutes <= 59):
+                raise ValueError("automatic run time must use HH:MM in UTC")
+            canonical = f"{hours:02d}:{minutes:02d}"
+            if canonical not in seen:
+                seen.add(canonical)
+                normalized.append(canonical)
+        return sorted(normalized)
+
+    @model_validator(mode="after")
+    def validate_environment_configuration(self) -> "Settings":
+        """Fail closed at startup when environment-owned SUBSCRIBERS JSON is malformed."""
+        if self.admin_configuration_source == "environment" and self.subscribers:
+            stripped = self.subscribers.strip()
+            if stripped:
+                try:
+                    raw = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("environment-only SUBSCRIBERS must be valid JSON") from exc
+                if not isinstance(raw, list):
+                    raise ValueError("environment-only SUBSCRIBERS must be a JSON list")
+                for item in raw:
+                    if not isinstance(item, dict):
+                        raise ValueError(
+                            "environment-only SUBSCRIBERS entries must be JSON objects"
+                        )
+                    try:
+                        Subscriber(**item)
+                    except Exception as exc:
+                        raise ValueError(
+                            f"environment-only SUBSCRIBERS entry is invalid: {exc}"
+                        ) from exc
+        return self
 
     # ── Analysis archive (enterprise profile) ──────────────────
     archive_ui_enabled: bool = Field(
@@ -774,7 +728,6 @@ class Settings(BaseSettings):
         configured_names = {
             "coordinator": self.foundry_coordinator_agent_name,
             "resource_graph": self.foundry_resource_graph_agent_name,
-            "azure_mcp": self.foundry_azure_mcp_agent_name,
             "azure_api": self.foundry_azure_api_agent_name,
             "report_writer": self.foundry_report_writer_agent_name,
             "quality_reviewer": self.foundry_quality_reviewer_agent_name,
@@ -791,7 +744,6 @@ class Settings(BaseSettings):
         names = [
             self.foundry_coordinator_agent_name,
             self.foundry_resource_graph_agent_name,
-            self.foundry_azure_mcp_agent_name,
             self.foundry_azure_api_agent_name,
             self.foundry_report_writer_agent_name,
             self.foundry_quality_reviewer_agent_name,
@@ -830,21 +782,23 @@ class Settings(BaseSettings):
         return readers | self.get_admin_allowed_principals()
 
     @property
-    def use_email(self) -> bool:
-        """Check if email should be used (vs console output).
+    def effective_managed_identity_client_id(self) -> Optional[str]:
+        """Return the configured User-Assigned Managed Identity client ID, if any."""
+        candidate = (
+            self.azure_client_id or self.azbrief_managed_identity_client_id or ""
+        ).strip()
+        return candidate or None
 
-        An empty value counts as unset. The deployment template always defines
-        these variables, so an ``is not None`` check reads an unconfigured
-        recipient as configured and sends to "" — which the transport rejects
-        while the console fallback is skipped, losing the digest entirely.
-        """
-        has_transport = bool(
-            self.communication_services_connection_string or self.communication_services_endpoint
+    @property
+    def use_email(self) -> bool:
+        """Check if email should be sent through Logic App relay or Microsoft Graph sendMail."""
+        has_channel = bool(
+            (self.email_sender_address or "").strip() or (self.mail_logic_app_url or "").strip()
         )
         return bool(
-            has_transport
-            and self.email_sender_address
-            and (self.email_recipient_address or self.get_subscribers())
+            self.mail_enabled
+            and has_channel
+            and ((self.email_recipient_address or "").strip() or self.get_subscribers())
         )
 
     def get_subscribers(self) -> list[Subscriber]:
@@ -893,18 +847,31 @@ def get_settings() -> Settings:
 
 
 def get_azure_credential():
-    """Create DefaultAzureCredential with proper Managed Identity configuration.
+    """Create Azure credential honoring User-Assigned Managed Identity rules.
 
-    When using User Assigned Managed Identity, the azure_client_id setting value
-    is passed as managed_identity_client_id. If not set, System Assigned MI is used.
+    On Azure App Service (``WEBSITE_SITE_NAME`` set), System-Assigned Managed Identity
+    is disabled by KT governance, so an explicit User-Assigned Managed Identity
+    ``client_id`` is required and passed directly to ``ManagedIdentityCredential``.
+    Outside App Service, ``DefaultAzureCredential`` is used for local/Hosted runtimes.
 
     Returns:
-        Configured DefaultAzureCredential instance
+        Configured Azure TokenCredential instance.
     """
+    settings = get_settings()
+    client_id = settings.effective_managed_identity_client_id
+    if _os.environ.get("WEBSITE_SITE_NAME"):
+        if not client_id:
+            raise RuntimeError(
+                "AZURE_CLIENT_ID is required on Azure App Service because System-Assigned "
+                "Managed Identity is disabled."
+            )
+        from azure.identity import ManagedIdentityCredential
+
+        return ManagedIdentityCredential(client_id=client_id)
+
     from azure.identity import DefaultAzureCredential
 
-    settings = get_settings()
     kwargs = {}
-    if settings.azure_client_id:
-        kwargs["managed_identity_client_id"] = settings.azure_client_id
+    if client_id:
+        kwargs["managed_identity_client_id"] = client_id
     return DefaultAzureCredential(**kwargs)

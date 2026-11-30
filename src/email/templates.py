@@ -3,10 +3,12 @@
 import re
 from dataclasses import dataclass
 from datetime import timezone
+from functools import lru_cache
 
 # Aliased: several renderers below bind a local name `html` for their output.
 from html import escape as _escape
 from html import unescape as _unescape
+from pathlib import Path
 from typing import Optional
 from urllib.parse import quote, urlparse
 
@@ -149,94 +151,19 @@ _DARK_MODE_STYLE_ESCAPED = _DARK_MODE_STYLE.replace("{", "{{").replace("}", "}}"
 # wrap instead of forcing a horizontal scroll that breaks the fixed-width card.
 # ============================================================================
 
-_CLIENT_COMPAT_STYLE = """
-<style type="text/css">
-  table { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
-    td { mso-line-height-rule: at-least; }
-  img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
-    .azb-cli, .azb-code, .azb-mono { word-break: break-word; overflow-wrap: anywhere; }
-    a:focus-visible { outline: 2px solid #365b8c; outline-offset: 3px; }
-</style>
-"""
+_EMAIL_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
+
+@lru_cache(maxsize=8)
+def _load_email_css(filename: str) -> str:
+    """Load an externalized email CSS block from ``src/email/assets/``."""
+    css = (_EMAIL_ASSETS_DIR / filename).read_text(encoding="utf-8").strip()
+    return f'\n<style type="text/css">\n{css}\n</style>\n'
+
+
+_CLIENT_COMPAT_STYLE = _load_email_css("client_compat.css")
 _CLIENT_COMPAT_STYLE_ESCAPED = _CLIENT_COMPAT_STYLE.replace("{", "{{").replace("}", "}}")
-
-# ============================================================================
-# Responsive layout (hybrid: fluid card + media query overrides)
-# ============================================================================
-# The card itself is fluid (width="100%" + max-width: 640px), so it already
-# shrinks in clients that strip <style> (e.g. Gmail app with a non-Gmail
-# account). The media queries below add the layout changes that fluid width
-# alone cannot express: reduced gutters, stacked two-column rows, and narrower
-# metric columns. Windows Outlook ignores @media entirely — the MSO ghost table
-# around the card pins it to 640px there instead.
-#
-# The min-width queries grow the card on desktop so the extra width goes to the
-# content instead of the gray backdrop while retaining a bounded width for body text.
-# ============================================================================
-
-_RESPONSIVE_STYLE = """
-<style type="text/css">
-  @media only screen and (max-width: 640px) {
-    .azb-outer { padding: 12px 6px 24px !important; }
-        .azb-pad { padding-left: 16px !important; padding-right: 16px !important; }
-    .azb-hero-title { font-size: 28px !important; }
-    .azb-heading { font-size: 20px !important; }
-    .azb-summary { font-size: 16px !important; }
-    .azb-wordmark { font-size: 28px !important; }
-        .azb-stack-cell { display: block !important; width: auto !important;
-            text-align: left !important; }
-    .azb-stack .azb-stack-tail { padding-top: 6px !important; }
-        .azb-digest-heading, .azb-resource-columns { display: none !important; }
-    .azb-digest-table, .azb-digest-table > tbody,
-    .azb-resources, .azb-resources > tbody,
-    .azb-qd, .azb-qd > tbody, .azb-qd tr,
-    .azb-action-context, .azb-action-context > tbody,
-    .azb-action-guardrails, .azb-action-guardrails > tbody,
-    .azb-action-detail-row { display: block !important; width: 100% !important; }
-    .azb-resource-reason, .azb-resource-reason > td,
-    .azb-digest-skip, .azb-digest-skip > td { display: block !important; width: auto !important; }
-        .azb-digest-row { display: block !important; font-size: 0 !important; }
-        .azb-digest-entry { display: block !important; width: auto !important; }
-        .azb-metric-label, .azb-resource-field-label { display: block !important;
-            margin-bottom: 4px !important; }
-        .azb-resource-row { display: block !important; padding: 8px 0 !important;
-            border-bottom: 1px solid #dedfe3 !important; }
-        .azb-resource-row > td { display: block !important; width: auto !important;
-            padding: 6px 12px !important; border-bottom: 0 !important; }
-        .azb-fact-cell { display: block !important; width: auto !important;
-            padding: 12px 0 !important; }
-        .azb-action-detail-row > td { display: block !important; width: auto !important;
-            white-space: normal !important; padding: 6px 0 !important; }
-        .azb-action-detail-row > td + td { border-top: 0 !important; padding-top: 0 !important; }
-  }
-  @media only screen and (max-width: 400px) {
-      .azb-pad { padding-left: 12px !important; padding-right: 12px !important; }
-  }
-    @media only screen and (min-width: 641px) {
-        .azb-masthead-brand { width: 35% !important; }
-        .azb-masthead-edition { width: 65% !important; }
-        .azb-masthead-edition td { text-align: right !important; }
-        }
-    @media only screen and (min-width: 800px) {
-        .azb-digest-heading { display: table-row !important; }
-        .azb-digest-heading th:first-child { width: 70% !important; }
-        .azb-digest-heading .azb-col-metric { width: 10% !important; }
-        .azb-digest-layout-row { display: table-row !important; }
-        .azb-digest-copy { display: table-cell !important; width: 70% !important; }
-        .azb-digest-metrics { display: table-cell !important; width: 10% !important; }
-        .azb-digest-title { padding-right: 20px !important; }
-        .azb-metric-label { display: none !important; }
-    .azb-card { max-width: 760px !important; }
-        .azb-outer { padding-top: 32px !important; }
-  }
-  @media only screen and (min-width: 1100px) {
-    .azb-card { max-width: 840px !important; }
-                .azb-pad { padding-left: 24px !important; padding-right: 24px !important; }
-  }
-</style>
-"""
-
+_RESPONSIVE_STYLE = _load_email_css("responsive.css")
 _RESPONSIVE_STYLE_ESCAPED = _RESPONSIVE_STYLE.replace("{", "{{").replace("}", "}}")
 
 
@@ -699,22 +626,6 @@ def format_archive_link_html(archive_url: str, language: str = "ko") -> str:
     )
 
 
-def format_feedback_link_html(feedback_url: str, language: str = "ko") -> str:
-    """Render a trusted HTTPS link to the public feedback form."""
-    feedback_url = safe_archive_url(feedback_url)
-    if not feedback_url:
-        return ""
-    label = _escape(get_labels(language)["feedback_link"])
-    safe_url = _escape(feedback_url, quote=True)
-    return (
-        '<p style="margin: 0 0 7px 0;">'
-        f'<a href="{safe_url}" class="azb-link" '
-        f'style="color: {EMAIL_COLORS["accent"]}; font-size: {FONT_SIZE_PX["body"]}px; font-weight: 700; '
-        'text-decoration: underline;">'
-        f"{label}</a></p>"
-    )
-
-
 # ============================================================================
 # HTML Email Template
 # ============================================================================
@@ -936,12 +847,11 @@ def format_digest_intro_html(
 {empty_html}</td></tr>"""
 
 
-def format_email_footer_html(language: str, generated_at: str, feedback_url: str = "") -> str:
-    """Render a legible disclaimer and feedback link without a low-contrast fine-print card."""
+def format_email_footer_html(language: str, generated_at: str) -> str:
+    """Render a legible disclaimer footer without a low-contrast fine-print card."""
     L = get_labels(language)
     return f"""<tr><td class="azb-footer azb-pad" style="padding: 24px 20px 32px; background-color: {EMAIL_COLORS['paper']}; border-top: 1px solid {EMAIL_COLORS['line']};">
-{format_feedback_link_html(feedback_url, language)}
-<p style="margin: 12px 0 0; font-size: 11px; color: {EMAIL_COLORS['muted']}; line-height: 1.8;"><strong>{escape_email_text(L['disclaimer_title'])}</strong><br>{escape_email_text(L['disclaimer_body'])}</p>
+<p style="margin: 0; font-size: 11px; color: {EMAIL_COLORS['muted']}; line-height: 1.8;"><strong>{escape_email_text(L['disclaimer_title'])}</strong><br>{escape_email_text(L['disclaimer_body'])}</p>
 <p style="margin: 12px 0 0; font-size: 11px; color: {EMAIL_COLORS['muted']}; line-height: 1.8;">{escape_email_text(L['footer_generated'])} &middot; AzBrief<br>{escape_email_text(generated_at)}</p>
 </td></tr>"""
 
@@ -1043,43 +953,6 @@ def get_importance_level(urgency: str, relevance: str, importance: str = "") -> 
     if relevance == "opportunity" and urgency in ("critical", "high"):
         return "medium"
     return "low"
-
-
-def get_importance_colors(importance: str, language: str = "ko") -> dict:
-    """Get color scheme for importance level.
-
-    Args:
-        importance: Importance level (high, medium, low)
-        language: Language code for label text
-
-    Returns:
-        Dict with bg_color, text_color, border_color, dot_color, label.
-    """
-    L = get_labels(language)
-    colors = {
-        "high": {
-            "bg_color": "#fef2f2",
-            "text_color": "#991b1b",
-            "border_color": "#dc2626",
-            "dot_color": "#dc2626",
-            "label": L["importance_high"],
-        },
-        "medium": {
-            "bg_color": "#fffbeb",
-            "text_color": "#92400e",
-            "border_color": "#d97706",
-            "dot_color": "#d97706",
-            "label": L["importance_medium"],
-        },
-        "low": {
-            "bg_color": "#f0fdf4",
-            "text_color": "#166534",
-            "border_color": "#16a34a",
-            "dot_color": "#9ca3af",
-            "label": L["importance_low"],
-        },
-    }
-    return colors.get(importance.lower(), colors["low"])
 
 
 # ============================================================================
@@ -2393,30 +2266,6 @@ def format_additional_checks_html(checks: list, language: str = "ko") -> str:
         f'border-left: {SEMANTIC_ACCENT_WIDTH_PX}px solid {EMAIL_COLORS["warning"]}; '
         f'background-color: {EMAIL_COLORS["paper"]}; '
         f'overflow-wrap: anywhere;"><ul style="margin: 0; padding-left: 16px;">{items}</ul></div>',
-    )
-
-
-def format_relevance_evidence_html(evidence: str, language: str = "ko") -> str:
-    """Render environment relevance with the same hierarchy as other evidence sections.
-
-    Preserve category-aware applicability, value, and evidence limits without
-    treating resource ownership as a prerequisite for relevance.
-
-    Args:
-        evidence: Relevance evidence text (1-2 sentences)
-        language: Language code for UI labels
-
-    Returns:
-        Complete <tr> HTML block; empty string if no evidence.
-    """
-    if not evidence:
-        return ""
-
-    L = get_labels(language)
-    return format_email_section_html(
-        L["relevance_evidence"],
-        f'<p class="azb-text" style="margin: 0; font-size: {FONT_SIZE_PX["body"]}px; color: {EMAIL_COLORS["body"]}; '
-        f'line-height: 1.85; overflow-wrap: anywhere;">{_inline_format(evidence)}</p>',
     )
 
 

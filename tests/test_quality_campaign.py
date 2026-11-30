@@ -165,7 +165,6 @@ def test_resolve_agent_versions_records_immutable_lineage_and_closes_clients(mon
         for role in (
             "coordinator",
             "resource_graph",
-            "azure_mcp",
             "azure_api",
             "report_writer",
             "quality_reviewer",

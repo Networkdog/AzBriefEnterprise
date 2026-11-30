@@ -1,0 +1,57 @@
+@media only screen and (max-width: 640px) {
+  .azb-outer { padding: 12px 6px 24px !important; }
+  .azb-pad { padding-left: 16px !important; padding-right: 16px !important; }
+  .azb-hero-title { font-size: 28px !important; }
+  .azb-heading { font-size: 20px !important; }
+  .azb-summary { font-size: 16px !important; }
+  .azb-wordmark { font-size: 28px !important; }
+  .azb-stack-cell { display: block !important; width: auto !important;
+    text-align: left !important; }
+  .azb-stack .azb-stack-tail { padding-top: 6px !important; }
+  .azb-digest-heading, .azb-resource-columns { display: none !important; }
+  .azb-digest-table, .azb-digest-table > tbody,
+  .azb-resources, .azb-resources > tbody,
+  .azb-qd, .azb-qd > tbody, .azb-qd tr,
+  .azb-action-context, .azb-action-context > tbody,
+  .azb-action-guardrails, .azb-action-guardrails > tbody,
+  .azb-action-detail-row { display: block !important; width: 100% !important; }
+  .azb-resource-reason, .azb-resource-reason > td,
+  .azb-digest-skip, .azb-digest-skip > td { display: block !important; width: auto !important; }
+  .azb-digest-row { display: block !important; font-size: 0 !important; }
+  .azb-digest-entry { display: block !important; width: auto !important; }
+  .azb-metric-label, .azb-resource-field-label { display: block !important;
+    margin-bottom: 4px !important; }
+  .azb-resource-row { display: block !important; padding: 8px 0 !important;
+    border-bottom: 1px solid #dedfe3 !important; }
+  .azb-resource-row > td { display: block !important; width: auto !important;
+    padding: 6px 12px !important; border-bottom: 0 !important; }
+  .azb-fact-cell { display: block !important; width: auto !important;
+    padding: 12px 0 !important; }
+  .azb-action-detail-row > td { display: block !important; width: auto !important;
+    white-space: normal !important; padding: 6px 0 !important; }
+  .azb-action-detail-row > td + td { border-top: 0 !important; padding-top: 0 !important; }
+}
+@media only screen and (max-width: 400px) {
+  .azb-pad { padding-left: 12px !important; padding-right: 12px !important; }
+}
+@media only screen and (min-width: 641px) {
+  .azb-masthead-brand { width: 35% !important; }
+  .azb-masthead-edition { width: 65% !important; }
+  .azb-masthead-edition td { text-align: right !important; }
+}
+@media only screen and (min-width: 800px) {
+  .azb-digest-heading { display: table-row !important; }
+  .azb-digest-heading th:first-child { width: 70% !important; }
+  .azb-digest-heading .azb-col-metric { width: 10% !important; }
+  .azb-digest-layout-row { display: table-row !important; }
+  .azb-digest-copy { display: table-cell !important; width: 70% !important; }
+  .azb-digest-metrics { display: table-cell !important; width: 10% !important; }
+  .azb-digest-title { padding-right: 20px !important; }
+  .azb-metric-label { display: none !important; }
+  .azb-card { max-width: 760px !important; }
+  .azb-outer { padding-top: 32px !important; }
+}
+@media only screen and (min-width: 1100px) {
+  .azb-card { max-width: 840px !important; }
+  .azb-pad { padding-left: 24px !important; padding-right: 24px !important; }
+}

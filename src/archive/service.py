@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 from urllib.parse import quote, urlparse
 
-from src.agent.analyzer import AnalysisResult
+from src.agent.models import AnalysisResult
 from src.archive.models import (
     ArchiveAnalysisResultV1,
     ArchiveDocumentV1,

@@ -1,20 +1,18 @@
-"""Email service using Azure Communication Services."""
+"""Email service that delivers reports directly through Microsoft Graph sendMail."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
-from azure.core.exceptions import HttpResponseError
 from structlog import get_logger
 
-from src.agent.analyzer import AnalysisResult, ImpactSummary
+from src.agent.models import AnalysisResult, ImpactSummary, extract_retirement_countdowns
 from src.agent.scope import AnalysisScope
 from src.config import Subscriber, get_settings
-from src.feedback.models import FeedbackSubmission
 
-if TYPE_CHECKING:  # analyzer imports this module's package at runtime
-    from src.agent.analyzer import AzureUpdateAnalyzer
+if TYPE_CHECKING:
+    from src.agent.hosted_client import HostedAgentAnalyzer
 from src.email.templates import (
     CAPABILITY_CATEGORIES,
     EMAIL_COLORS,
@@ -51,15 +49,16 @@ from src.email.templates import (
     safe_email_href,
     safe_email_image_src,
 )
-from src.feedback.service import build_feedback_page_url
+from src.email.transport import (
+    GraphMailTransport,
+    LogicAppMailTransport,
+    MailTransportError,
+)
 from src.i18n import get_language
 from src.report_presentation import report_presentation
 from src.rss.parser import AzureUpdate
 
 logger = get_logger()
-
-# Lazy import for EmailClient (only when needed)
-EmailClient = None
 
 
 def _display_result(result: AnalysisResult) -> AnalysisResult:
@@ -100,174 +99,47 @@ def _select_email_visual_assets(visual_assets: list, limit: int) -> list[dict[st
     return selected
 
 
-def _save_html_to_out(html_content: str, filename: str) -> Optional[str]:
-    """Save HTML content to the out/ directory for debugging.
-
-    Best-effort by design: this runs before delivery, so a write failure
-    (read-only filesystem, unwritable directory) must not cost the caller its
-    email or console output.
-
-    Args:
-        html_content: The HTML email content.
-        filename: Output filename (e.g., 'digest_ko.html').
-
-    Returns:
-        Absolute path of the saved file, or None when it could not be written.
-    """
-    import os
-    from pathlib import Path
-
-    filepath = Path(os.environ.get("AZBRIEF_OUT_DIR", "out")) / filename
-    try:
-        filepath.parent.mkdir(parents=True, exist_ok=True)
-        filepath.write_text(html_content, encoding="utf-8")
-    except OSError as exc:
-        logger.warning("html_report_save_failed", path=str(filepath), error=str(exc))
-        return None
-    logger.info("html_report_saved", path=str(filepath), size=len(html_content))
-    return str(filepath)
-
-
-def get_email_client_class():
-    """Lazy load EmailClient to avoid import errors when not using email."""
-    global EmailClient
-    if EmailClient is None:
-        from azure.communication.email import EmailClient as _EmailClient
-
-        EmailClient = _EmailClient
-    return EmailClient
-
-
 class EmailService:
-    """Service for sending analysis reports via email or console."""
+    """Service for sending analysis reports via Logic App relay, Microsoft Graph, or console."""
 
     def __init__(self):
         """Initialize email service."""
         self.settings = get_settings()
-        self._client = None
+        self._transport: Optional[GraphMailTransport | LogicAppMailTransport] = None
         self._use_email = self.settings.use_email
         self._transport_ready = bool(
-            (
-                self.settings.communication_services_connection_string
-                or self.settings.communication_services_endpoint
+            self.settings.mail_enabled
+            and (
+                (self.settings.email_sender_address or "").strip()
+                or (self.settings.mail_logic_app_url or "").strip()
             )
-            and self.settings.email_sender_address
         )
 
-    @property
-    def client(self):
-        """Get or create email client.
+    async def _submit(self, message: dict) -> dict:
+        """Send one message through the shared Logic App relay or Microsoft Graph sendMail.
 
-        Uses the connection string when one is configured; otherwise
-        authenticates to the ACS endpoint with the managed identity, which is
-        how the enterprise profile avoids storing an email secret at all.
+        Raises:
+            MailTransportError: When mail is not configured or the transport rejects it.
         """
         if not self._transport_ready:
-            return None
-        if self._client is None:
-            EmailClientClass = get_email_client_class()
-            if self.settings.communication_services_connection_string:
-                self._client = EmailClientClass.from_connection_string(
-                    self.settings.communication_services_connection_string
-                )
-            else:
-                from src.config import get_azure_credential
-
-                self._client = EmailClientClass(
-                    self.settings.communication_services_endpoint,
-                    get_azure_credential(),
-                )
-        return self._client
-
-    async def send_feedback_notification(self, submission: FeedbackSubmission) -> bool:
-        """Send one persisted feedback submission to the configured developer mailbox."""
-        recipient = (self.settings.feedback_recipient_address or "").strip()
-        if not self._transport_ready or not recipient:
-            logger.error(
-                "feedback_notification_not_configured",
-                feedback_id=submission.feedback_id,
-            )
-            return False
-
-        category_labels = {
-            "bug": "프로그램 버그",
-            "improvement": "개선 사항",
-            "report_context": "보고서 컨텍스트",
-        }
-        category = category_labels[submission.category.value]
-        subject = f"[AzBrief Feedback] [{category}] {submission.subject}"[:120]
-        report_reference = submission.report_reference or "없음"
-        contact_email = submission.contact_email or "미제공"
-        created_at = submission.created_at.astimezone(timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S UTC"
-        )
-        safe_details = escape_email_text(submission.details).replace("\n", "<br>")
-        html_content = f"""<!doctype html>
-<html lang="ko"><body style="margin:0;padding:24px;background:#f4f6f7;font-family:{FONT_STACK_SANS};color:#172126;">
-<table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #dce3e6;border-collapse:separate;">
-<tr><td style="padding:20px 24px;background:#172126;color:#ffffff;"><strong style="font-size:16px;">AzBrief Feedback</strong></td></tr>
-<tr><td style="padding:22px 24px;">
-<p style="margin:0 0 14px;font-size:14px;font-weight:700;">{escape_email_text(submission.subject)}</p>
-<p style="margin:0 0 8px;font-size:12px;"><strong>유형:</strong> {category}</p>
-<p style="margin:0 0 8px;font-size:12px;"><strong>보고서 참조:</strong> {escape_email_text(report_reference)}</p>
-<p style="margin:0 0 8px;font-size:12px;"><strong>연락처:</strong> {escape_email_text(contact_email)}</p>
-<p style="margin:0 0 16px;font-size:12px;"><strong>작성 언어:</strong> {escape_email_text(submission.language)}</p>
-<div style="padding:14px;background:#f8fafb;border-left:3px solid #0f766e;font-size:12px;line-height:1.65;overflow-wrap:anywhere;">{safe_details}</div>
-</td></tr>
-<tr><td style="padding:12px 24px;background:#f8f9fb;border-top:1px solid #dce3e6;color:#5f6f77;font-size:10px;">{escape_email_text(submission.feedback_id)} &middot; {created_at}</td></tr>
-</table></body></html>"""
-        plain_content = "\n".join(
-            [
-                "AzBrief Feedback",
-                f"유형: {category}",
-                f"제목: {submission.subject}",
-                f"보고서 참조: {report_reference}",
-                f"연락처: {contact_email}",
-                f"작성 언어: {submission.language}",
-                "",
-                submission.details,
-                "",
-                f"Feedback ID: {submission.feedback_id}",
-                f"작성 시각: {created_at}",
-            ]
-        )
-        message = {
-            "senderAddress": self.settings.email_sender_address,
-            "recipients": {"to": [{"address": recipient}]},
-            "content": {
-                "subject": subject,
-                "html": html_content,
-                "plainText": plain_content,
-            },
-        }
-
-        try:
-            poller = self.client.begin_send(message)
-            send_result = poller.result()
-            logger.info(
-                "feedback_notification_sent",
-                feedback_id=submission.feedback_id,
-                category=submission.category.value,
-                message_id=send_result.get("id"),
-            )
-            return True
-        except HttpResponseError as exc:
-            logger.error(
-                "feedback_notification_failed",
-                feedback_id=submission.feedback_id,
-                category=submission.category.value,
-                status_code=getattr(exc, "status_code", None),
-                error=str(exc),
-            )
-            return False
-        except Exception as exc:
-            logger.error(
-                "feedback_notification_failed",
-                feedback_id=submission.feedback_id,
-                category=submission.category.value,
-                error=str(exc),
-            )
-            return False
+            raise MailTransportError("Mail delivery is not configured")
+        if self._transport is None:
+            logic_app_url = (getattr(self.settings, "mail_logic_app_url", None) or "").strip()
+            try:
+                if logic_app_url:
+                    self._transport = LogicAppMailTransport(
+                        callback_url=logic_app_url,
+                        audience=getattr(self.settings, "mail_logic_app_audience", None),
+                        timeout_s=self.settings.mail_timeout_s,
+                    )
+                else:
+                    self._transport = GraphMailTransport(
+                        self.settings.email_sender_address or "",
+                        timeout_s=self.settings.mail_timeout_s,
+                    )
+            except ValueError as exc:
+                raise MailTransportError(str(exc)) from None
+        return await self._transport.send(message)
 
     def build_email_content(
         self,
@@ -291,11 +163,6 @@ class EmailService:
         result = _display_result(result)
         L = get_labels(language)
         archive_url = safe_archive_url(archive_url)
-        feedback_url = build_feedback_page_url(
-            self.settings,
-            language,
-            f"update:{update.id}",
-        )
 
         # Get urgency info
         urgency_value = (
@@ -384,7 +251,6 @@ class EmailService:
             footer_html=format_email_footer_html(
                 language,
                 datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                feedback_url,
             ),
         )
 
@@ -416,7 +282,6 @@ class EmailService:
             result,
             language,
             archive_url,
-            feedback_url,
         )
 
         return {
@@ -431,12 +296,10 @@ class EmailService:
         result: AnalysisResult,
         language: str = "ko",
         archive_url: str = "",
-        feedback_url: str = "",
     ) -> str:
         """Build plain text version of the email."""
         L = get_labels(language)
         archive_url = safe_archive_url(archive_url)
-        feedback_url = safe_archive_url(feedback_url)
         urgency_value = (
             result.urgency.value.upper()
             if hasattr(result, "urgency") and result.urgency
@@ -577,7 +440,6 @@ class EmailService:
             [
                 "",
                 f"{L['disclaimer_title']}: {L['disclaimer_body']}",
-                *([f"{L['feedback_link']}: {feedback_url}"] if feedback_url else []),
                 "",
                 "=" * 60,
                 L["footer_auto"],
@@ -620,29 +482,9 @@ class EmailService:
             archive_url,
         )
 
-        # Save HTML report to out/ for debugging
-        safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in update.id[:30])
-        _save_html_to_out(
-            email_content["html_content"],
-            f"report_{safe_id}_{language}.html",
-        )
-
         # A console-managed subscriber supplies an explicit recipient even when
         # no static fallback recipient exists in the deployment environment.
         if not self._use_email and not (recipient and self._transport_ready):
-            return self._print_to_console(update, result, email_content)
-
-        # Controlled autonomy: withhold auto-dispatch when approval is required.
-        # The rendered report is already saved to out/ above; log it as pending so
-        # a human can review and send manually. AzBrief only ever sends email, so
-        # this is the single delivery gate that makes the agent non-autonomous.
-        if self.settings.require_approval_before_send:
-            logger.info(
-                "email_send_withheld_pending_approval",
-                update_id=update.id,
-                recipient=recipient or self.settings.email_recipient_address,
-                subject=email_content["subject"],
-            )
             return self._print_to_console(update, result, email_content)
 
         recipient = recipient or self.settings.email_recipient_address
@@ -667,8 +509,7 @@ class EmailService:
                 },
             }
 
-            poller = self.client.begin_send(message)
-            send_result = poller.result()
+            send_result = await self._submit(message)
 
             logger.info(
                 "Email sent successfully",
@@ -677,9 +518,9 @@ class EmailService:
             )
             return True
 
-        except HttpResponseError as e:
-            # Retry once on transient errors (429, 503, 500)
-            if hasattr(e, "status_code") and e.status_code in (429, 500, 503):
+        except MailTransportError as e:
+            # Retry once on transient workflow errors (408, 429, 5xx)
+            if e.transient:
                 import asyncio
 
                 logger.warning(
@@ -689,8 +530,7 @@ class EmailService:
                 )
                 await asyncio.sleep(2)
                 try:
-                    poller = self.client.begin_send(message)
-                    poller.result()
+                    await self._submit(message)
                     logger.info("email_send_retry_succeeded", update_id=update.id)
                     return True
                 except Exception:
@@ -713,7 +553,7 @@ class EmailService:
         self,
         update: AzureUpdate,
         base_result: AnalysisResult,
-        analyzer: "AzureUpdateAnalyzer",
+        analyzer: "HostedAgentAnalyzer",
         subscribers: list[Subscriber],
         archive_url: str = "",
     ) -> dict[str, bool]:
@@ -726,7 +566,7 @@ class EmailService:
         Args:
             update: Original Azure Update
             base_result: Base analysis result (from analyze_update)
-            analyzer: AzureUpdateAnalyzer instance (for customize_for_subscriber)
+            analyzer: HostedAgentAnalyzer instance (for customize_for_subscriber)
             subscribers: List of subscriber profiles
 
         Returns:
@@ -942,9 +782,7 @@ class EmailService:
                     print(f"   - {doc}")
 
         print("\n" + "=" * 80)
-        print(
-            "[Console output mode - set COMMUNICATION_SERVICES_CONNECTION_STRING to enable email]"
-        )
+        print("[Console output mode - set MAIL_LOGIC_APP_URL to enable email]")
         print("=" * 80 + "\n")
 
         return True
@@ -953,20 +791,23 @@ class EmailService:
     # Digest — consolidated email for multiple updates
     # ================================================================
 
-    def _build_retirement_countdown_html(self, language: str = "ko") -> str:
-        """Build retirement countdown section for digest email.
+    def _build_retirement_countdown_html(
+        self,
+        items: list[dict],
+        language: str = "ko",
+    ) -> str:
+        """Build retirement countdown HTML section for the digest items.
 
         Shows active retirements with D-day countdown, sorted by urgency.
 
         Args:
+            items: Digest items containing analyzed updates.
             language: Language code for labels
 
         Returns:
             HTML string (empty if no active retirements)
         """
-        from src.agent.history import get_retirement_countdown
-
-        countdowns = get_retirement_countdown()
+        countdowns = extract_retirement_countdowns(items)
         if not countdowns:
             return ""
 
@@ -1111,11 +952,6 @@ class EmailService:
             for item in items
         ]
         L = get_labels(language)
-        feedback_url = build_feedback_page_url(
-            self.settings,
-            language,
-            f"digest:{date_range}" if date_range else "digest",
-        )
 
         # Classify items by importance (high / medium / low)
         high_items = []  # important: directly relevant, high/critical urgency
@@ -1238,7 +1074,9 @@ class EmailService:
 
         # --- Build retirement countdown section ---
         scoped_delivery = any(item.get("subscriber_scope_bounded") for item in items)
-        retirement_html = "" if scoped_delivery else self._build_retirement_countdown_html(language)
+        retirement_html = (
+            "" if scoped_delivery else self._build_retirement_countdown_html(items, language)
+        )
 
         # --- Assemble full HTML ---
         summary_table = (
@@ -1265,14 +1103,13 @@ class EmailService:
             ),
             retirement_html=retirement_html,
             details_html=details_html,
-            footer_html=format_email_footer_html(language, generated_at, feedback_url),
+            footer_html=format_email_footer_html(language, generated_at),
         )
 
         plain_content = self._build_digest_plain_text(
             items,
             date_range,
             language,
-            feedback_url,
         )
 
         return {
@@ -1286,7 +1123,6 @@ class EmailService:
         items: list[dict],
         date_range: str,
         language: str = "ko",
-        feedback_url: str = "",
     ) -> str:
         """Build plain text version of the digest email."""
         L = get_labels(language)
@@ -1411,11 +1247,6 @@ class EmailService:
             [
                 "-" * 60,
                 f"{L['disclaimer_title']}: {L['disclaimer_body']}",
-                *(
-                    [f"{L['feedback_link']}: {safe_archive_url(feedback_url)}"]
-                    if safe_archive_url(feedback_url)
-                    else []
-                ),
             ]
         )
         return "\n".join(lines)
@@ -1444,36 +1275,12 @@ class EmailService:
 
         email_content = self.build_digest_content(items, date_range, language)
 
-        # Save HTML digest to out/ for debugging
-        safe_recipient = ""
-        if recipient:
-            safe_recipient = "_" + recipient.split("@")[0][:15]
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        _save_html_to_out(
-            email_content["html_content"],
-            f"digest_{language}{safe_recipient}_{ts}.html",
-        )
-
         if not self._use_email and not (recipient and self._transport_ready):
             # Console output
             print("\n" + "=" * 80)
             print(f"📧 {email_content['subject']}")
             print("=" * 80)
             print(email_content["plain_content"])
-            print("=" * 80 + "\n")
-            return True
-
-        # Controlled autonomy: withhold auto-dispatch when approval is required.
-        if self.settings.require_approval_before_send:
-            logger.info(
-                "digest_send_withheld_pending_approval",
-                recipient=recipient or self.settings.email_recipient_address,
-                subject=email_content["subject"],
-                update_count=len(items),
-            )
-            print("\n" + "=" * 80)
-            print(f"📧 [APPROVAL PENDING] {email_content['subject']}")
-            print("   Preview saved to out/. Set REQUIRE_APPROVAL_BEFORE_SEND=false to auto-send.")
             print("=" * 80 + "\n")
             return True
 
@@ -1498,12 +1305,11 @@ class EmailService:
                 },
             }
 
-            poller = self.client.begin_send(message)
-            poller.result()
+            await self._submit(message)
             logger.info("Digest email sent", recipient=recipient)
             return True
 
-        except HttpResponseError as e:
+        except MailTransportError as e:
             logger.error("Failed to send digest", error=str(e))
             return False
         except Exception as e:

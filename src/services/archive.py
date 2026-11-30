@@ -10,7 +10,6 @@ import json
 import os
 import re
 import threading
-import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,19 +29,21 @@ from src.archive.models import (
     ArchiveReceipt,
     ArchiveSummary,
 )
+from src.services.blob_client import (
+    TRANSIENT_BLOB_STATUS_CODES,
+    BlobHttpClient,
+)
 
 logger = get_logger()
 
 ARCHIVE_OBJECT_PREFIX = "entries/"
 ARCHIVE_OBJECT_SUFFIX = ".json"
 MAX_SCAN_RESULTS = 500
-BLOB_API_VERSION = "2023-11-03"
-STORAGE_SCOPE = "https://storage.azure.com/.default"
 
 _REQUEST_TIMEOUT_S = 30
 _MAX_WRITE_ATTEMPTS = 3
 _LIST_BATCH_SIZE = 250
-_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_TRANSIENT_STATUS_CODES = TRANSIENT_BLOB_STATUS_CODES
 
 _ARCHIVE_ID_RE = re.compile(ARCHIVE_ID_PATTERN)
 
@@ -386,25 +387,11 @@ class BlobArchiveStore(ArchiveStore):
         from src.config import normalize_archive_blob_container_url
 
         self._container_url = normalize_archive_blob_container_url(container_url)
-        self._credential = None
+        self._blob = BlobHttpClient(timeout_s=_REQUEST_TIMEOUT_S)
 
     @property
     def configured(self) -> bool:
         return True
-
-    def _token(self) -> str:
-        if self._credential is None:
-            from src.config import get_azure_credential
-
-            self._credential = get_azure_credential()
-        return self._credential.get_token(STORAGE_SCOPE).token
-
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._token()}",
-            "x-ms-version": BLOB_API_VERSION,
-            "x-ms-client-request-id": str(uuid.uuid4()),
-        }
 
     def _object_url(self, object_name: str) -> str:
         return f"{self._container_url}/{quote(object_name, safe='/')}"
@@ -415,21 +402,15 @@ class BlobArchiveStore(ArchiveStore):
         payload: bytes,
         metadata: dict[str, str],
     ) -> httpx.Response:
-        headers = self._headers()
-        headers.update(
-            {
-                "x-ms-blob-type": "BlockBlob",
-                "Content-Type": "application/json; charset=utf-8",
-                "If-None-Match": "*",
-                **{f"x-ms-meta-{key}": value for key, value in metadata.items()},
-            }
+        return await self._blob.put_block_blob(
+            self._object_url(object_name),
+            payload,
+            create_only=True,
+            metadata=metadata,
         )
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            return await client.put(self._object_url(object_name), headers=headers, content=payload)
 
     async def _read_raw(self, object_name: str) -> Optional[tuple[bytes, dict[str, str]]]:
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.get(self._object_url(object_name), headers=self._headers())
+        response = await self._blob.get(self._object_url(object_name))
         if response.status_code == 404:
             return None
         response.raise_for_status()
@@ -515,12 +496,13 @@ class BlobArchiveStore(ArchiveStore):
             params["marker"] = marker
         elif start_from:
             params["startFrom"] = start_from
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S) as client:
-            response = await client.get(
-                self._container_url,
-                headers=self._headers(),
-                params=params,
-            )
+        response = await self._blob.get(self._container_url, params=params)
+        if response.status_code == 404 and (
+            response.headers.get("x-ms-error-code") == "ContainerNotFound"
+            or b"ContainerNotFound" in response.content
+        ):
+            await self._blob.ensure_container(self._container_url)
+            return [], ""
         response.raise_for_status()
         try:
             root = ET.fromstring(response.text)

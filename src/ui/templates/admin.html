@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AzBrief Admin Console</title>
+__WEB_FAVICON__
+<style nonce="__NONCE__">
+__WEB_FONT_FACE__
+__CONTROL_SURFACE_BASE__
+__PAGE_CSS__
+</style>
+</head>
+<body>
+__WEB_ICONS__
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<header class="app-header">
+  <div class="app-bar">
+    <a class="brand-lockup" href="/admin" aria-label="AzBrief Admin">
+      <span class="brand-mark" aria-hidden="true">AZ</span>
+      <span class="brand-copy"><span class="brand-name">AzBrief</span><span class="brand-area">Operations</span></span>
+    </a>
+    <nav class="primary-nav" aria-label="Primary views">
+      <a class="nav-link" href="/admin" aria-current="page">Admin</a>
+      __ARCHIVE_LINK__
+    </nav>
+    <div class="shell-identity"><span class="shell-profile">__PROFILE__</span><span class="shell-user">__USER__</span></div>
+  </div>
+</header>
+<main id="main-content">
+  <div class="page-intro">
+    <div><p class="page-kicker">Control plane</p><h1>Admin console</h1></div>
+    <div class="page-actions"><span id="refresh-status" class="source" role="status"></span><button id="refresh-all" class="secondary" type="button" data-icon="refresh-cw">Refresh all</button></div>
+  </div>
+  <div class="workspace-layout">
+  <nav id="section-nav" class="section-nav" aria-label="Console sections">
+    <a href="#status" data-section="status" aria-current="location"><span class="nav-index">01</span>Overview</a>
+    <a href="#run" data-section="run"><span class="nav-index">02</span>Manual runs</a>
+    <a href="#schedule" data-section="schedule"><span class="nav-index">03</span>Schedules</a>
+    <a href="#subscriber" data-section="subscriber"><span class="nav-index">04</span>Subscribers</a>
+    <a href="#administrator" data-section="administrator"><span class="nav-index">05</span>Access</a>
+    <a href="#updates" data-section="updates"><span class="nav-index">06</span>Azure updates</a>
+  </nav>
+  <div class="workspace-content">
+  <section class="panel panel-status" aria-labelledby="status-title">
+    <div class="panel-header">
+      <h2 id="status-title">Configuration status</h2>
+      <button class="secondary" id="status-refresh" type="button">Refresh</button>
+    </div>
+    <div class="panel-body">
+      <div class="readiness-summary" id="status-summary" aria-live="polite">
+        <div class="empty">Loading…</div>
+      </div>
+      <div id="status-sections"></div>
+    </div>
+  </section>
+
+  <section class="panel panel-schedule" aria-labelledby="schedule-title">
+    <div class="panel-header"><h2 id="schedule-title">Automatic runs</h2></div>
+    <div class="panel-body">
+      <form id="schedule-form" class="schedule-form action-surface">
+        <label><span class="field-heading"><span>Daily run time</span><span class="field-requirement required">Required</span></span>
+          <input id="schedule-time" type="time" step="60" placeholder="Required • HH:MM" title="Required • HH:MM" required aria-required="true">
+          <span id="schedule-conversion" class="source time-conversion" aria-live="polite"></span>
+        </label>
+        <fieldset class="time-basis">
+          <legend>Input and display time</legend>
+          <div class="segmented">
+            <label><input id="schedule-basis-local" type="radio" name="schedule-basis" value="local" checked><span>Local</span></label>
+            <label><input id="schedule-basis-utc" type="radio" name="schedule-basis" value="utc"><span>UTC</span></label>
+          </div>
+        </fieldset>
+        <div class="action-row">
+          <span id="schedule-msg" class="msg" role="status"></span>
+          <button id="schedule-add" type="submit">Add schedule</button>
+        </div>
+      </form>
+      <div class="subsection-heading"><h3>Scheduled times</h3></div>
+      <div class="table-wrap"><table class="schedule-table action-table">
+        <thead><tr><th>Actions</th><th id="schedule-run-time">Run time (Local)</th><th>Cron (UTC)</th><th id="schedule-next-time">Next run (Local)</th><th>Source</th></tr></thead>
+        <tbody id="schedules"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="panel panel-subscribers" aria-labelledby="subscriber-title">
+    <div class="panel-header"><h2 id="subscriber-title">Subscribers</h2></div>
+    <div class="panel-body">
+      <form id="sub-form" class="manage-form action-surface">
+        <label><span class="field-heading"><span>Email</span><span class="field-requirement required">Required</span></span><input id="sub-email" name="email" type="email" maxlength="320" placeholder="Required • name@company.com" required aria-required="true"></label>
+        <label><span class="field-heading"><span>Name</span><span class="field-requirement required">Required</span></span><input id="sub-name" name="name" type="text" maxlength="200" placeholder="Required • subscriber name" required aria-required="true"></label>
+        <label class="wide"><span class="field-heading"><span>Role</span><span class="field-requirement">Optional</span></span><input id="sub-role" name="role" type="text" maxlength="500" placeholder="Optional • e.g. Cloud Architect"></label>
+        <label><span class="field-heading"><span>Report language</span><span class="field-requirement required">Required</span></span><select id="sub-language" name="language" required aria-required="true"><option value="ko">Korean</option><option value="en">English</option><option value="ja">Japanese</option></select></label>
+        <label><span class="field-heading"><span>Alert level</span><span class="field-requirement required">Required</span></span><select id="sub-alert" name="alert_level" required aria-required="true"><option value="all">All updates</option><option value="important_and_above">Important and above</option><option value="critical_only">Critical only</option></select></label>
+        <label class="wide"><span class="field-heading"><span>Management Group IDs</span><span class="field-requirement">Optional</span></span><input id="sub-management-groups" type="text" maxlength="4000" placeholder="Optional • comma-separated IDs"></label>
+        <label class="wide"><span class="field-heading"><span>Subscription IDs</span><span class="field-requirement">Optional</span></span><input id="sub-subscriptions" type="text" maxlength="4000" placeholder="Optional • comma-separated GUIDs"></label>
+        <label class="wide"><span class="field-heading"><span>Resource group names or ARM IDs</span><span class="field-requirement">Optional</span></span><input id="sub-groups" type="text" maxlength="4000" placeholder="Optional • comma-separated names or ARM IDs"></label>
+        <label class="wide"><span class="field-heading"><span>Focus services</span><span class="field-requirement">Optional</span></span><input id="sub-services" type="text" maxlength="4000" placeholder="Optional • e.g. AKS, Storage"></label>
+        <div class="manage-actions action-row">
+          <span id="sub-msg" class="msg" role="status"></span>
+          <button id="sub-cancel" class="secondary" type="button" hidden>Cancel</button>
+          <button id="sub-add" type="submit">Add subscriber</button>
+        </div>
+      </form>
+      <div class="subsection-heading"><h3>Registered subscribers</h3></div>
+      <div class="table-wrap"><table class="action-table">
+        <thead><tr><th>Actions</th><th>Email</th><th>Name</th><th>Role</th><th>Language</th><th>Alert level</th></tr></thead>
+        <tbody id="subs"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="panel panel-admins" aria-labelledby="administrator-title">
+    <div class="panel-header"><h2 id="administrator-title">Administrators</h2></div>
+    <div class="panel-body">
+      <form id="admin-form" class="manage-form action-surface">
+        <label class="wide"><span class="field-heading"><span>Entra object ID, UPN, or group ID</span><span class="field-requirement required">Required</span></span><input id="admin-principal" name="principal" type="text" maxlength="320" placeholder="Required • one object ID, UPN, or group ID" required aria-required="true"></label>
+        <div class="manage-actions action-row"><span id="admin-msg" class="msg" role="status"></span><button id="admin-add" type="submit">Add administrator</button></div>
+      </form>
+      <div class="subsection-heading"><h3>Access list</h3></div>
+      <div class="table-wrap"><table class="compact action-table">
+        <thead><tr><th>Actions</th><th>Principal</th><th>Source</th></tr></thead>
+        <tbody id="admins"><tr><td colspan="3" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="panel panel-updates" aria-labelledby="updates-title">
+    <div class="panel-header"><h2 id="updates-title">Recent Azure updates</h2></div>
+    <div class="panel-body">
+      <div class="table-wrap"><table class="action-table">
+        <thead><tr><th>Action</th><th id="updates-published-time">Published (Local)</th><th>Title</th><th>Type</th></tr></thead>
+        <tbody id="updates"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="panel panel-run" aria-labelledby="run-title">
+    <div class="panel-header"><h2 id="run-title">Manual run</h2></div>
+    <div class="panel-body">
+      <form id="run-form" class="action-surface" aria-label="Manual run settings">
+        <div class="controls">
+          <label><span class="field-heading"><span>Target</span><span class="field-requirement required">Required</span></span><select id="run-mode" required aria-required="true">
+            <option value="checkpoint">After checkpoint</option>
+            <option value="date_range">Published date range</option>
+            <option value="recent">Most recent updates</option>
+            <option value="update_id">Update ID</option>
+            <option value="update_url">Azure Update URL</option>
+          </select></label>
+          <div class="run-field run-time-field" data-run-mode="checkpoint">
+            <label><span class="field-heading"><span>Baseline time</span><span class="field-requirement">Optional</span></span><input type="datetime-local" id="since" step="60" placeholder="Optional • date and time" title="Optional • date and time">
+              <span id="since-conversion" class="source time-conversion" aria-live="polite"></span>
+            </label>
+            <fieldset class="time-basis">
+              <legend>Input and display time</legend>
+              <div class="segmented">
+                <label><input id="since-basis-local" type="radio" name="since-basis" value="local" checked><span>Local</span></label>
+                <label><input id="since-basis-utc" type="radio" name="since-basis" value="utc"><span>UTC</span></label>
+              </div>
+            </fieldset>
+          </div>
+          <div class="run-field" data-run-mode="date_range" hidden>
+            <label><span class="field-heading"><span>Start date</span><span class="field-requirement required">Required</span></span><input type="date" id="start-date" placeholder="Required • start date" title="Required • start date"></label>
+            <label><span class="field-heading"><span>End date</span><span class="field-requirement required">Required</span></span><input type="date" id="end-date" placeholder="Required • end date" title="Required • end date"></label>
+          </div>
+          <label class="run-field" data-run-mode="recent" hidden><span class="field-heading"><span>Recent count</span><span class="field-requirement required">Required</span></span>
+            <input type="number" id="recent-count" min="1" value="10" placeholder="Required • 1 or more">
+          </label>
+          <label class="run-field" data-run-mode="update_id" hidden><span class="field-heading"><span>Update ID</span><span class="field-requirement required">Required</span></span>
+            <input type="text" id="update-id" inputmode="numeric" maxlength="32" placeholder="Required • numeric update ID">
+          </label>
+          <label class="run-field" data-run-mode="update_url" hidden><span class="field-heading"><span>Azure Update URL</span><span class="field-requirement required">Required</span></span>
+            <input type="url" id="update-url" maxlength="2048" placeholder="Required • azure.microsoft.com/updates/…">
+          </label>
+        </div>
+        <div class="action-row">
+          <span class="msg" id="msg" role="status"></span>
+          <label class="inline-check"><input type="checkbox" id="send-email"> Send weekly digest emails</label>
+          <label class="inline-check"><input type="checkbox" id="dry"> Dry run</label>
+          <button id="run" type="submit">Start run</button>
+        </div>
+      </form>
+      <div class="subsection-heading"><h3>Run history</h3><span id="run-summary" class="source"></span></div>
+      <div class="table-wrap"><table class="action-table">
+        <thead><tr><th>Details</th><th>Run ID</th><th>Status</th><th>Selection</th><th>Targets</th><th>Analyzed</th>
+          <th>Failed</th><th>Deferred</th><th>Elapsed (s)</th><th id="runs-start-time">Started (Local)</th></tr></thead>
+        <tbody id="runs"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+      <div id="run-detail" class="run-detail" hidden>
+        <div class="run-detail-head">
+          <h3 id="run-detail-title">Run details</h3>
+          <div class="button-group">
+            <button id="run-detail-close" class="secondary" type="button">Close</button>
+          </div>
+        </div>
+        <dl id="run-detail-facts" class="run-facts"></dl>
+        <div id="run-detail-error" class="run-error" role="alert" hidden></div>
+      </div>
+    </div>
+  </section>
+  </div>
+  </div>
+</main>
+<script nonce="__NONCE__">
+__WEB_SCRIPT__
+__PAGE_SCRIPT__
+</script>
+</body>
+</html>

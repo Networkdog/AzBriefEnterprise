@@ -107,11 +107,7 @@ Design specific analysis tasks based on the update context.
 3. **billing_api** (Microsoft.Billing REST API):
   - `list_billing_accounts` -- Accessible billing accounts, agreement types, and status
   - `list_billing_profiles` -- Profiles under an exact account name returned above
-4. **log_analytics** (Log Analytics):
-   - `query_log_analytics` -- Custom KQL query on logs
-   - `get_recent_errors` -- Recent error summary
-   - `get_activity_log_summary` -- Activity log summary
-5. **advisor** (Azure Advisor):
+4. **advisor** (Azure Advisor):
   - `get_advisor_recommendations` -- Detailed Advisor REST evidence including remediation actions, learn-more links, potential benefits, risk level, and solution text. Errors remain explicit; there is no KQL fallback
 6. **service_health** (Service Health):
    - `get_service_health` -- Current service health status (KQL-based, fast)
@@ -253,7 +249,7 @@ Do NOT wrap in markdown code fences. Output raw JSON only.
     {
       "task_id": "task_1",
       "description": "What this task analyzes",
-      "method": "kql | cost_api | billing_api | log_analytics | learn_search | advisor | service_health | resource_health | policy | azure_rest | context",
+      "method": "kql | cost_api | billing_api | learn_search | advisor | service_health | resource_health | policy | azure_rest | context",
       "tool_name": "exact_tool_name_from_list_above",
       "tool_args": {"arg_name": "arg_value"},
       "purpose": "Why this analysis is needed"
@@ -396,7 +392,7 @@ Based on the evaluation's `missing_aspects` and `suggestions`:
 6. For `query_azure_resources`, `tool_args.query` MUST be executable Azure Resource Graph KQL
   beginning with a real table such as `Resources`; never put an English task description there.
 7. For `query_tool_result`, copy an actual `[ref=Rn]` handle from Existing Task Results. A specialist
-  claim ID such as `resource_graph-2` or `azure_mcp-2` is not a stored-result ref.
+  claim ID such as `resource_graph-2` or `azure_api-2` is not a stored-result ref.
 8. For a missing GA/Preview Region verdict, use `search_azure_docs` with the exact feature name,
   `include_content=true`, and primary Region names in `focus_terms`; do not repeat a generic search.
 9. For a query-intent gap, include purpose and expected_columns on query_azure_resources. Use
@@ -418,7 +414,7 @@ Respond with ONLY a JSON array of NEW tasks (no markdown fences):
   {{
     "task_id": "task_r1",
     "description": "What this task analyzes",
-    "method": "kql | cost_api | billing_api | log_analytics | learn_search | advisor | service_health | resource_health | policy | azure_rest | context",
+    "method": "kql | cost_api | billing_api | learn_search | advisor | service_health | resource_health | policy | azure_rest | context",
     "tool_name": "exact_tool_name",
     "tool_args": {{"arg_name": "arg_value"}},
     "purpose": "Why this analysis is needed"

@@ -12,10 +12,7 @@ langgraph>=0.0.20,<1.0
 # Azure SDKs
 azure-identity>=1.15.0,<2.0
 azure-mgmt-resourcegraph>=8.0.0,<9.0
-azure-communication-email>=1.0.0,<2.0
 azure-mgmt-costmanagement>=4.0.0,<5.0
-azure-monitor-query>=1.2.0,<3.0
-azure-monitor-ingestion>=1.0.0,<2.0
 
 httpx>=0.26.0,<1.0
 
@@ -31,9 +28,6 @@ croniter>=2.0.0,<7.0
 # endpoint or classic azure-ai-agents package is used.
 azure-ai-projects>=2.5.0,<3.0
 azure-ai-agentserver-responses==2.0.0b0
-
-# Container Apps control-plane MCP surface (Streamable HTTP)
-mcp>=2.0.0,<3.0
 
 # OpenTelemetry export to Application Insights (OTEL_ENABLED=true)
 azure-monitor-opentelemetry>=1.6.0,<2.0

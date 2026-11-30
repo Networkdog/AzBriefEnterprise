@@ -471,13 +471,13 @@ async def test_blob_store_reads_json_and_etag(monkeypatch):
         ]
     )
     monkeypatch.setattr(
-        "src.services.admin_config.httpx.AsyncClient",
+        "src.services.blob_client.httpx.AsyncClient",
         lambda **_kwargs: client,
     )
     store = BlobAdminConfigStore(
-        "https://stexample.blob.core.windows.net/azbrief-state/admin-config.json"
+        "https://stexample.blob.core.windows.net/azbrief/state/admin-config.json"
     )
-    monkeypatch.setattr(store, "_headers", lambda: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(store._blob, "token", AsyncMock(return_value="test"))
 
     snapshot = await store.read()
 
@@ -493,13 +493,13 @@ async def test_blob_store_reads_json_and_etag(monkeypatch):
 async def test_blob_store_uses_conditional_writes(monkeypatch, etag, expected_header):
     client = HttpClient([HttpResponse(201, headers={"ETag": '"etag-2"'})])
     monkeypatch.setattr(
-        "src.services.admin_config.httpx.AsyncClient",
+        "src.services.blob_client.httpx.AsyncClient",
         lambda **_kwargs: client,
     )
     store = BlobAdminConfigStore(
-        "https://stexample.blob.core.windows.net/azbrief-state/admin-config.json"
+        "https://stexample.blob.core.windows.net/azbrief/state/admin-config.json"
     )
-    monkeypatch.setattr(store, "_headers", lambda: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(store._blob, "token", AsyncMock(return_value="test"))
 
     result = await store.write({"schema_version": "1"}, etag)
 
@@ -512,13 +512,13 @@ async def test_blob_store_uses_conditional_writes(monkeypatch, etag, expected_he
 async def test_blob_store_reports_etag_conflict(monkeypatch):
     client = HttpClient([HttpResponse(412)])
     monkeypatch.setattr(
-        "src.services.admin_config.httpx.AsyncClient",
+        "src.services.blob_client.httpx.AsyncClient",
         lambda **_kwargs: client,
     )
     store = BlobAdminConfigStore(
-        "https://stexample.blob.core.windows.net/azbrief-state/admin-config.json"
+        "https://stexample.blob.core.windows.net/azbrief/state/admin-config.json"
     )
-    monkeypatch.setattr(store, "_headers", lambda: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(store._blob, "token", AsyncMock(return_value="test"))
 
     with pytest.raises(AdminConfigConflictError):
         await store.write({"schema_version": "1"}, '"stale"')

@@ -3,7 +3,7 @@
 ## Purpose
 
 This rubric governs pre-release improvement of the complete deployed system: one Foundry Hosted
-Agent, six Prompt Agents, their tools, and the report artifact. It deliberately separates output
+Agent, five Prompt Agents, their tools, and the report artifact. It deliberately separates output
 quality, process quality, action safety, and reliability. A high prose score cannot offset a
 fabricated resource, a blocked command, a failed specialist, or an unreproducible run.
 

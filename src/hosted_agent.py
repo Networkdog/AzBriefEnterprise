@@ -73,7 +73,6 @@ def get_hosted_settings():
     specialist_aliases = {
         "foundry_coordinator_agent_name": "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME",
         "foundry_resource_graph_agent_name": "AZBRIEF_PROMPT_RESOURCE_GRAPH_AGENT_NAME",
-        "foundry_azure_mcp_agent_name": "AZBRIEF_PROMPT_AZURE_MCP_AGENT_NAME",
         "foundry_azure_api_agent_name": "AZBRIEF_PROMPT_AZURE_API_AGENT_NAME",
         "foundry_report_writer_agent_name": "AZBRIEF_PROMPT_REPORT_WRITER_AGENT_NAME",
         "foundry_quality_reviewer_agent_name": "AZBRIEF_PROMPT_QUALITY_REVIEWER_AGENT_NAME",
@@ -93,7 +92,7 @@ def get_analysis_runtime() -> AzureUpdateAnalyzer:
         settings = get_hosted_settings()
         if not settings.has_complete_specialist_roster:
             raise RuntimeError(
-                "Hosted Agent requires distinct coordinator, resource_graph, azure_mcp, "
+                "Hosted Agent requires distinct coordinator, resource_graph, "
                 "azure_api, report_writer, and quality_reviewer Prompt Agents"
             )
         _analyzer = AzureUpdateAnalyzer(settings=settings)

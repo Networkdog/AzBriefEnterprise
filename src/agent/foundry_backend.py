@@ -14,15 +14,19 @@ import hashlib
 import json
 import re
 import time
+from asyncio import AbstractEventLoop
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Iterator, Optional
+from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage
 from structlog import get_logger
 
+from src.agent.resilience import _extract_retry_after, calculate_backoff
+from src.agent.scope import current_analysis_scope
 from src.config import EVIDENCE_SPECIALIST_ROLES, Settings
 
 logger = get_logger()
@@ -49,8 +53,8 @@ def current_foundry_invocation_context() -> tuple[str, str]:
 
 
 # Only evidence specialists receive app-owned FunctionTools. The coordinator uses
-# managed Learn/Web tools, Azure MCP uses its managed server connection, and the
-# report writer/quality reviewer consume evidence without calling local tools.
+# managed Learn/Web tools, and the report writer/quality reviewer consume evidence
+# without calling local tools.
 SPECIALIST_LOCAL_TOOL_NAMES: dict[str, frozenset[str]] = {
     "resource_graph": frozenset(
         {
@@ -67,7 +71,6 @@ SPECIALIST_LOCAL_TOOL_NAMES: dict[str, frozenset[str]] = {
             "query_tool_result",
         }
     ),
-    "azure_mcp": frozenset(),
     "azure_api": frozenset(
         {
             "get_advisor_recommendations",
@@ -78,7 +81,6 @@ SPECIALIST_LOCAL_TOOL_NAMES: dict[str, frozenset[str]] = {
             "get_cost_by_service",
             "list_billing_accounts",
             "list_billing_profiles",
-            "get_activity_log_summary",
             "get_service_region_availability",
             "call_azure_rest_api",
             "query_tool_result",
@@ -88,6 +90,9 @@ SPECIALIST_LOCAL_TOOL_NAMES: dict[str, frozenset[str]] = {
 
 MAX_AGENT_TOOL_ROUNDS = 6
 MAX_AGENT_TOOL_CALLS_PER_ROUND = 8
+_PUBLIC_MCP_MAX_RETRIES = 3
+_PUBLIC_MCP_ENDPOINTS = frozenset({("learn.microsoft.com", "/api/mcp")})
+_PUBLIC_MCP_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504, 529})
 
 
 class FoundryAgentError(RuntimeError):
@@ -215,16 +220,18 @@ def build_foundry_function_tools(tools: dict[str, Any]) -> list[Any]:
 
 
 def build_specialist_text_options(role: str) -> Any:
-    """Build the strict JSON response format for one evidence specialist."""
+    """Build the persisted JSON format for evidence specialists and the reviewer."""
     from azure.ai.projects.models import (
         PromptAgentDefinitionTextOptions,
+        TextResponseFormatJsonObject,
         TextResponseFormatJsonSchema,
     )
 
+    if role == "quality_reviewer":
+        return PromptAgentDefinitionTextOptions(format=TextResponseFormatJsonObject())
     if role in EVIDENCE_SPECIALIST_ROLES:
         evidence_patterns = {
             "resource_graph": "^(/subscriptions/|resource:|tool:|query:)",
-            "azure_mcp": "^(/subscriptions/|resource:|tool:)",
             "azure_api": "^(/subscriptions/|resource:|tool:|cost:|billing:)",
         }
         schema = {
@@ -436,19 +443,12 @@ RUNTIME_AGENT_INSTRUCTIONS: dict[str, str] = {
         "incomplete query, cite exact resource IDs or tool-result handles, and never infer "
         "tenant-wide absence from a truncated preview."
     ),
-    "azure_mcp": (
-        "You are the Azure MCP specialist for AzBrief. Use only the authenticated read-only "
-        "Azure MCP Server to inspect the tenant, resource groups, Resource Health, and Advisor. "
-        "Pass the exact tenant and subscription GUIDs supplied at runtime, never `default`, and "
-        "preserve exact resource IDs. Missing permissions, unsupported tools, and incomplete "
-        "coverage are explicit gaps, never evidence of absence."
-    ),
     "azure_api": (
         "You are the Azure management and commercial API specialist for AzBrief. Use read-only "
-        "ARM, Resource Health, Policy, Advisor, Activity Log, Cost Management, and Billing "
-        "evidence to close facts that Resource Graph or Azure MCP cannot establish. Make only "
-        "the calls needed for a named gap, preserve scope and time windows, and never turn a "
-        "failed or partial response into a factual claim."
+        "ARM, Resource Health, Policy, Advisor, Cost Management, and Billing evidence to close "
+        "facts that Resource Graph cannot establish. Make only the calls needed for a named gap, "
+        "preserve scope and time windows, and never turn a failed or partial response into a "
+        "factual claim."
     ),
     "report_writer": (
         "You are the report-writing specialist for AzBrief. Convert the supplied update and "
@@ -472,7 +472,6 @@ MULTI_AGENT_HEADER = SPECIALIST_CONTEXT_HEADER
 
 SPECIALIST_ROLE_LABELS = {
     "resource_graph": "Resource Graph KQL and result analysis",
-    "azure_mcp": "Azure MCP tenant analysis",
     "azure_api": "ARM, Cost Management, and Billing analysis",
 }
 MULTI_AGENT_STAGE_LABELS = SPECIALIST_ROLE_LABELS
@@ -482,12 +481,22 @@ SPECIALIST_PROMPTS: dict[str, str] = {
         "You are the RESOURCE GRAPH specialist in the AzBrief Hosted Agent team.\n"
         "Identify the ARM resource types and properties that can prove whether this update "
         "affects the tenant. Write and execute focused Azure Resource Graph KQL, inspect the "
-        "returned rows, and explain the decisive property values. Use Resource Graph's "
-        "restricted dialect: no join, let, render, datatable, or toscalar; compare resource "
-        "types with =~; retain subscriptionId; project named fields rather than broad bags; "
-        "and order results stably. If a filtered query is empty, probe the type or schema "
-        "before claiming absence. Retrieve an over-budget result by its ref when the needed "
-        "row is outside the preview.\n"
+        "returned rows, and explain the decisive property values. Start from the update's "
+        "applicability question, not a fixed builder. Use nested property projections, typed "
+        "predicates, distributions, array expansion and ID-based relationships as needed. "
+        "Resource Graph supports project expressions, join/union and mv-expand within its "
+        "documented limits; do not use let, render, datatable, externaldata or toscalar. "
+        "Retain id/subscriptionId and stable ordering. Small raw-property samples are allowed "
+        "for schema discovery, not broad inventory dumps. Cached paths are hints, not proof.\n"
+        "Pass purpose and expected_columns to query_azure_resources. Inspect each tool result "
+        "before choosing the next query: repair syntax, wrong paths/casts/array shape, off-topic "
+        "rows or missing required values while preserving scope and applicability thresholds. "
+        "Zero matches can be correct; never relax a retirement/security predicate just to find "
+        "rows. Null or absent properties are unknown, not false. Use the next native tool round "
+        "for schema-dependent queries instead of guessing them in the same parallel batch. "
+        "Respect app-enforced join/union scope restrictions. Retrieve stored previews by ref; "
+        "for uncollected pages, narrow or partition KQL. Stop repeated queries and preserve "
+        "unresolved gaps when the bounded repair loop cannot answer the question.\n"
         "Return only one JSON object with status, claims, and gaps. status is ok or partial. "
         "claims contains at most 12 objects with id, text, evidence, and confidence. Use "
         "resource_graph-1, resource_graph-2, ... as ids. Every evidence value starts with an "
@@ -495,31 +504,23 @@ SPECIALIST_PROMPTS: dict[str, str] = {
         "incomplete conclusions in gaps.\n\n"
         "Azure Update under analysis:\n{update_context}"
     ),
-    "azure_mcp": (
-        "You are the AZURE MCP specialist in the AzBrief Hosted Agent team.\n"
-        "Use the authenticated read-only Azure MCP Server as your only tenant inspection "
-        "surface. Call its direct resource-group, Resource Health, and Advisor tools with the "
-        "exact tenant and subscription GUIDs supplied below; never pass the literal `default`. "
-        "Establish resource presence, health, and recommendations that materially affect this "
-        "update. Do not use Web Search as tenant evidence and do not silently replace an MCP "
-        "gap with guessed ARM state. Preserve exact resource IDs, scope, errors, and coverage.\n"
-        "Return only one JSON object with status, claims, and gaps. status is ok or partial. "
-        "claims contains at most 12 objects with id, text, evidence, and confidence. Use "
-        "azure_mcp-1, azure_mcp-2, ... as ids. Every evidence value starts with an exact "
-        "/subscriptions/ resource ID, resource:, or tool:. Put unsupported capabilities, "
-        "permission failures, and incomplete coverage in gaps.\n\n"
-        "Azure Update under analysis:\n{update_context}"
-    ),
     "azure_api": (
         "You are the AZURE API specialist in the AzBrief Hosted Agent team.\n"
-        "Close facts that Resource Graph and Azure MCP cannot establish by using the minimum "
-        "read-only ARM, Resource Health, Policy, Advisor, Activity Log, Cost Management, and "
+        "Close facts that Resource Graph cannot establish by using the minimum "
+        "read-only ARM, Resource Health, Policy, Advisor, Cost Management, and "
         "Billing calls. Analyze configuration, dependencies, regional availability, service "
         "health, policy posture, and costs only when relevant to the update. For GA/Preview, "
         "check the primary Regions from Resource Graph, but scope provider/resource-type location "
         "results as deployability evidence rather than proof of feature rollout. State the exact "
         "subscription or resource scope and cost time window. A failed call, partial page, or "
         "missing permission is a gap, not a zero value. Never issue a mutation.\n"
+        "For material pricing, billing/meter, paid-feature, usage-cost, or savings implications "
+        "in any update category, obtain a recent 30-day ActualCost baseline. Prefer "
+        "get_cost_by_resource_type with the exact resource_type; use get_cost_by_service only "
+        "with verified billing labels or for service discovery. Preserve amount, currency, "
+        "period, filter, and exact subscription in claims. A subscription-wide baseline is "
+        "not the update's attributable cost or a projected saving. Do not repeat an equivalent "
+        "successful cost lookup or query costs for financially immaterial updates.\n"
         "Return only one JSON object with status, claims, and gaps. status is ok or partial. "
         "claims contains at most 12 objects with id, text, evidence, and confidence. Use "
         "azure_api-1, azure_api-2, ... as ids. Every evidence value starts with an exact "
@@ -552,7 +553,6 @@ class SpecialistEvidence:
 
 _SPECIALIST_EVIDENCE_PREFIXES = {
     "resource_graph": ("/subscriptions/", "resource:", "tool:", "query:"),
-    "azure_mcp": ("/subscriptions/", "resource:", "tool:"),
     "azure_api": ("/subscriptions/", "resource:", "tool:", "cost:", "billing:"),
 }
 
@@ -668,6 +668,7 @@ def _run_foundry_agent_sync(
     trace_id: str = "",
     task_id: str = "",
     disable_tools: bool = False,
+    caller_loop: Optional[AbstractEventLoop] = None,
 ) -> FoundryAgentInvocation:
     """Invoke one current Foundry Prompt Agent through the Responses API.
 
@@ -678,6 +679,7 @@ def _run_foundry_agent_sync(
         local_tools: Allow-listed function implementations declared on the Agent.
         trace_id: Analysis trace used to isolate oversized tool results.
         task_id: Stage identifier used for tool-result observability.
+        caller_loop: Owning loop for shared asynchronous tool clients, when invoked asynchronously.
 
     Returns:
         The response text and observability metadata.
@@ -712,7 +714,8 @@ def _run_foundry_agent_sync(
         if local_tools:
             conversation = openai_client.conversations.create()
             conversation_id = str(conversation.id)
-            tool_loop = asyncio.new_event_loop()
+            if caller_loop is None:
+                tool_loop = asyncio.new_event_loop()
 
         response_input: Any = prompt
         total_usage = {
@@ -790,7 +793,12 @@ def _run_foundry_agent_sync(
                         return_exceptions=True,
                     )
 
-                results = tool_loop.run_until_complete(_execute_calls())
+                if caller_loop is not None:
+                    results = asyncio.run_coroutine_threadsafe(
+                        _execute_calls(), caller_loop
+                    ).result()
+                else:
+                    results = tool_loop.run_until_complete(_execute_calls())
                 outputs = []
                 for (item, name, _, args), result in zip(parsed_calls, results):
                     if isinstance(result, BaseException):
@@ -911,6 +919,45 @@ def _run_foundry_agent_sync(
 # ---------------------------------------------------------------------------
 
 
+def _public_mcp_failure_status(error: Exception) -> Optional[int]:
+    """Identify transient discovery errors for explicitly trusted public MCP endpoints."""
+    if getattr(error, "status_code", None) != 400:
+        return None
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("error", body)
+    if not isinstance(detail, dict) or detail.get("code") != "tool_user_error":
+        return None
+    message = detail.get("message")
+    if not isinstance(message, str):
+        return None
+    match = re.match(
+        r"\[Failed Dependency\] while enumerating tools, the dependency call to the MCP server: "
+        r"(https://\S+) failed with status code (\d{3})(?:[,\s.]|$)",
+        message,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    try:
+        endpoint = urlsplit(match.group(1))
+        if (
+            endpoint.scheme != "https"
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or endpoint.port not in (None, 443)
+            or endpoint.query
+            or endpoint.fragment
+            or (endpoint.hostname, endpoint.path.rstrip("/")) not in _PUBLIC_MCP_ENDPOINTS
+        ):
+            return None
+    except ValueError:
+        return None
+    status = int(match.group(2))
+    return status if status in _PUBLIC_MCP_TRANSIENT_STATUS_CODES else None
+
+
 async def _invoke_foundry_agent(
     project_endpoint: str,
     agent_name: str,
@@ -927,7 +974,7 @@ async def _invoke_foundry_agent(
         project_endpoint: Foundry project endpoint.
         agent_name: Name of the agent already published in the project.
         prompt: Fully rendered prompt to send.
-        timeout_s: Per-agent wall-clock timeout.
+        timeout_s: Per-agent wall-clock timeout, including public MCP retries.
         local_tools: Allow-listed application function implementations.
         trace_id: Analysis trace used for context-store isolation.
         task_id: Stage identifier used for tool-result logging.
@@ -937,20 +984,47 @@ async def _invoke_foundry_agent(
     """
     import asyncio
 
+    async def invoke_with_public_mcp_retry() -> FoundryAgentInvocation:
+        attempt = 0
+        while True:
+            try:
+                return await asyncio.to_thread(
+                    _run_foundry_agent_sync,
+                    project_endpoint,
+                    agent_name,
+                    prompt,
+                    local_tools,
+                    trace_id,
+                    task_id,
+                    disable_tools,
+                    asyncio.get_running_loop(),
+                )
+            except Exception as exc:
+                upstream_status = _public_mcp_failure_status(exc)
+                if local_tools or upstream_status is None or attempt >= _PUBLIC_MCP_MAX_RETRIES:
+                    raise
+                retry_after = _extract_retry_after(exc)
+                delay = calculate_backoff(
+                    attempt, base_delay=10.0, max_delay=40.0, retry_after=retry_after
+                )
+                attempt += 1
+                logger.info(
+                    "foundry_public_mcp_retry",
+                    trace_id=trace_id,
+                    task_id=task_id,
+                    agent=agent_name,
+                    status_code=400,
+                    upstream_status_code=upstream_status,
+                    attempt=attempt,
+                    max_retries=_PUBLIC_MCP_MAX_RETRIES,
+                    delay_s=round(delay, 2),
+                    retry_after=retry_after,
+                )
+                await asyncio.sleep(delay)
+
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(
-                _run_foundry_agent_sync,
-                project_endpoint,
-                agent_name,
-                prompt,
-                local_tools,
-                trace_id,
-                task_id,
-                disable_tools,
-            ),
-            timeout=timeout_s,
-        )
+        with foundry_invocation_context(trace_id, task_id):
+            return await asyncio.wait_for(invoke_with_public_mcp_retry(), timeout=timeout_s)
     except Exception as exc:  # pragma: no cover - requires live SDK
         logger.warning(
             "foundry_agent_failed",
@@ -1021,13 +1095,16 @@ def build_specialist_collaboration_node(
     timeout_s = settings.foundry_agent_timeout_s
 
     def _prompt(role: str, update_context: str) -> str:
-        spec = by_role[role]
-        if role in ("azure_mcp", "azure_api"):
+        scope = current_analysis_scope()
+        update_context = f"{update_context}\n\n{scope.prompt_text()}"
+        if role == "azure_api":
             scope_lines = [f"Azure tenant ID: {settings.azure_tenant_id}"]
-            if settings.azure_subscription_id:
+            if scope.subscriptions:
+                scope_lines.append(f"Azure subscription IDs: {', '.join(scope.subscriptions)}")
+            elif settings.azure_subscription_id:
                 scope_lines.append(f"Azure subscription ID: {settings.azure_subscription_id}")
             update_context = (
-                f"{update_context}\n\nAzure MCP scope (use these exact GUIDs):\n"
+                f"{update_context}\n\nAzure scope (use these exact GUIDs):\n"
                 + "\n".join(scope_lines)
             )
         base = SPECIALIST_PROMPTS[role].format(
@@ -1041,6 +1118,18 @@ def build_specialist_collaboration_node(
         trace_id: str,
     ) -> tuple[str, str]:
         spec = by_role[role]
+        scope = current_analysis_scope()
+        if scope.is_bounded and role == "azure_api":
+            return role, json.dumps(
+                {
+                    "status": "partial",
+                    "claims": [],
+                    "gaps": [
+                        f"{role} tools were not called because they cannot enforce the "
+                        "subscriber Management Group/Subscription/Resource Group boundary"
+                    ],
+                }
+            )
         invoke_kwargs: dict[str, Any] = {
             "trace_id": trace_id,
             "task_id": f"specialist:{role}",
@@ -1063,12 +1152,16 @@ def build_specialist_collaboration_node(
         import time
 
         update_context = state.get("update_context", "")
+        documentation = state.get("documentation_context", "")
+        specialist_context = (
+            f"{update_context}\n\n{documentation}" if documentation else update_context
+        )
         trace_id = state.get("trace_id", "")
         started = time.time()
         sections: list[SpecialistEvidence] = []
         results = await asyncio.gather(
             *[
-                _run_specialist(role, update_context, trace_id)
+                _run_specialist(role, specialist_context, trace_id)
                 for role in EVIDENCE_SPECIALIST_ROLES
             ],
             return_exceptions=True,

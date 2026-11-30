@@ -2,7 +2,7 @@
 
 ## Lucide Icons 0.468.0
 
-The inline icon shapes in `web_design.py` are from
+The inline icon shapes in `src/ui/assets/icons.html` are from
 [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0).
 They are served locally without a remote script dependency.
 

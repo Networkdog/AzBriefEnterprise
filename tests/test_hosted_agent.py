@@ -68,7 +68,6 @@ def test_hosted_settings_map_non_reserved_agent_aliases(monkeypatch):
     aliases = {
         "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME": "azbrief-coordinator",
         "AZBRIEF_PROMPT_RESOURCE_GRAPH_AGENT_NAME": "azbrief-resource-graph",
-        "AZBRIEF_PROMPT_AZURE_MCP_AGENT_NAME": "azbrief-azure-mcp",
         "AZBRIEF_PROMPT_AZURE_API_AGENT_NAME": "azbrief-azure-api",
         "AZBRIEF_PROMPT_REPORT_WRITER_AGENT_NAME": "azbrief-report-writer",
         "AZBRIEF_PROMPT_QUALITY_REVIEWER_AGENT_NAME": "azbrief-quality-reviewer",
@@ -81,7 +80,6 @@ def test_hosted_settings_map_non_reserved_agent_aliases(monkeypatch):
     assert {spec.role: spec.name for spec in resolved.get_foundry_specialist_agents()} == {
         "coordinator": "azbrief-coordinator",
         "resource_graph": "azbrief-resource-graph",
-        "azure_mcp": "azbrief-azure-mcp",
         "azure_api": "azbrief-azure-api",
         "report_writer": "azbrief-report-writer",
         "quality_reviewer": "azbrief-quality-reviewer",

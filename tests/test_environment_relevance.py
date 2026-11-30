@@ -43,8 +43,8 @@ def test_relevance_heading_is_shared_across_delivery_surfaces(
         update={"relevance_evidence": "Known workload fit; adoption prerequisites remain explicit."}
     )
     service = EmailService.__new__(EmailService)
-    service.settings = SimpleNamespace(feedback_ui_enabled=False, feedback_base_url="")
-    monkeypatch.setattr(service, "_build_retirement_countdown_html", lambda _: "")
+    service.settings = SimpleNamespace()
+    monkeypatch.setattr(service, "_build_retirement_countdown_html", lambda _items, _lang: "")
 
     single = service.build_email_content(sample_update, result, language=language)
     digest = service.build_digest_content(

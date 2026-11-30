@@ -13,21 +13,11 @@ action 우선순위 같은 business decision은 `src/agent`가 소유합니다.
 | [`azure_rest.py`](azure_rest.py) | ARM list pagination과 single-object metadata endpoint 호출 |
 | [`cost_management.py`](cost_management.py) | subscription cost 집계 |
 | [`billing.py`](billing.py) | tenant-scope Microsoft.Billing account/profile 조회 (`2024-04-01`) |
-| [`log_analytics.py`](log_analytics.py) | workspace KQL query와 오류/activity 요약 |
 | [`microsoft_learn.py`](microsoft_learn.py) | Learn 검색, allow-listed page fetch, command block 추출 |
-| [`community_insights.py`](community_insights.py) | Azure Weekly의 topic-matched practitioner caveat cache |
+| [`blob_client.py`](blob_client.py) | Entra token·조건부 ETag·소버린 클라우드 URL 검증을 공유하는 비동기 Blob REST 클라이언트 |
 | [`checkpoint.py`](checkpoint.py) | inert/file/blob watermark store와 forward-only conditional write |
-
-`log_analytics.py`는 query 전용입니다. 실행 중 오류와 failure 상태의 write 경로는 service/tool이
-아니라 `src/logging_config.py`의 중앙 logging handler가 담당합니다. 이 handler는 redacted
-실패 이벤트만 Direct DCR을 통해 같은 workspace의 `AzBriefFailures_CL`에 적재하며, exporter
-오류가 원래 실행 결과를 바꾸거나 재귀 log 전송을 만들지 않게 합니다.
-`get_failure_events()`는 Admin의 기간·Run ID 필터에 고정 table/projection을 적용합니다.
-정확한 Run ID에 연결된 Trace ID만 추가 조회하며 최신순 limit+1로 추가 기록 여부를 판별합니다.
-SDK `LogsTable.columns`는 문자열 목록이고, 부분 query 결과는 성공으로 취급하지 않습니다.
-화면용 마스킹·필드 허용 목록은 [`admin/errors.py`](../admin/errors.py)가 담당합니다.
+| [`admin_config.py`](admin_config.py) | inert/file/blob Admin 구성·스케줄 lease store |
 | [`archive.py`](archive.py) | inert/file/blob canonical analysis store, create-only write, metadata cursor listing |
-| [`runtime_inventory.py`](runtime_inventory.py) | Admin readiness용 ARM resource와 Foundry Agent 최신 version safe projection |
 | [`__init__.py`](__init__.py) | enabled subscription discovery와 process cache |
 
 ## 사용 예시
@@ -88,12 +78,9 @@ billing account가 없다는 뜻으로 바꾸지 않습니다.
 - tenant-wide 질문은 enabled accessible subscription을 모두 고려하고 subscription ID/name 근거를
   보존합니다.
 - 서비스 실패를 리소스 부재로 바꾸지 않고 오류 또는 낮은 confidence로 Agent에 전달합니다.
-- runtime inventory는 여러 ARM resource를 병렬 조회하되 각 결과를 독립된 `success/data/error`
-  envelope로 반환하고, Foundry Agent는 이름/version/definition kind/status만 투영합니다. 최종
-  green/red 판정은 Admin 계층이 exact kind와 `ACTIVE` 상태를 함께 확인합니다.
 - page fetch는 HTTPS·allow-list를 모든 리디렉션 전에 검사해 SSRF를 막습니다.
-- checkpoint blob은 HTTPS와 Entra token만 사용하고 ETag로 뒤로 쓰기/동시 writer를 방지합니다.
-- archive blob은 HTTPS/Entra와 `If-None-Match: *`를 사용하고, payload와 search metadata를 한 PUT에
+- checkpoint/admin-config/archive blob은 `BlobHttpClient`를 통해 HTTPS와 Entra token만 사용하고 조건부 ETag 헤더로 경쟁을 방지합니다.
+- archive blob은 `If-None-Match: *`를 사용하고, payload와 search metadata를 한 PUT에
   commit합니다. business document 생성과 reader policy는 `src/archive`가 소유합니다.
 - 서비스에서 report wording이나 category를 결정하지 않습니다.
 - 새 dependency는 `requirements.txt`와 `pyproject.toml`에 함께 추가합니다.
@@ -101,5 +88,5 @@ billing account가 없다는 뜻으로 바꾸지 않습니다.
 ## 검증
 
 ```powershell
-& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_services.py tests\test_billing.py tests\test_subscription_discovery.py tests\test_azure_rest.py tests\test_checkpoint.py tests\test_archive_store.py tests\test_community_insights.py -o "addopts=" -q
+& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_services.py tests\test_billing.py tests\test_subscription_discovery.py tests\test_azure_rest.py tests\test_checkpoint.py tests\test_archive_store.py -o "addopts=" -q
 ```
