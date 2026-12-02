@@ -1,34 +1,28 @@
 <#
 .SYNOPSIS
-  KT 공용 리소스 그룹(rg-az01-og084902-stg-cloudwiz-msp-common-01) 다중 도구 공유용 메일 발송 Logic App Standard 배포 스크립트.
+  KT 전용 리소스 그룹(rg-az01-og084902-stg-cloudwiz-msp-mail-01) 다중 도구 공유용 메일 발송 Logic App Standard 배포 스크립트.
 
 .DESCRIPTION
   AzBriefEnterprise뿐 아니라 azfirewallagent, armbackup(ConfigVault), 운영 자동화 스크립트 등 KT 내 여러 도구가
-  공통으로 호출할 수 있는 사설 메일 발송 릴레이(Logic App Standard WS1)를 Contributor 전용·무(無) Storage 키 방식으로 배포합니다.
-
-  배포 절차:
-    1. deploy.mail-logicapp.json(또는 CLI 인자)을 읽어 WS1 플랜, User-Assigned Managed Identity, 사설 Logic App Standard,
-       인바운드 Private Endpoint(pe-sites-*)를 ARM 배포합니다(Consumption Logic App 차단 정책 준수).
-    2. logicapp/ 워크플로(host.json, connections.json, send-mail/workflow.json)를 ZIP으로 묶어 3단계 Kudu 직접 스트리밍
-       (kudu_direct -> kudu_resolve -> kudu_temp_scm_ip)으로 업로드하고 즉시 publicNetworkAccess=Disabled 잠금을 복원합니다.
-    3. send-mail HTTP 트리거의 SAS Callback URL을 ARM 관리 평면으로 조회하여 공용 Key Vault(kv-az01-stg-cloudwiz-msp)의
-       `shared-mail-relay-callback-url` Secret에 안전하게 저장합니다(콘솔에 SAS 원문 미출력).
+  공통으로 호출할 수 있는 사설 메일 발송 릴레이(Logic App Standard)를 KT 6대 아키텍처 원칙(공용 리소스 우선 활용,
+  전용 RG 격리, VM·컨테이너·DB 배제, UAMI 전용·Role Assignment 미수행, 무 Storage 쓰기, 85917d52 구독 한정 IP 허용)에
+  맞춰 배포합니다.
 #>
 [CmdletBinding()]
 param(
   [string]$ConfigFile,
   [string]$SubscriptionId,
-  [string]$ResourceGroup = 'rg-az01-og084902-stg-cloudwiz-msp-common-01',
+  [string]$ResourceGroup = 'rg-az01-og084902-stg-cloudwiz-msp-mail-01',
   [string]$Location = 'koreacentral',
   [string]$LogicAppName = 'logic-az01-stg-cloudwiz-msp-mail-01',
   [string]$WorkflowPlanName = 'wsp-az01-stg-cloudwiz-msp-mail-01',
   [ValidateSet('WS1', 'WS2', 'WS3')][string]$WorkflowPlanSku = 'WS1',
-  [string]$ExistingWorkflowPlanId = '',
+  [string]$ExistingWorkflowPlanId = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverfarms/asp-az01-stg-cloudwiz-msp-logic-01',
   [string]$ManagedIdentityName = 'id-az01-stg-cloudwiz-msp-mail-01',
-  [string]$StorageAccount = '',
-  [string]$KeyVault = '',
+  [string]$StorageAccount = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01',
+  [string]$KeyVault = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.KeyVault/vaults/kv-az01-stg-cloudwiz-msp',
   [string]$CallbackUrlKeyVaultSecretName = 'shared-mail-relay-callback-url',
-  [string]$LogAnalyticsWorkspace = '',
+  [string]$LogAnalyticsWorkspace = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.OperationalInsights/workspaces/law-az01-stg-cloudwiz-msp',
   [ValidateSet('Disabled', 'Enabled')][string]$LogicAppPublicNetworkAccess = 'Disabled',
   [string[]]$AllowedIpCidrs = @(),
   [string]$VnetIntegrationSubnetId = '',
@@ -40,6 +34,7 @@ param(
   [string]$MailAllowedSenders = '',
   [string]$MailDefaultSender = '',
   [string]$MailAllowedCallers = '',
+  [string]$MailAcsEndpoint = '',
   [string]$CallerEntraClientId = '',
   [switch]$WhatIfPreview,
   [switch]$AssignRoleAssignments,
@@ -85,12 +80,19 @@ function Invoke-AzJson {
   return ($text | ConvertFrom-Json) | ForEach-Object { $_ }
 }
 
+function Has-ConfigProp($Obj, [string]$PropName) {
+  if ($null -eq $Obj) { return $false }
+  return ($null -ne $Obj.PSObject.Properties[$PropName])
+}
+
 function Get-ConfigProp($Obj, [string]$PropName) {
   if ($null -eq $Obj) { return $null }
   $prop = $Obj.PSObject.Properties[$PropName]
   if ($null -eq $prop) { return $null }
   return $prop.Value
 }
+
+$explicitExistingPlan = $PSBoundParameters.ContainsKey('ExistingWorkflowPlanId')
 
 try {
   if (-not $ConfigFile) {
@@ -108,24 +110,28 @@ try {
     if (-not $PSBoundParameters.ContainsKey('LogicAppName') -and (Get-ConfigProp $cfg 'logicAppName')) { $LogicAppName = [string](Get-ConfigProp $cfg 'logicAppName') }
     if (-not $PSBoundParameters.ContainsKey('WorkflowPlanName') -and (Get-ConfigProp $cfg 'workflowPlanName')) { $WorkflowPlanName = [string](Get-ConfigProp $cfg 'workflowPlanName') }
     if (-not $PSBoundParameters.ContainsKey('WorkflowPlanSku') -and (Get-ConfigProp $cfg 'workflowPlanSku')) { $WorkflowPlanSku = [string](Get-ConfigProp $cfg 'workflowPlanSku') }
-    if (-not $PSBoundParameters.ContainsKey('ExistingWorkflowPlanId') -and (Get-ConfigProp $cfg 'existingWorkflowPlanId')) { $ExistingWorkflowPlanId = [string](Get-ConfigProp $cfg 'existingWorkflowPlanId') }
+    if (-not $PSBoundParameters.ContainsKey('ExistingWorkflowPlanId') -and (Has-ConfigProp $cfg 'existingWorkflowPlanId')) {
+      $ExistingWorkflowPlanId = [string](Get-ConfigProp $cfg 'existingWorkflowPlanId')
+      $explicitExistingPlan = $true
+    }
     if (-not $PSBoundParameters.ContainsKey('ManagedIdentityName') -and (Get-ConfigProp $cfg 'managedIdentityName')) { $ManagedIdentityName = [string](Get-ConfigProp $cfg 'managedIdentityName') }
-    if (-not $PSBoundParameters.ContainsKey('StorageAccount') -and (Get-ConfigProp $cfg 'storageAccount')) { $StorageAccount = [string](Get-ConfigProp $cfg 'storageAccount') }
-    if (-not $PSBoundParameters.ContainsKey('KeyVault') -and (Get-ConfigProp $cfg 'keyVault')) { $KeyVault = [string](Get-ConfigProp $cfg 'keyVault') }
-    if (-not $PSBoundParameters.ContainsKey('CallbackUrlKeyVaultSecretName') -and (Get-ConfigProp $cfg 'callbackUrlKeyVaultSecretName')) { $CallbackUrlKeyVaultSecretName = [string](Get-ConfigProp $cfg 'callbackUrlKeyVaultSecretName') }
-    if (-not $PSBoundParameters.ContainsKey('LogAnalyticsWorkspace') -and (Get-ConfigProp $cfg 'logAnalyticsWorkspace')) { $LogAnalyticsWorkspace = [string](Get-ConfigProp $cfg 'logAnalyticsWorkspace') }
+    if (-not $PSBoundParameters.ContainsKey('StorageAccount') -and (Has-ConfigProp $cfg 'storageAccount')) { $StorageAccount = [string](Get-ConfigProp $cfg 'storageAccount') }
+    if (-not $PSBoundParameters.ContainsKey('KeyVault') -and (Has-ConfigProp $cfg 'keyVault')) { $KeyVault = [string](Get-ConfigProp $cfg 'keyVault') }
+    if (-not $PSBoundParameters.ContainsKey('CallbackUrlKeyVaultSecretName') -and (Has-ConfigProp $cfg 'callbackUrlKeyVaultSecretName')) { $CallbackUrlKeyVaultSecretName = [string](Get-ConfigProp $cfg 'callbackUrlKeyVaultSecretName') }
+    if (-not $PSBoundParameters.ContainsKey('LogAnalyticsWorkspace') -and (Has-ConfigProp $cfg 'logAnalyticsWorkspace')) { $LogAnalyticsWorkspace = [string](Get-ConfigProp $cfg 'logAnalyticsWorkspace') }
     if (-not $PSBoundParameters.ContainsKey('LogicAppPublicNetworkAccess') -and (Get-ConfigProp $cfg 'logicAppPublicNetworkAccess')) { $LogicAppPublicNetworkAccess = [string](Get-ConfigProp $cfg 'logicAppPublicNetworkAccess') }
-    if (-not $PSBoundParameters.ContainsKey('AllowedIpCidrs') -and (Get-ConfigProp $cfg 'allowedIpCidrs')) { $AllowedIpCidrs = @((Get-ConfigProp $cfg 'allowedIpCidrs') | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
-    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetId') -and (Get-ConfigProp $cfg 'vnetIntegrationSubnetId')) { $VnetIntegrationSubnetId = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetId') }
-    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetName') -and (Get-ConfigProp $cfg 'vnetIntegrationSubnetName')) { $VnetIntegrationSubnetName = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetName') }
-    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetPrefix') -and (Get-ConfigProp $cfg 'vnetIntegrationSubnetPrefix')) { $VnetIntegrationSubnetPrefix = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetPrefix') }
+    if (-not $PSBoundParameters.ContainsKey('AllowedIpCidrs') -and (Has-ConfigProp $cfg 'allowedIpCidrs')) { $AllowedIpCidrs = @((Get-ConfigProp $cfg 'allowedIpCidrs') | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
+    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetId') -and (Has-ConfigProp $cfg 'vnetIntegrationSubnetId')) { $VnetIntegrationSubnetId = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetId') }
+    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetName') -and (Has-ConfigProp $cfg 'vnetIntegrationSubnetName')) { $VnetIntegrationSubnetName = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetName') }
+    if (-not $PSBoundParameters.ContainsKey('VnetIntegrationSubnetPrefix') -and (Has-ConfigProp $cfg 'vnetIntegrationSubnetPrefix')) { $VnetIntegrationSubnetPrefix = [string](Get-ConfigProp $cfg 'vnetIntegrationSubnetPrefix') }
     if (-not $PSBoundParameters.ContainsKey('VnetRouteAllEnabled') -and $null -ne (Get-ConfigProp $cfg 'vnetRouteAllEnabled')) { $VnetRouteAllEnabled = [bool](Get-ConfigProp $cfg 'vnetRouteAllEnabled') }
     if (-not $PSBoundParameters.ContainsKey('PrivateEndpointSubnetId') -and (Get-ConfigProp $cfg 'privateEndpointSubnetId')) { $PrivateEndpointSubnetId = [string](Get-ConfigProp $cfg 'privateEndpointSubnetId') }
     if (-not $PSBoundParameters.ContainsKey('EnableLogicAppPrivateEndpoint') -and $null -ne (Get-ConfigProp $cfg 'enableLogicAppPrivateEndpoint')) { $EnableLogicAppPrivateEndpoint = [bool](Get-ConfigProp $cfg 'enableLogicAppPrivateEndpoint') }
-    if (-not $PSBoundParameters.ContainsKey('MailAllowedSenders') -and (Get-ConfigProp $cfg 'mailAllowedSenders')) { $MailAllowedSenders = [string](Get-ConfigProp $cfg 'mailAllowedSenders') }
-    if (-not $PSBoundParameters.ContainsKey('MailDefaultSender') -and (Get-ConfigProp $cfg 'mailDefaultSender')) { $MailDefaultSender = [string](Get-ConfigProp $cfg 'mailDefaultSender') }
-    if (-not $PSBoundParameters.ContainsKey('MailAllowedCallers') -and (Get-ConfigProp $cfg 'mailAllowedCallers')) { $MailAllowedCallers = [string](Get-ConfigProp $cfg 'mailAllowedCallers') }
-    if (-not $PSBoundParameters.ContainsKey('CallerEntraClientId') -and (Get-ConfigProp $cfg 'callerEntraClientId')) { $CallerEntraClientId = [string](Get-ConfigProp $cfg 'callerEntraClientId') }
+    if (-not $PSBoundParameters.ContainsKey('MailAllowedSenders') -and (Has-ConfigProp $cfg 'mailAllowedSenders')) { $MailAllowedSenders = [string](Get-ConfigProp $cfg 'mailAllowedSenders') }
+    if (-not $PSBoundParameters.ContainsKey('MailDefaultSender') -and (Has-ConfigProp $cfg 'mailDefaultSender')) { $MailDefaultSender = [string](Get-ConfigProp $cfg 'mailDefaultSender') }
+    if (-not $PSBoundParameters.ContainsKey('MailAllowedCallers') -and (Has-ConfigProp $cfg 'mailAllowedCallers')) { $MailAllowedCallers = [string](Get-ConfigProp $cfg 'mailAllowedCallers') }
+    if (-not $PSBoundParameters.ContainsKey('MailAcsEndpoint') -and (Has-ConfigProp $cfg 'mailAcsEndpoint')) { $MailAcsEndpoint = [string](Get-ConfigProp $cfg 'mailAcsEndpoint') }
+    if (-not $PSBoundParameters.ContainsKey('CallerEntraClientId') -and (Has-ConfigProp $cfg 'callerEntraClientId')) { $CallerEntraClientId = [string](Get-ConfigProp $cfg 'callerEntraClientId') }
     $cfgTags = Get-ConfigProp $cfg 'tags'
     if ($cfgTags) {
       $merged = @{}
@@ -145,16 +151,56 @@ try {
   if ($SubscriptionId) { Invoke-Az account set --subscription $SubscriptionId | Out-Null }
   $account = Invoke-AzJson account show
   $subscription = $account.id
+  $ktTenantId = 'e6c9ec09-8430-4a99-bf15-242bc089b409'
+  $ktStgCloudwizSubId = '85917d52-02ad-493b-a2f7-d6180b0750aa'
+  $isKtTenant = ($account.tenantId -and $account.tenantId.ToLowerInvariant() -eq $ktTenantId)
+  $isKtStgCloudwiz = ($subscription.ToLowerInvariant() -eq $ktStgCloudwizSubId)
+  $allowAppServiceIpRules = $isKtStgCloudwiz -or (-not $isKtTenant)
   Write-Host "    Subscription: $($account.name) ($subscription)"
 
+  if ($ResourceGroup -match '-(common|network|ai)-\d+$') {
+    throw "Logic App resources (site, UAMI, pe-sites-*) must be placed in a dedicated Resource Group such as 'rg-az01-og084902-stg-cloudwiz-msp-mail-01' (got shared RG '$ResourceGroup')."
+  }
+  if ($StorageAccount -match '/staz01stgcloudwizmsp01$') {
+    throw "staz01stgcloudwizmsp01 is reserved for general Web/Agent app data. Use Logic App runtime Storage Account 'staz01stgcloudwizmsprt01' instead."
+  }
+  $hasAllowedIps = (@($AllowedIpCidrs | Where-Object { $_ }).Count -gt 0)
+  if (($hasAllowedIps -or $LogicAppPublicNetworkAccess -ne 'Disabled') -and (-not $allowAppServiceIpRules)) {
+    throw "Adding allowed IPs or enabling publicNetworkAccess is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId)."
+  }
+
+  $rgExists = ((Invoke-Az group exists -n $ResourceGroup).Trim() -eq 'true')
   $logicAppId = "/subscriptions/$subscription/resourceGroups/$ResourceGroup/providers/Microsoft.Web/sites/$LogicAppName"
-  $existingSite = Invoke-AzJson resource show --ids $logicAppId --api-version 2023-12-01 -AllowFailure
+  $existingSite = if ($rgExists) { Invoke-AzJson resource show --ids $logicAppId --api-version 2023-12-01 -AllowFailure } else { $null }
   if ($existingSite) {
     if (-not $ExistingWorkflowPlanId -and $existingSite.properties.serverFarmId) {
       $ExistingWorkflowPlanId = [string]$existingSite.properties.serverFarmId
     }
     if (-not $VnetIntegrationSubnetId -and $existingSite.properties.virtualNetworkSubnetId) {
       $VnetIntegrationSubnetId = [string]$existingSite.properties.virtualNetworkSubnetId
+    }
+  }
+
+  $isWorkflowStandardPlan = $true
+  if ($ExistingWorkflowPlanId -and (-not $explicitExistingPlan) -and ($ExistingWorkflowPlanId -notlike "/subscriptions/$subscription/*")) {
+    $ExistingWorkflowPlanId = ''
+  }
+  if ($ExistingWorkflowPlanId) {
+    $planObj = Invoke-AzJson resource show --ids $ExistingWorkflowPlanId --api-version 2023-12-01 -AllowFailure
+    if (-not $planObj) {
+      throw "Existing Workflow Plan '$ExistingWorkflowPlanId' was not found in subscription '$subscription'. Set 'existingWorkflowPlanId' to empty string ('') in deploy.mail-logicapp.json to provision '$WorkflowPlanName' ($WorkflowPlanSku), or specify a valid plan ARM ID in the active subscription."
+    }
+    if ($planObj.properties.reserved -eq $true) {
+      Write-Warning "Shared plan '$($planObj.name)' is a Linux Dedicated plan (reserved=true), whereas non-container Logic App Standard requires a WorkflowStandard (WS1+) or Windows plan. Provisioning dedicated WS1 plan '$WorkflowPlanName' in '$ResourceGroup'."
+      $ExistingWorkflowPlanId = ''
+    } else {
+      $isWorkflowStandardPlan = ($planObj.sku -and $planObj.sku.tier -eq 'WorkflowStandard')
+      if (-not $VnetIntegrationSubnetId) {
+        $rawConns = Invoke-AzJson rest --method get --url "https://management.azure.com$ExistingWorkflowPlanId/virtualNetworkConnections?api-version=2023-12-01" -AllowFailure
+        $conns = if ($rawConns -and $rawConns.PSObject.Properties['value']) { @($rawConns.value) } else { @($rawConns) }
+        $validConn = @($conns | Where-Object { $_ -and $_.properties -and $_.properties.vnetResourceId }) | Select-Object -First 1
+        if ($validConn) { $VnetIntegrationSubnetId = [string]$validConn.properties.vnetResourceId }
+      }
     }
   }
 
@@ -208,6 +254,10 @@ try {
   if (($effectiveTags.ContainsKey('Service') -or $effectiveTags.ContainsKey('ServiceGrade')) -and (-not $Tags.ContainsKey('Name'))) {
     $effectiveTags['Name'] = $LogicAppName
   }
+  if (-not $rgExists) {
+    $tagArgs = @($effectiveTags.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
+    Invoke-Az group create -n $ResourceGroup -l $Location --tags @tagArgs -o none | Out-Null
+  }
 
   $templateFile = Join-Path $PSScriptRoot 'azuredeploy.json'
   if (-not (Test-Path $templateFile)) { $templateFile = Join-Path $PSScriptRoot 'main.bicep' }
@@ -221,6 +271,7 @@ try {
       workflowPlanName                = @{ value = $WorkflowPlanName }
       workflowPlanSku                 = @{ value = $WorkflowPlanSku }
       existingWorkflowPlanId          = @{ value = $ExistingWorkflowPlanId }
+      isWorkflowStandardPlan          = @{ value = $isWorkflowStandardPlan }
       managedIdentityName             = @{ value = $ManagedIdentityName }
       existingStorageAccountId        = @{ value = $StorageAccount }
       existingLogAnalyticsWorkspaceId = @{ value = $LogAnalyticsWorkspace }
@@ -233,6 +284,7 @@ try {
       mailAllowedSenders              = @{ value = $MailAllowedSenders }
       mailDefaultSender               = @{ value = $MailDefaultSender }
       mailAllowedCallers              = @{ value = $MailAllowedCallers }
+      mailAcsEndpoint                 = @{ value = $MailAcsEndpoint }
       callerEntraClientId             = @{ value = $CallerEntraClientId }
       assignDataPlaneRbac             = @{ value = [bool]$AssignRoleAssignments }
       tags                            = @{ value = $effectiveTags }
@@ -297,6 +349,9 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
   $tempScmOpened = $false
   try {
     if ($deployMode -eq 'kudu_temp_scm_ip') {
+      if (-not $allowAppServiceIpRules) {
+        throw "Cannot reach Kudu Private Endpoint for '$LogicAppName' from this network, and temporary SCM IP allowlisting is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId). Run from an internal VNet/Jumpbox."
+      }
       $callerIp = ((& $curlCmd -4 -fsS --connect-timeout 4 --max-time 8 'https://api.ipify.org' 2>$null) -join '').Trim()
       if (-not $callerIp) { throw "Could not determine caller IPv4 for temporary SCM rule." }
       Write-Step "Temporarily allowing deployer IP ($callerIp/32) on Kudu SCM only (DefaultAction=Deny)"
@@ -366,8 +421,12 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
   Write-Host "`nShared Mail Logic App deployed: https://$hostName" -ForegroundColor Green
   Write-Host "  Managed ID: $miNameOut (principalId=$principalId, clientId=$miClientId)"
   Write-Host "`n[Next Step for RBAC & Exchange Administrator]" -ForegroundColor Yellow
-  Write-Host "  1. Storage ($(($StorageAccount -split '/')[-1])): Storage Blob/Table/Queue Data Contributor -> '$miNameOut' ($principalId)"
-  Write-Host "  2. Microsoft Graph: Grant Application role 'Mail.Send' to '$miNameOut' ($principalId), scoped via Exchange Online Application RBAC to '$MailAllowedSenders'"
+  Write-Host "  1. Storage ($(($StorageAccount -split '/')[-1])): Storage Blob Data Owner + Storage Table/Queue Data Contributor -> '$miNameOut' ($principalId)"
+  if ($MailAcsEndpoint) {
+    Write-Host "  2. Azure Communication Services + Email Services: Grant 'Communication and Email Service Owner' to '$miNameOut' ($principalId)"
+  } else {
+    Write-Host "  2. Microsoft Graph: Grant Application role 'Mail.Send' to '$miNameOut' ($principalId), scoped via Exchange Online Application RBAC to '$MailAllowedSenders'"
+  }
   Write-Host "  3. Key Vault ($(($KeyVault -split '/')[-1])): Grant 'Key Vault Secrets User' on secret '$CallbackUrlKeyVaultSecretName' to each consumer app's User-Assigned Managed Identity (AzBrief, azfirewallagent, armbackup, etc.)"
   Write-Host "  4. Restart after RBAC propagation: az webapp restart -g $ResourceGroup -n $LogicAppName"
 } finally {

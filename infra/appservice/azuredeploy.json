@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "18404643491743626427"
+      "templateHash": "1085000457106664348"
     }
   },
   "parameters": {
@@ -1465,7 +1465,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "6989825129873806072"
+              "templateHash": "15548423837962359493"
             }
           },
           "parameters": {
@@ -1497,15 +1497,23 @@
             "resourceScopedRbac": {
               "type": "bool",
               "defaultValue": true
+            },
+            "blobRoleId": {
+              "type": "string",
+              "defaultValue": "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
+            },
+            "createStorageChildResources": {
+              "type": "bool",
+              "defaultValue": true
             }
           },
           "variables": {
-            "blobDataContributorRoleId": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
             "tableDataContributorRoleId": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
             "queueDataContributorRoleId": "974c5e8b-45b9-4653-ba55-5f855dd0fb88"
           },
           "resources": [
             {
+              "condition": "[parameters('createStorageChildResources')]",
               "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
               "apiVersion": "2025-06-01",
               "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('containerName'))]",
@@ -1514,7 +1522,7 @@
               }
             },
             {
-              "condition": "[not(empty(parameters('tableName')))]",
+              "condition": "[and(parameters('createStorageChildResources'), not(empty(parameters('tableName'))))]",
               "type": "Microsoft.Storage/storageAccounts/tableServices/tables",
               "apiVersion": "2025-06-01",
               "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('tableName'))]"
@@ -1522,20 +1530,20 @@
             {
               "copy": {
                 "name": "queues",
-                "count": "[length(parameters('queueRoles'))]"
+                "count": "[length(if(parameters('createStorageChildResources'), parameters('queueRoles'), createArray()))]"
               },
               "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
               "apiVersion": "2025-06-01",
-              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', format('{0}{1}', parameters('queuePrefix'), parameters('queueRoles')[copyIndex()]))]"
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', format('{0}{1}', parameters('queuePrefix'), if(parameters('createStorageChildResources'), parameters('queueRoles'), createArray())[copyIndex()]))]"
             },
             {
-              "condition": "[and(parameters('assignRbac'), parameters('resourceScopedRbac'))]",
+              "condition": "[and(and(parameters('assignRbac'), parameters('resourceScopedRbac')), parameters('createStorageChildResources'))]",
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]",
-              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), parameters('blobRoleId'))]",
               "properties": {
-                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('blobRoleId'))]",
                 "principalId": "[parameters('principalId')]",
                 "principalType": "ServicePrincipal"
               },
@@ -1548,9 +1556,9 @@
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
-              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), parameters('blobRoleId'))]",
               "properties": {
-                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('blobRoleId'))]",
                 "principalId": "[parameters('principalId')]",
                 "principalType": "ServicePrincipal"
               }

@@ -667,10 +667,11 @@ Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/e
 
 1. **다중 도구 공용 Logic App Standard 릴레이(`LogicAppMailTransport`)** — `AzBriefEnterprise`,
    `azfirewallagent`, `armbackup` 등 여러 내부 도구가 하나의 메일 게이트웨이를 공유하는 KT MSP 환경에
-   권장됩니다([`logicapp/`](logicapp/README.md), Workflow Standard `WS1` 플랜). 공용 Logic App의 단일
-   User-Assigned Managed Identity에만 Microsoft Graph `Mail.Send`(Exchange Online Application RBAC로
-   발신 사서함 제한)를 부여하고, 각 도구는 공용 Key Vault의 `shared-mail-relay-callback-url` Secret을
-   참조해 발송합니다.
+   권장됩니다([`logicapp/`](logicapp/README.md), 전용 RG `rg-az01-og084902-stg-cloudwiz-msp-mail-01`에
+   배치하며 공용 `asp-az01-stg-cloudwiz-msp-logic-01` 플랜과 런타임 전용 `staz01stgcloudwizmsprt01`을
+   재사용). 공용 Logic App의 단일 User-Assigned Managed Identity에만 Microsoft Graph `Mail.Send`(Exchange
+   Online Application RBAC로 발신 사서함 제한)를 부여하고, 각 도구는 공용 Key Vault의
+   `shared-mail-relay-callback-url` Secret을 참조해 발송합니다.
 2. **Microsoft Graph 직접 호출(`GraphMailTransport`)** — `MAIL_LOGIC_APP_URL`이 비어 있으면 웹앱과
    WebJob이 공유 User-Assigned Managed Identity로 `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`을
    직접 호출합니다.

@@ -314,11 +314,48 @@ class TestSharedMailWorkflowContract:
             trigger_props
         )
         validate = workflow["definition"]["actions"]["Validate_request"]
-        send_mail = validate["actions"]["Send_mail"]["inputs"]
+        route = validate["actions"]["Route_delivery_backend"]
+        send_mail = route["actions"]["Send_mail"]["inputs"]
         assert send_mail["body"]["saveToSentItems"] is False
         assert send_mail["authentication"] == {
             "type": "ManagedServiceIdentity",
             "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
             "audience": "https://graph.microsoft.com",
         }
+        send_mail_acs = route["else"]["actions"]["Send_mail_acs"]["inputs"]
+        assert send_mail_acs["authentication"] == {
+            "type": "ManagedServiceIdentity",
+            "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
+            "audience": "https://communication.azure.com",
+        }
+        assert route["else"]["actions"]["Send_mail_acs"]["operationOptions"] == "DisableAsyncPattern"
+
+    def test_workflow_avoids_wdl_ast_string_empty_and_zero_arg_create_array(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        raw_wf = (repo_root / "logicapp" / "send-mail" / "workflow.json").read_text("utf-8")
+        workflow = json.loads(raw_wf)
+
+        assert "createArray()" not in raw_wf
+        expr_json = json.dumps(workflow["definition"]["actions"]["Validate_request"]["expression"])
+        assert '"empty"' not in expr_json
+
+    def test_logicapp_bicep_uses_identity_storage_with_files_secret_repo(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        arm = json.loads((repo_root / "logicapp" / "infra" / "azuredeploy.json").read_text("utf-8"))
+        resources = arm["resources"]
+        if isinstance(resources, dict):
+            resources = list(resources.values())
+        site = next(
+            res
+            for res in resources
+            if res.get("type") == "Microsoft.Web/sites"
+        )
+        app_settings = site["properties"]["siteConfig"]["appSettings"]
+        by_name = {entry["name"]: entry["value"] for entry in app_settings}
+
+        assert by_name["AzureWebJobsSecretStorageType"] == "Files"
+        assert by_name["AzureWebJobsStorage__credential"] == "managedIdentity"
+        assert "AzureWebJobsStorage__managedIdentityResourceId" in by_name
+        assert "AzureWebJobsStorage__clientId" not in by_name
+
 

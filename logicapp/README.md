@@ -2,18 +2,19 @@
 
 [프로젝트 README](../README.md) > `logicapp`
 
-KT CloudWiz MSP 공용 환경(`/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa`, `rg-az01-og084902-stg-cloudwiz-msp-common-01`)에서 **AzBrief Enterprise**뿐 아니라 **`azfirewallagent`**, **`armbackup` (Configuration Vault)**, 운영 자동화 스크립트 등 여러 내부 도구가 함께 사용할 수 있도록 설계된 **공용 사설 이메일 발송 릴레이(Logic App Standard)** 입니다.
+KT CloudWiz MSP 환경(`/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa`)에서 **AzBrief Enterprise**뿐 아니라 **`azfirewallagent`**, **`armbackup` (Configuration Vault)**, 운영 자동화 스크립트 등 여러 내부 도구가 함께 사용할 수 있도록 **KT 6대 아키텍처 원칙(공용 리소스 최우선 활용 · 전용 RG 격리 · VM/컨테이너/DB 배제 · UAMI 전용 및 Role Assignment 미수행 · 무 Storage 쓰기 · `85917d52` 구독 한정 IP 허용)** 에 맞춰 설계된 **공용 사설 이메일 발송 릴레이(Logic App Standard)** 입니다.
 
 ---
 
-## 1. 왜 이 아키텍처인가? (KT Azure Policy 준수 설계)
+## 1. 왜 이 아키텍처인가? (KT 6대 원칙 및 정책 준수 설계)
 
-| KT 정책 제약 | 설계 해법 |
+| KT 거버넌스 및 정책 제약 | 설계 해법 |
 | --- | --- |
-| **`KT - [Deny] Logic App Consumption 사용 제한`** | `Microsoft.Logic/workflows`(Consumption)를 사용하지 않고 **Logic App Standard**(`Microsoft.Web/sites`, `kind: functionapp,workflowapp`, **Workflow Standard `WS1` 플랜**)로 프로비저닝합니다. *(참고: Logic App Standard는 기존 Linux App Service Plan `asp-*-web-01`과 OS 런타임이 다르므로 `wsp-az01-stg-cloudwiz-msp-mail-01` 전용 `WS1` 플랜을 사용합니다.)* |
-| **`KT - [Deny] App Service apps should disable public network access`** | 최초 생성부터 `publicNetworkAccess: 'Disabled'`, `ipSecurityRestrictionsDefaultAction: 'Deny'`를 적용하고 인바운드 Private Endpoint(`pe-sites-logic-az01-stg-cloudwiz-msp-mail-01`)를 `sbn-az01-og084902-cloudwiz-msp-pe`에 배치합니다. VNet 통합된 모든 내부 도구(AzBrief, azfirewallagent, armbackup 등)는 사설망 내부로만 호출합니다. |
-| **`MDC-Storage accounts should prevent shared key access`** (`allowSharedKeyAccess: false`) | 스토리지 연결 문자열이나 키를 일체 사용하지 않고 전용 **User-Assigned Managed Identity**(`id-az01-stg-cloudwiz-msp-mail-01`) 기반 `AzureWebJobsStorage__credential=managedIdentity`로 공용 스토리지(`staz01stgcloudwizmsp01`)에 연결합니다. |
-| **각 개별 앱에 `Mail.Send` 권한을 중복 부여하는 부담 제거** | Microsoft Graph `Mail.Send` 권한(Exchange Online Application RBAC로 허용 발신 사서함에만 제한)을 **이 공용 Logic App의 단일 User-Assigned Managed Identity 1개에만** 부여합니다. 개별 도구들은 공용 Key Vault(`kv-az01-stg-cloudwiz-msp`)의 `shared-mail-relay-callback-url` Secret에 대한 `Key Vault Secrets User` 권한만으로 메일을 발송합니다. |
+| **원칙 1 & 2: 공용 리소스 우선 활용 + 전용 RG 격리** | 공용 플랜(`asp-az01-stg-cloudwiz-msp-logic-01`), Logic App 런타임 전용 공용 스토리지(`staz01stgcloudwizmsprt01` — `pe-blob`/`pe-file`/`pe-queue`/`pe-table` 4종 사전 구축 완료, 일반 앱 데이터용 `staz01stgcloudwizmsp01`과 엄격 분리), 공용 Key Vault(`kv-az01-stg-cloudwiz-msp`), 공용 Log Analytics(`law-az01-stg-cloudwiz-msp`), 공용 PE 서브넷(`sbn-az01-og084902-cloudwiz-msp-pe`)을 재사용하면서, 본 메일 릴레이 전용 리소스(`logic-az01-stg-cloudwiz-msp-mail-01`, `id-az01-stg-cloudwiz-msp-mail-01`, `pe-sites-logic-az01-stg-cloudwiz-msp-mail-01`)는 전용 리소스 그룹 **`rg-az01-og084902-stg-cloudwiz-msp-mail-01`** 에 격리 생성합니다(`*-common-01`에 직접 배포 금지). |
+| **`KT - [Deny] Logic App Consumption 사용 제한` & 원칙 3(컨테이너/DB 배제)** | `Microsoft.Logic/workflows`(Consumption)나 Docker 컨테이너를 사용하지 않고 네이티브 **Logic App Standard**(`Microsoft.Web/sites`, `kind: functionapp,workflowapp`)로 배포합니다. *(만약 대상 환경의 `asp-...-logic-01`이 Linux 전용 `reserved=true`로 생성된 경우 배포 스크립트가 이를 자동 감지해 동일 전용 RG 내 `WS1` 플랜으로 안전하게 폴백합니다.)* |
+| **원칙 4 & 5: UAMI 전용 · Role Assignment 미수행 · 무(無) 스토리지 키** | `System-Assigned`를 끄고 전용 **User-Assigned Managed Identity**(`id-az01-stg-cloudwiz-msp-mail-01`) 생성·할당까지만 수행하며(`assignDataPlaneRbac = false`), `allowSharedKeyAccess: false` 정책에 맞춰 `AzureWebJobsStorage__credential=managedIdentity` + `AzureWebJobsStorage__managedIdentityResourceId` + `AzureWebJobsSecretStorageType=Files` 조합으로 스토리지 연결 문자열/SAS 없이 `staz01stgcloudwizmsprt01`에 연결합니다. |
+| **원칙 6: 사설망 격리 및 `sub-az01-og084902-stg-cloudwiz` 한정 IP 허용** | 최초 `PUT`부터 `publicNetworkAccess: 'Disabled'`, `ipSecurityRestrictionsDefaultAction: 'Deny'`를 적용하고 인바운드 Private Endpoint(`pe-sites-logic-az01-stg-cloudwiz-msp-mail-01`)를 생성합니다. 외부 망 배포 시 Kudu SCM `/32` 임시 허용은 개발/테스트 구독 `sub-az01-og084902-stg-cloudwiz` (`85917d52-02ad-493b-a2f7-d6180b0750aa`)에서만 허용되며 타 구독에서는 즉시 차단됩니다. |
+| **개별 앱에 발송 권한·SDK를 중복 설치하는 부담 제거** | 메일 발송 권한(Microsoft Graph `Mail.Send` 기본값, 또는 선택적 Azure Communication Services Email REST API `MAIL_ACS_ENDPOINT`)을 **이 공용 Logic App의 단일 User-Assigned Managed Identity 1개에만** 부여합니다. 개별 Python/웹 도구들은 외부 메일 SDK 설치 없이 공용 Key Vault(`kv-az01-stg-cloudwiz-msp`)의 `shared-mail-relay-callback-url` Secret에 대한 `Key Vault Secrets User` 권한만으로 메일을 발송합니다. |
 
 ---
 
@@ -67,11 +68,13 @@ Copy-Item .\logicapp\infra\deploy.mail-logicapp.example.json .\logicapp\infra\de
 
 배포 완료 후 권한 관리자(Owner / Entra & Exchange 관리자)가 아래 3가지를 1회 구성합니다:
 
-1. **공용 Storage (`staz01stgcloudwizmsp01`)**: `id-az01-stg-cloudwiz-msp-mail-01`에 `Storage Blob Data Contributor`, `Storage Table Data Contributor`, `Storage Queue Data Contributor` 부여
-2. **Microsoft Graph & Exchange Online**: `id-az01-stg-cloudwiz-msp-mail-01`에 Graph 앱 역할 `Mail.Send` 부여 후 Exchange Online **Application RBAC**(`New-ManagementScope` + `New-ServicePrincipal` + `New-ManagementRoleAssignment -Role "Application Mail.Send"`)로 발신 사서함 1개로 범위 제한
+1. **Logic App 런타임 전용 Storage (`staz01stgcloudwizmsprt01`)**: `id-az01-stg-cloudwiz-msp-mail-01`에 **`Storage Blob Data Owner`**(`b7e6dc6d-f1e8-4753-8033-0f276bb0955b`), `Storage Table Data Contributor`, `Storage Queue Data Contributor` 부여 (Logic App Standard ID 기반 호스트 스토리지 필수 역할)
+2. **메일 발송 백엔드 권한 부여 (택 1)**:
+   - **Microsoft Graph (`mailAcsEndpoint: ""` 기본값)**: `id-az01-stg-cloudwiz-msp-mail-01`에 Graph 앱 역할 `Mail.Send` 부여 후 Exchange Online **Application RBAC**(`New-ManagementScope` + `New-ServicePrincipal` + `New-ManagementRoleAssignment -Role "Application Mail.Send"`)로 발신 사서함 1개로 범위 제한
+   - **Azure Communication Services Email (`mailAcsEndpoint` 지정 시)**: Exchange Online 사서함이 없는 테넌트에서는 `mailAcsEndpoint`에 ACS 엔드포인트(예: `https://<acs-name>.korea.communication.azure.com`)를 설정하고, 해당 ACS 및 Email Services 리소스에 `Communication and Email Service Owner` 역할을 `id-az01-stg-cloudwiz-msp-mail-01`에 부여 (연결 문자열/키 저장 없음)
 3. **Logic App 재시작 및 Callback URL 자동 등록**:
    ```bash
-   az webapp restart -g rg-az01-og084902-stg-cloudwiz-msp-common-01 -n logic-az01-stg-cloudwiz-msp-mail-01
+   az webapp restart -g rg-az01-og084902-stg-cloudwiz-msp-mail-01 -n logic-az01-stg-cloudwiz-msp-mail-01
    ```
    스토리지 RBAC 반영 전에 최초 실행했다면 `.\logicapp\infra\Deploy-MailLogicApp.ps1`을 한 번 더 실행하면(멱등 재실행) `kv-az01-stg-cloudwiz-msp`에 `shared-mail-relay-callback-url` Secret이 자동 저장됩니다.
 

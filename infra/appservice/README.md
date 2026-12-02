@@ -44,8 +44,8 @@ This directory supports two operational deployment tracks:
 ```
 
 Produces:
-- `artifacts/appservice/azbrief-customer-kit.zip` — AzBrief App Service + WebJob turnkey deployment kit for `rg-az01-og084902-stg-cloudwiz-msp-azbrief-01`.
-- `artifacts/appservice/shared-mail-logicapp-kit.zip` — Shared multi-tool Logic App Standard (`WS1`) email relay kit for `rg-az01-og084902-stg-cloudwiz-msp-common-01` (reusable by AzBrief, `azfirewallagent`, `armbackup`, and internal scripts; see [`logicapp/README.md`](../../logicapp/README.md)).
+- `artifacts/appservice/azbrief-customer-kit.zip` — AzBrief App Service + WebJob turnkey deployment kit for dedicated RG `rg-az01-og084902-stg-cloudwiz-msp-azbrief-01` (reusing `asp-az01-stg-cloudwiz-msp-web-01`, `staz01stgcloudwizmsp01`, `kv-az01-stg-cloudwiz-msp`, `law-az01-stg-cloudwiz-msp`, and `aif-az01-stg-cloudwiz-msp-01/projects/proj-az01-stg-cloudwiz-msp-01`).
+- `artifacts/appservice/shared-mail-logicapp-kit.zip` — Shared multi-tool Logic App Standard email relay kit deployed into dedicated RG `rg-az01-og084902-stg-cloudwiz-msp-mail-01` (reusing `asp-az01-stg-cloudwiz-msp-logic-01` + `staz01stgcloudwizmsprt01`, usable by AzBrief, `azfirewallagent`, `armbackup`, and internal scripts; see [`logicapp/README.md`](../../logicapp/README.md)).
 
 ### 2. Deploy at the Customer Site (Zero Config Edits + Zero CLI Flags)
 
@@ -61,7 +61,7 @@ cp ./deploy.config.example.json ./deploy.config.json
 chmod +x deploy-appservice.sh && ./deploy-appservice.sh
 ```
 
-- **KT Policy Compliant on First `PUT`**: Creates `app-az01-stg-cloudwiz-msp-azbrief-01` with `publicNetworkAccess: 'Disabled'`, `httpsOnly: true`, `minTlsVersion: '1.2'`, RG governance tag inheritance, and Linux `allLogs` diagnostic settings without creating forbidden Private DNS Zones.
+- **KT Policy & 6 Governance Principles Compliant on First `PUT`**: Creates `app-az01-stg-cloudwiz-msp-azbrief-01` inside its dedicated RG (`rg-az01-og084902-stg-cloudwiz-msp-azbrief-01`) reusing shared compute/storage/Key Vault/Foundry/VNet (no VMs, no Container PaaS/Docker, no Database services), with `publicNetworkAccess: 'Disabled'`, `httpsOnly: true`, `minTlsVersion: '1.2'`, RG governance tag inheritance, and Linux `allLogs` diagnostic settings without creating forbidden Private DNS Zones. Adding allowed IPs (`allowedIpCidrs` or temporary `kudu_temp_scm_ip`) is strictly limited to the dev/test subscription `sub-az01-og084902-stg-cloudwiz` (`85917d52-02ad-493b-a2f7-d6180b0750aa`) and blocked in all other subscriptions.
 - **User-Assigned Managed Identity Only (`SystemAssigned` Disabled) & `Contributor`-Safe**: Attaches `id-az01-stg-cloudwiz-msp-azbrief-01` (`keyVaultReferenceIdentity` + `AZURE_CLIENT_ID`), performs **zero** `Microsoft.Authorization/*` Role Assignments and **zero** Storage Account writes during deployment, and lazily creates its isolated Blob container (`azbrief`) on first runtime write.
 - **Built-In Initial Operator Sign-In**: Initial sign-in at `/login` (`/admin`, `/archive`) uses `admin` / `ktcloud!ab` verified against a salted OWASP `scrypt` hash (or Key Vault secret when `-UseKeyVaultSecret $true -AdminPassword <SecureString>` is supplied).
 

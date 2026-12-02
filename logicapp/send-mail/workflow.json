@@ -91,169 +91,283 @@
           "and": [
             {
               "not": {
-                "empty": "@coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'))"
+                "equals": [
+                  "@trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), ''))",
+                  ""
+                ]
               }
             },
             {
               "contains": [
                 "@split(replace(toLower(coalesce(appsetting('MAIL_ALLOWED_SENDERS'), '')), ' ', ''), ',')",
-                "@toLower(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER')))"
+                "@toLower(trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), '')))"
               ]
             },
             {
               "or": [
                 {
-                  "empty": "@trim(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), ''))"
+                  "equals": [
+                    "@trim(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), ''))",
+                    ""
+                  ]
                 },
                 {
                   "contains": [
                     "@split(replace(toLower(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), '')), ' ', ''), ',')",
-                    "@toLower(coalesce(triggerBody()?['callerApp'], ''))"
+                    "@toLower(trim(coalesce(triggerBody()?['callerApp'], '')))"
                   ]
                 }
               ]
             },
             {
               "greater": [
-                "@length(coalesce(triggerBody()?['recipients']?['to'], createArray()))",
+                "@length(coalesce(triggerBody()?['recipients']?['to'], json('[]')))",
                 0
               ]
             },
             {
               "lessOrEquals": [
-                "@add(length(coalesce(triggerBody()?['recipients']?['to'], createArray())), length(coalesce(triggerBody()?['recipients']?['cc'], createArray())))",
+                "@add(length(coalesce(triggerBody()?['recipients']?['to'], json('[]'))), length(coalesce(triggerBody()?['recipients']?['cc'], json('[]'))))",
                 50
               ]
             },
             {
               "not": {
-                "empty": "@trim(coalesce(triggerBody()?['content']?['subject'], ''))"
+                "equals": [
+                  "@trim(coalesce(triggerBody()?['content']?['subject'], ''))",
+                  ""
+                ]
               }
             },
             {
-              "not": {
-                "and": [
-                  {
-                    "empty": "@triggerBody()?['content']?['html']"
-                  },
-                  {
-                    "empty": "@triggerBody()?['content']?['plainText']"
+              "or": [
+                {
+                  "not": {
+                    "equals": [
+                      "@trim(coalesce(triggerBody()?['content']?['html'], ''))",
+                      ""
+                    ]
                   }
-                ]
-              }
+                },
+                {
+                  "not": {
+                    "equals": [
+                      "@trim(coalesce(triggerBody()?['content']?['plainText'], ''))",
+                      ""
+                    ]
+                  }
+                }
+              ]
             }
           ]
         },
         "actions": {
-          "Select_to_recipients": {
-            "type": "Select",
+          "Route_delivery_backend": {
+            "type": "If",
             "runAfter": {},
-            "inputs": {
-              "from": "@triggerBody()?['recipients']?['to']",
-              "select": {
-                "emailAddress": {
-                  "address": "@item()?['address']"
-                }
-              }
-            }
-          },
-          "Select_cc_recipients": {
-            "type": "Select",
-            "runAfter": {},
-            "inputs": {
-              "from": "@coalesce(triggerBody()?['recipients']?['cc'], createArray())",
-              "select": {
-                "emailAddress": {
-                  "address": "@item()?['address']"
-                }
-              }
-            }
-          },
-          "Send_mail": {
-            "type": "Http",
-            "runAfter": {
-              "Select_to_recipients": [
-                "Succeeded"
-              ],
-              "Select_cc_recipients": [
-                "Succeeded"
+            "expression": {
+              "equals": [
+                "@trim(coalesce(appsetting('MAIL_ACS_ENDPOINT'), ''))",
+                ""
               ]
             },
-            "inputs": {
-              "method": "POST",
-              "uri": "https://graph.microsoft.com/v1.0/users/@{encodeURIComponent(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER')))}/sendMail",
-              "headers": {
-                "Content-Type": "application/json",
-                "client-request-id": "@{coalesce(triggerBody()?['messageId'], guid())}"
+            "actions": {
+              "Select_to_recipients": {
+                "type": "Select",
+                "runAfter": {},
+                "inputs": {
+                  "from": "@triggerBody()?['recipients']?['to']",
+                  "select": {
+                    "emailAddress": {
+                      "address": "@item()?['address']"
+                    }
+                  }
+                }
               },
-              "body": {
-                "message": {
-                  "subject": "@triggerBody()?['content']?['subject']",
-                  "body": {
-                    "contentType": "@if(empty(triggerBody()?['content']?['html']), 'Text', 'HTML')",
-                    "content": "@if(empty(triggerBody()?['content']?['html']), triggerBody()?['content']?['plainText'], triggerBody()?['content']?['html'])"
-                  },
-                  "toRecipients": "@body('Select_to_recipients')",
-                  "ccRecipients": "@body('Select_cc_recipients')"
+              "Select_cc_recipients": {
+                "type": "Select",
+                "runAfter": {},
+                "inputs": {
+                  "from": "@coalesce(triggerBody()?['recipients']?['cc'], json('[]'))",
+                  "select": {
+                    "emailAddress": {
+                      "address": "@item()?['address']"
+                    }
+                  }
+                }
+              },
+              "Send_mail": {
+                "type": "Http",
+                "runAfter": {
+                  "Select_to_recipients": [
+                    "Succeeded"
+                  ],
+                  "Select_cc_recipients": [
+                    "Succeeded"
+                  ]
                 },
-                "saveToSentItems": false
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://graph.microsoft.com/v1.0/users/@{encodeURIComponent(trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), '')))}/sendMail",
+                  "headers": {
+                    "Content-Type": "application/json",
+                    "client-request-id": "@{coalesce(triggerBody()?['messageId'], guid())}"
+                  },
+                  "body": {
+                    "message": {
+                      "subject": "@trim(triggerBody()?['content']?['subject'])",
+                      "body": {
+                        "contentType": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), 'Text', 'HTML')",
+                        "content": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), triggerBody()?['content']?['plainText'], triggerBody()?['content']?['html'])"
+                      },
+                      "toRecipients": "@body('Select_to_recipients')",
+                      "ccRecipients": "@body('Select_cc_recipients')"
+                    },
+                    "saveToSentItems": false
+                  },
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 2,
+                    "interval": "PT5S",
+                    "minimumInterval": "PT5S",
+                    "maximumInterval": "PT30S"
+                  }
+                }
               },
-              "authentication": {
-                "type": "ManagedServiceIdentity",
-                "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
-                "audience": "https://graph.microsoft.com"
+              "Accepted_response": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {
+                  "Send_mail": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": {
+                  "statusCode": 202,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "status": "accepted",
+                    "backend": "graph",
+                    "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
+                    "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
+                    "runId": "@{workflow().run.name}"
+                  }
+                }
               },
-              "retryPolicy": {
-                "type": "exponential",
-                "count": 2,
-                "interval": "PT5S",
-                "minimumInterval": "PT5S",
-                "maximumInterval": "PT30S"
+              "Failed_response": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {
+                  "Send_mail": [
+                    "Failed",
+                    "TimedOut",
+                    "Skipped"
+                  ]
+                },
+                "inputs": {
+                  "statusCode": 502,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "status": "failed",
+                    "backend": "graph",
+                    "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
+                    "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
+                    "runId": "@{workflow().run.name}",
+                    "graphStatusCode": "@{coalesce(actions('Send_mail')?['outputs']?['statusCode'], 0)}"
+                  }
+                }
               }
-            }
-          },
-          "Accepted_response": {
-            "type": "Response",
-            "kind": "Http",
-            "runAfter": {
-              "Send_mail": [
-                "Succeeded"
-              ]
             },
-            "inputs": {
-              "statusCode": 202,
-              "headers": {
-                "Content-Type": "application/json"
-              },
-              "body": {
-                "status": "accepted",
-                "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
-                "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
-                "runId": "@{workflow().run.name}"
-              }
-            }
-          },
-          "Failed_response": {
-            "type": "Response",
-            "kind": "Http",
-            "runAfter": {
-              "Send_mail": [
-                "Failed",
-                "TimedOut",
-                "Skipped"
-              ]
-            },
-            "inputs": {
-              "statusCode": 502,
-              "headers": {
-                "Content-Type": "application/json"
-              },
-              "body": {
-                "status": "failed",
-                "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
-                "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
-                "runId": "@{workflow().run.name}",
-                "graphStatusCode": "@{coalesce(actions('Send_mail')?['outputs']?['statusCode'], 0)}"
+            "else": {
+              "actions": {
+                "Send_mail_acs": {
+                  "type": "Http",
+                  "runAfter": {},
+                  "operationOptions": "DisableAsyncPattern",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{if(endsWith(trim(appsetting('MAIL_ACS_ENDPOINT')), '/'), substring(trim(appsetting('MAIL_ACS_ENDPOINT')), 0, sub(length(trim(appsetting('MAIL_ACS_ENDPOINT'))), 1)), trim(appsetting('MAIL_ACS_ENDPOINT')))}/emails:send?api-version=2023-03-31",
+                    "headers": {
+                      "Content-Type": "application/json",
+                      "x-ms-client-request-id": "@{coalesce(triggerBody()?['messageId'], guid())}"
+                    },
+                    "body": {
+                      "senderAddress": "@trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), ''))",
+                      "recipients": "@triggerBody()?['recipients']",
+                      "content": "@triggerBody()?['content']",
+                      "userEngagementTrackingDisabled": true
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
+                      "audience": "https://communication.azure.com"
+                    },
+                    "retryPolicy": {
+                      "type": "exponential",
+                      "count": 2,
+                      "interval": "PT5S",
+                      "minimumInterval": "PT5S",
+                      "maximumInterval": "PT30S"
+                    }
+                  }
+                },
+                "Accepted_acs_response": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "runAfter": {
+                    "Send_mail_acs": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "statusCode": 202,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "status": "accepted",
+                      "backend": "acs",
+                      "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
+                      "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
+                      "operationId": "@{coalesce(body('Send_mail_acs')?['id'], '')}",
+                      "runId": "@{workflow().run.name}"
+                    }
+                  }
+                },
+                "Failed_acs_response": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "runAfter": {
+                    "Send_mail_acs": [
+                      "Failed",
+                      "TimedOut",
+                      "Skipped"
+                    ]
+                  },
+                  "inputs": {
+                    "statusCode": 502,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "status": "failed",
+                      "backend": "acs",
+                      "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
+                      "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
+                      "runId": "@{workflow().run.name}",
+                      "acsStatusCode": "@{coalesce(actions('Send_mail_acs')?['outputs']?['statusCode'], 0)}"
+                    }
+                  }
+                }
               }
             }
           }

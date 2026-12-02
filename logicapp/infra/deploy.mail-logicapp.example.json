@@ -23,6 +23,7 @@
   "mailAllowedSenders": "cloudwiz-noreply@kt.com",
   "mailDefaultSender": "cloudwiz-noreply@kt.com",
   "mailAllowedCallers": "",
+  "mailAcsEndpoint": "",
   "callerEntraClientId": "",
   "tags": {
     "Application": "shared-mail-relay",

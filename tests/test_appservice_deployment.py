@@ -248,13 +248,30 @@ class TestBicep:
         data_keys = [k for k in cfg if not k.startswith("_")]
         field_ref = cfg["_fieldReference"]
         assert set(data_keys) == set(field_ref)
+        assert cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-azbrief-01"
+        assert cfg["foundryEndpoint"] == (
+            "https://aif-az01-stg-cloudwiz-msp-01.services.ai.azure.com/"
+            "api/projects/proj-az01-stg-cloudwiz-msp-01"
+        )
+        assert "staz01stgcloudwizmsp01" in cfg["storageAccount"]
+        assert "staz01stgcloudwizmsprt01" not in cfg["storageAccount"]
         for script_name in ("Deploy-AppService.ps1", "deploy-appservice.sh"):
             script_text = _text(ROOT / "infra" / "appservice" / script_name)
+            assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in script_text
+            assert "-(common|network|ai)-" in script_text
+            assert "staz01stgcloudwizmsprt01" in script_text
             for key in data_keys:
                 assert re.search(rf"""['"]{re.escape(key)}['"]""", script_text), (
                     script_name,
                     key,
                 )
+
+        mail_cfg = json.loads(
+            _text(ROOT / "logicapp" / "infra" / "deploy.mail-logicapp.example.json")
+        )
+        assert mail_cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-mail-01"
+        assert "asp-az01-stg-cloudwiz-msp-logic-01" in mail_cfg["existingWorkflowPlanId"]
+        assert "staz01stgcloudwizmsprt01" in mail_cfg["storageAccount"]
 
     def test_redundant_azure_mcp_artifact_is_absent(self):
         assert not (ROOT / "infra" / "appservice" / "azure-mcp-server.bicep").exists()

@@ -90,6 +90,9 @@ param mailDefaultSender string = ''
 @description('Optional comma-separated allow-listed callerApp identifiers (e.g. azbrief,azfirewallagent,armbackup). Empty allows any authenticated caller.')
 param mailAllowedCallers string = ''
 
+@description('Optional Azure Communication Services data-plane endpoint (e.g. https://acs-common.korea.communication.azure.com). When empty, Microsoft Graph sendMail is used.')
+param mailAcsEndpoint string = ''
+
 @description('Optional Microsoft Entra Client ID to require Easy Auth Bearer tokens on the HTTP trigger.')
 param callerEntraClientId string = ''
 
@@ -170,10 +173,14 @@ var appSettings = [
   { name: 'FUNCTIONS_EXTENSION_VERSION', value: '~4' }
   { name: 'FUNCTIONS_WORKER_RUNTIME', value: 'node' }
   { name: 'WEBSITE_NODE_DEFAULT_VERSION', value: '~20' }
-  // Managed Identity host storage (no account keys — compliant with allowSharedKeyAccess: false)
+  // Managed Identity host storage (no account keys — compliant with allowSharedKeyAccess: false).
+  // Per Microsoft Learn for Standard Logic Apps on WorkflowServicePlan (WS1+), set ONLY
+  // AzureWebJobsStorage__managedIdentityResourceId (not clientId simultaneously) and store
+  // host secrets on App Service persistent storage (AzureWebJobsSecretStorageType = 'Files')
+  // so SecretManager never demands a Storage Account connection string or SAS URI.
+  { name: 'AzureWebJobsSecretStorageType', value: 'Files' }
   { name: 'AzureWebJobsStorage__credential', value: 'managedIdentity' }
   { name: 'AzureWebJobsStorage__managedIdentityResourceId', value: effectiveIdentityId }
-  { name: 'AzureWebJobsStorage__clientId', value: effectiveIdentityClientId }
   { name: 'AzureWebJobsStorage__blobServiceUri', value: blobServiceUri }
   { name: 'AzureWebJobsStorage__queueServiceUri', value: queueServiceUri }
   { name: 'AzureWebJobsStorage__tableServiceUri', value: tableServiceUri }
@@ -182,6 +189,7 @@ var appSettings = [
   { name: 'MAIL_ALLOWED_SENDERS', value: mailAllowedSenders }
   { name: 'MAIL_DEFAULT_SENDER', value: mailDefaultSender }
   { name: 'MAIL_ALLOWED_CALLERS', value: mailAllowedCallers }
+  { name: 'MAIL_ACS_ENDPOINT', value: mailAcsEndpoint }
 ]
 
 resource logicApp 'Microsoft.Web/sites@2023-12-01' = {
@@ -313,6 +321,8 @@ module storageRbac '../../infra/appservice/storage-setup.bicep' = if (assignData
     principalId: effectiveIdentityPrincipalId
     assignRbac: true
     resourceScopedRbac: false
+    blobRoleId: 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
+    createStorageChildResources: false
   }
 }
 

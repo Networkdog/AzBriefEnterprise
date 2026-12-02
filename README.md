@@ -643,10 +643,12 @@ enterprise transports:
 
 1. **Shared Multi-Tool Logic App Standard Relay (`LogicAppMailTransport`)** — Recommended for KT MSP
    environments where multiple tools (`AzBriefEnterprise`, `azfirewallagent`, `armbackup`, etc.)
-   share one mail gateway (`logic-az01-stg-cloudwiz-msp-mail-01`, Workflow Standard `WS1` plan in
-   [`logicapp/`](logicapp/README.md)). Only the shared Logic App's User-Assigned Managed Identity
-   needs Microsoft Graph `Mail.Send` (scoped via Exchange Online Application RBAC), while consumer
-   apps read the trigger callback URL from Key Vault (`shared-mail-relay-callback-url`).
+   share one mail gateway (`logic-az01-stg-cloudwiz-msp-mail-01` in dedicated RG
+   `rg-az01-og084902-stg-cloudwiz-msp-mail-01`, reusing `asp-az01-stg-cloudwiz-msp-logic-01` and
+   runtime storage `staz01stgcloudwizmsprt01` — see [`logicapp/`](logicapp/README.md)). Only the
+   shared Logic App's User-Assigned Managed Identity needs Microsoft Graph `Mail.Send` (scoped via
+   Exchange Online Application RBAC), while consumer apps read the trigger callback URL from Key
+   Vault (`shared-mail-relay-callback-url`).
 2. **Direct Microsoft Graph (`GraphMailTransport`)** — When `MAIL_LOGIC_APP_URL` is unset, the web
    app and WebJob call `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` directly
    using their User-Assigned Managed Identity (`Mail.Send`).

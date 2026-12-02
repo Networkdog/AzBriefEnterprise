@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "4479715762775965523"
+      "templateHash": "2936199122959521896"
     }
   },
   "parameters": {
@@ -48,7 +48,14 @@
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "Optional existing Workflow Standard (WS1+) or Windows App Service Plan ARM ID. Note: Linux App Service Plans are not supported by Logic App Standard."
+        "description": "Optional existing Workflow Standard (WS1+) or App Service Plan ARM ID (e.g. asp-az01-stg-cloudwiz-msp-logic-01)."
+      }
+    },
+    "isWorkflowStandardPlan": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Whether the target plan is a WorkflowStandard elastic plan (enables functionsRuntimeScaleMonitoringEnabled)."
       }
     },
     "managedIdentityName": {
@@ -166,6 +173,13 @@
         "description": "Optional comma-separated allow-listed callerApp identifiers (e.g. azbrief,azfirewallagent,armbackup). Empty allows any authenticated caller."
       }
     },
+    "mailAcsEndpoint": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional Azure Communication Services data-plane endpoint (e.g. https://acs-common.korea.communication.azure.com). When empty, Microsoft Graph sendMail is used."
+      }
+    },
     "callerEntraClientId": {
       "type": "string",
       "defaultValue": "",
@@ -274,7 +288,7 @@
         "vnetRouteAllEnabled": "[and(not(empty(parameters('vnetIntegrationSubnetId'))), parameters('vnetRouteAllEnabled'))]",
         "siteConfig": {
           "netFrameworkVersion": "v6.0",
-          "functionsRuntimeScaleMonitoringEnabled": true,
+          "functionsRuntimeScaleMonitoringEnabled": "[or(variables('createPlan'), parameters('isWorkflowStandardPlan'))]",
           "http20Enabled": true,
           "ftpsState": "Disabled",
           "minTlsVersion": "1.2",
@@ -314,16 +328,16 @@
               "value": "~20"
             },
             {
+              "name": "AzureWebJobsSecretStorageType",
+              "value": "Files"
+            },
+            {
               "name": "AzureWebJobsStorage__credential",
               "value": "managedIdentity"
             },
             {
               "name": "AzureWebJobsStorage__managedIdentityResourceId",
               "value": "[variables('effectiveIdentityId')]"
-            },
-            {
-              "name": "AzureWebJobsStorage__clientId",
-              "value": "[if(variables('createIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)]"
             },
             {
               "name": "AzureWebJobsStorage__blobServiceUri",
@@ -356,6 +370,10 @@
             {
               "name": "MAIL_ALLOWED_CALLERS",
               "value": "[parameters('mailAllowedCallers')]"
+            },
+            {
+              "name": "MAIL_ACS_ENDPOINT",
+              "value": "[parameters('mailAcsEndpoint')]"
             }
           ]
         }
@@ -758,6 +776,12 @@
           },
           "resourceScopedRbac": {
             "value": false
+          },
+          "blobRoleId": {
+            "value": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b"
+          },
+          "createStorageChildResources": {
+            "value": false
           }
         },
         "template": {
@@ -767,7 +791,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "6989825129873806072"
+              "templateHash": "15548423837962359493"
             }
           },
           "parameters": {
@@ -799,15 +823,23 @@
             "resourceScopedRbac": {
               "type": "bool",
               "defaultValue": true
+            },
+            "blobRoleId": {
+              "type": "string",
+              "defaultValue": "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
+            },
+            "createStorageChildResources": {
+              "type": "bool",
+              "defaultValue": true
             }
           },
           "variables": {
-            "blobDataContributorRoleId": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
             "tableDataContributorRoleId": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
             "queueDataContributorRoleId": "974c5e8b-45b9-4653-ba55-5f855dd0fb88"
           },
           "resources": [
             {
+              "condition": "[parameters('createStorageChildResources')]",
               "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
               "apiVersion": "2025-06-01",
               "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('containerName'))]",
@@ -816,7 +848,7 @@
               }
             },
             {
-              "condition": "[not(empty(parameters('tableName')))]",
+              "condition": "[and(parameters('createStorageChildResources'), not(empty(parameters('tableName'))))]",
               "type": "Microsoft.Storage/storageAccounts/tableServices/tables",
               "apiVersion": "2025-06-01",
               "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', parameters('tableName'))]"
@@ -824,20 +856,20 @@
             {
               "copy": {
                 "name": "queues",
-                "count": "[length(parameters('queueRoles'))]"
+                "count": "[length(if(parameters('createStorageChildResources'), parameters('queueRoles'), createArray()))]"
               },
               "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
               "apiVersion": "2025-06-01",
-              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', format('{0}{1}', parameters('queuePrefix'), parameters('queueRoles')[copyIndex()]))]"
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', format('{0}{1}', parameters('queuePrefix'), if(parameters('createStorageChildResources'), parameters('queueRoles'), createArray())[copyIndex()]))]"
             },
             {
-              "condition": "[and(parameters('assignRbac'), parameters('resourceScopedRbac'))]",
+              "condition": "[and(and(parameters('assignRbac'), parameters('resourceScopedRbac')), parameters('createStorageChildResources'))]",
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]",
-              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), parameters('blobRoleId'))]",
               "properties": {
-                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('blobRoleId'))]",
                 "principalId": "[parameters('principalId')]",
                 "principalType": "ServicePrincipal"
               },
@@ -850,9 +882,9 @@
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
-              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), variables('blobDataContributorRoleId'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), parameters('principalId'), parameters('blobRoleId'))]",
               "properties": {
-                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRoleId'))]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('blobRoleId'))]",
                 "principalId": "[parameters('principalId')]",
                 "principalType": "ServicePrincipal"
               }

@@ -10,17 +10,17 @@ done
 
 CONFIG_FILE=""
 SUBSCRIPTION_ID=""
-RESOURCE_GROUP="rg-az01-og084902-stg-cloudwiz-msp-common-01"
+RESOURCE_GROUP="rg-az01-og084902-stg-cloudwiz-msp-mail-01"
 LOCATION="koreacentral"
 LOGIC_APP_NAME="logic-az01-stg-cloudwiz-msp-mail-01"
 WORKFLOW_PLAN_NAME="wsp-az01-stg-cloudwiz-msp-mail-01"
 WORKFLOW_PLAN_SKU="WS1"
-EXISTING_PLAN_ID=""
+EXISTING_PLAN_ID="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverfarms/asp-az01-stg-cloudwiz-msp-logic-01"
 MANAGED_IDENTITY_NAME="id-az01-stg-cloudwiz-msp-mail-01"
-STORAGE_ACCOUNT=""
-KEY_VAULT=""
+STORAGE_ACCOUNT="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01"
+KEY_VAULT="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.KeyVault/vaults/kv-az01-stg-cloudwiz-msp"
 SECRET_NAME="shared-mail-relay-callback-url"
-LAW_ID=""
+LAW_ID="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.OperationalInsights/workspaces/law-az01-stg-cloudwiz-msp"
 PUBLIC_ACCESS="Disabled"
 VNET_SUBNET_ID=""
 VNET_ROUTE_ALL="false"
@@ -29,6 +29,7 @@ ENABLE_PE="true"
 MAIL_ALLOWED_SENDERS=""
 MAIL_DEFAULT_SENDER=""
 MAIL_ALLOWED_CALLERS=""
+MAIL_ACS_ENDPOINT=""
 CALLER_ENTRA_CLIENT_ID=""
 WHAT_IF_ONLY=0
 ASSIGN_RBAC=0
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+EXPLICIT_EX_PLAN=0
 [ -z "$CONFIG_FILE" ] && [ -f "$HERE/deploy.mail-logicapp.json" ] && CONFIG_FILE="$HERE/deploy.mail-logicapp.json"
 if [ -n "$CONFIG_FILE" ]; then
   eval "$("$PY_HELPER" - "$CONFIG_FILE" <<'PY'
@@ -52,28 +54,30 @@ import json, re, shlex, sys
 raw = [ln for ln in open(sys.argv[1], encoding="utf-8").splitlines() if not re.match(r"^\s*//", ln)]
 cfg = json.loads("\n".join(raw))
 s = lambda k, d="": str(cfg.get(k, d) if cfg.get(k) is not None else d)
-for k, v in {
-    "CFG_SUB": s("subscriptionId"),
-    "CFG_RG": s("resourceGroup"),
-    "CFG_LOC": s("location"),
-    "CFG_NAME": s("logicAppName"),
-    "CFG_PLAN": s("workflowPlanName"),
-    "CFG_SKU": s("workflowPlanSku"),
-    "CFG_EX_PLAN": s("existingWorkflowPlanId"),
-    "CFG_MI": s("managedIdentityName"),
-    "CFG_ST": s("storageAccount"),
-    "CFG_KV": s("keyVault"),
-    "CFG_SEC": s("callbackUrlKeyVaultSecretName"),
-    "CFG_LAW": s("logAnalyticsWorkspace"),
-    "CFG_PNA": s("logicAppPublicNetworkAccess"),
-    "CFG_VNET": s("vnetIntegrationSubnetId"),
-    "CFG_PE": s("privateEndpointSubnetId"),
-    "CFG_SENDERS": s("mailAllowedSenders"),
-    "CFG_DEF_SENDER": s("mailDefaultSender"),
-    "CFG_CALLERS": s("mailAllowedCallers"),
-    "CFG_ENTRA": s("callerEntraClientId"),
+for k, prop in {
+    "CFG_SUB": "subscriptionId",
+    "CFG_RG": "resourceGroup",
+    "CFG_LOC": "location",
+    "CFG_NAME": "logicAppName",
+    "CFG_PLAN": "workflowPlanName",
+    "CFG_SKU": "workflowPlanSku",
+    "CFG_EX_PLAN": "existingWorkflowPlanId",
+    "CFG_MI": "managedIdentityName",
+    "CFG_ST": "storageAccount",
+    "CFG_KV": "keyVault",
+    "CFG_SEC": "callbackUrlKeyVaultSecretName",
+    "CFG_LAW": "logAnalyticsWorkspace",
+    "CFG_PNA": "logicAppPublicNetworkAccess",
+    "CFG_VNET": "vnetIntegrationSubnetId",
+    "CFG_PE": "privateEndpointSubnetId",
+    "CFG_SENDERS": "mailAllowedSenders",
+    "CFG_DEF_SENDER": "mailDefaultSender",
+    "CFG_CALLERS": "mailAllowedCallers",
+    "CFG_ACS": "mailAcsEndpoint",
+    "CFG_ENTRA": "callerEntraClientId",
 }.items():
-    print(f"{k}={shlex.quote(v)}")
+    print(f"HAS_{k}={'1' if prop in cfg and cfg[prop] is not None else '0'}")
+    print(f"{k}={shlex.quote(s(prop))}")
 PY
 )"
   [ -n "$CFG_SUB" ] && SUBSCRIPTION_ID="$CFG_SUB"
@@ -82,23 +86,58 @@ PY
   [ -n "$CFG_NAME" ] && LOGIC_APP_NAME="$CFG_NAME"
   [ -n "$CFG_PLAN" ] && WORKFLOW_PLAN_NAME="$CFG_PLAN"
   [ -n "$CFG_SKU" ] && WORKFLOW_PLAN_SKU="$CFG_SKU"
-  [ -n "$CFG_EX_PLAN" ] && EXISTING_PLAN_ID="$CFG_EX_PLAN"
+  if [ "$HAS_CFG_EX_PLAN" = "1" ]; then EXISTING_PLAN_ID="$CFG_EX_PLAN"; EXPLICIT_EX_PLAN=1; fi
   [ -n "$CFG_MI" ] && MANAGED_IDENTITY_NAME="$CFG_MI"
-  [ -n "$CFG_ST" ] && STORAGE_ACCOUNT="$CFG_ST"
-  [ -n "$CFG_KV" ] && KEY_VAULT="$CFG_KV"
-  [ -n "$CFG_SEC" ] && SECRET_NAME="$CFG_SEC"
-  [ -n "$CFG_LAW" ] && LAW_ID="$CFG_LAW"
+  [ "$HAS_CFG_ST" = "1" ] && STORAGE_ACCOUNT="$CFG_ST"
+  [ "$HAS_CFG_KV" = "1" ] && KEY_VAULT="$CFG_KV"
+  [ "$HAS_CFG_SEC" = "1" ] && SECRET_NAME="$CFG_SEC"
+  [ "$HAS_CFG_LAW" = "1" ] && LAW_ID="$CFG_LAW"
   [ -n "$CFG_PNA" ] && PUBLIC_ACCESS="$CFG_PNA"
-  [ -n "$CFG_VNET" ] && VNET_SUBNET_ID="$CFG_VNET"
-  [ -n "$CFG_PE" ] && PE_SUBNET_ID="$CFG_PE"
-  [ -n "$CFG_SENDERS" ] && MAIL_ALLOWED_SENDERS="$CFG_SENDERS"
-  [ -n "$CFG_DEF_SENDER" ] && MAIL_DEFAULT_SENDER="$CFG_DEF_SENDER"
-  [ -n "$CFG_CALLERS" ] && MAIL_ALLOWED_CALLERS="$CFG_CALLERS"
-  [ -n "$CFG_ENTRA" ] && CALLER_ENTRA_CLIENT_ID="$CFG_ENTRA"
+  [ "$HAS_CFG_VNET" = "1" ] && VNET_SUBNET_ID="$CFG_VNET"
+  [ "$HAS_CFG_PE" = "1" ] && PE_SUBNET_ID="$CFG_PE"
+  [ "$HAS_CFG_SENDERS" = "1" ] && MAIL_ALLOWED_SENDERS="$CFG_SENDERS"
+  [ "$HAS_CFG_DEF_SENDER" = "1" ] && MAIL_DEFAULT_SENDER="$CFG_DEF_SENDER"
+  [ "$HAS_CFG_CALLERS" = "1" ] && MAIL_ALLOWED_CALLERS="$CFG_CALLERS"
+  [ "$HAS_CFG_ACS" = "1" ] && MAIL_ACS_ENDPOINT="$CFG_ACS"
+  [ "$HAS_CFG_ENTRA" = "1" ] && CALLER_ENTRA_CLIENT_ID="$CFG_ENTRA"
 fi
 
 [ -n "$SUBSCRIPTION_ID" ] && az account set --subscription "$SUBSCRIPTION_ID"
 CURRENT_SUB="$(az account show --query id -o tsv | tr -d '\r')"
+TENANT_ID="$(az account show --query tenantId -o tsv | tr -d '\r')"
+KT_TENANT_ID="e6c9ec09-8430-4a99-bf15-242bc089b409"
+KT_STG_CLOUDWIZ_SUB_ID="85917d52-02ad-493b-a2f7-d6180b0750aa"
+ALLOW_IP_RULES=0
+if [ "${CURRENT_SUB,,}" = "$KT_STG_CLOUDWIZ_SUB_ID" ] || [ "${TENANT_ID,,}" != "$KT_TENANT_ID" ]; then
+  ALLOW_IP_RULES=1
+fi
+
+if [[ "${RESOURCE_GROUP,,}" =~ -(common|network|ai)-[0-9]+$ ]]; then
+  echo "[ERROR] Logic App resources must be placed in a dedicated Resource Group such as 'rg-az01-og084902-stg-cloudwiz-msp-mail-01' (got '$RESOURCE_GROUP')." >&2
+  exit 1
+fi
+if [[ "${STORAGE_ACCOUNT,,}" == *"/staz01stgcloudwizmsp01" ]]; then
+  echo "[ERROR] staz01stgcloudwizmsp01 is reserved for general app data; use Logic App runtime storage 'staz01stgcloudwizmsprt01'." >&2
+  exit 1
+fi
+if [ "$PUBLIC_ACCESS" != "Disabled" ] && [ "$ALLOW_IP_RULES" -eq 0 ]; then
+  echo "[ERROR] Enabling publicNetworkAccess is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($KT_STG_CLOUDWIZ_SUB_ID)." >&2
+  exit 1
+fi
+if [ "$(az group exists -n "$RESOURCE_GROUP" 2>/dev/null | tr -d '\r')" != "true" ]; then
+  az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --tags "Application=shared-mail-relay" "HostingPlatform=logic-app-standard" -o none
+fi
+if [ -n "$EXISTING_PLAN_ID" ] && [ "$EXPLICIT_EX_PLAN" -eq 0 ] && [[ "${EXISTING_PLAN_ID,,}" != "/subscriptions/${CURRENT_SUB,,}/"* ]]; then
+  EXISTING_PLAN_ID=""
+fi
+if [ -n "$EXISTING_PLAN_ID" ]; then
+  if ! az resource show --ids "$EXISTING_PLAN_ID" --api-version 2023-12-01 -o none >/dev/null 2>&1; then
+    echo "[ERROR] Existing Workflow Plan '$EXISTING_PLAN_ID' was not found in subscription '$CURRENT_SUB'. Set existingWorkflowPlanId to \"\" to provision '$WORKFLOW_PLAN_NAME'." >&2
+    exit 1
+  fi
+  PLAN_RESERVED="$(az resource show --ids "$EXISTING_PLAN_ID" --api-version 2023-12-01 --query properties.reserved -o tsv 2>/dev/null | tr -d '\r' || true)"
+  [ "$PLAN_RESERVED" = "true" ] && EXISTING_PLAN_ID=""
+fi
 LOGIC_ARM_ID="/subscriptions/$CURRENT_SUB/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Web/sites/$LOGIC_APP_NAME"
 
 PARAM_FILE="$(mktemp)"
@@ -115,7 +154,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$PY_HELPER" - "$PARAM_FILE" "$LOCATION" "$LOGIC_APP_NAME" "$WORKFLOW_PLAN_NAME" "$WORKFLOW_PLAN_SKU" "$EXISTING_PLAN_ID" "$MANAGED_IDENTITY_NAME" "$STORAGE_ACCOUNT" "$LAW_ID" "$PUBLIC_ACCESS" "$VNET_SUBNET_ID" "$PE_SUBNET_ID" "$MAIL_ALLOWED_SENDERS" "$MAIL_DEFAULT_SENDER" "$MAIL_ALLOWED_CALLERS" "$CALLER_ENTRA_CLIENT_ID" "$ASSIGN_RBAC" <<'PY'
+"$PY_HELPER" - "$PARAM_FILE" "$LOCATION" "$LOGIC_APP_NAME" "$WORKFLOW_PLAN_NAME" "$WORKFLOW_PLAN_SKU" "$EXISTING_PLAN_ID" "$MANAGED_IDENTITY_NAME" "$STORAGE_ACCOUNT" "$LAW_ID" "$PUBLIC_ACCESS" "$VNET_SUBNET_ID" "$PE_SUBNET_ID" "$MAIL_ALLOWED_SENDERS" "$MAIL_DEFAULT_SENDER" "$MAIL_ALLOWED_CALLERS" "$MAIL_ACS_ENDPOINT" "$CALLER_ENTRA_CLIENT_ID" "$ASSIGN_RBAC" <<'PY'
 import json, sys
 a = sys.argv[1:]
 params = {
@@ -136,8 +175,9 @@ params = {
         "mailAllowedSenders": {"value": a[12]},
         "mailDefaultSender": {"value": a[13]},
         "mailAllowedCallers": {"value": a[14]},
-        "callerEntraClientId": {"value": a[15]},
-        "assignDataPlaneRbac": {"value": a[16] == "1"},
+        "mailAcsEndpoint": {"value": a[15]},
+        "callerEntraClientId": {"value": a[16]},
+        "assignDataPlaneRbac": {"value": a[17] == "1"},
     },
 }
 json.dump(params, open(a[0], "w", encoding="utf-8"))
@@ -163,6 +203,10 @@ fi
 TOK="$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv | tr -d '\r')"
 CODE="$(curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $TOK" "https://${LOGIC_APP_NAME}.scm.azurewebsites.net/api/deployments" || echo "000")"
 if [ "$CODE" != "200" ]; then
+  if [ "$ALLOW_IP_RULES" -eq 0 ]; then
+    echo "[ERROR] Cannot reach Kudu Private Endpoint for '$LOGIC_APP_NAME' from this network, and temporary SCM IP allowlisting is strictly forbidden outside sub-az01-og084902-stg-cloudwiz ($KT_STG_CLOUDWIZ_SUB_ID). Run from an internal VNet/Jumpbox." >&2
+    exit 1
+  fi
   CIP="$(curl -4 -fsS https://api.ipify.org)"
   OB="$(mktemp)"
   "$PY_HELPER" -c 'import json,sys; json.dump({"location":sys.argv[1],"properties":{"publicNetworkAccess":"Enabled","siteConfig":{"publicNetworkAccess":"Enabled","ipSecurityRestrictions":[],"ipSecurityRestrictionsDefaultAction":"Deny","scmIpSecurityRestrictions":[{"name":"temp-deployer-scm","ipAddress":f"{sys.argv[2]}/32","action":"Allow","priority":90}],"scmIpSecurityRestrictionsDefaultAction":"Deny","scmIpSecurityRestrictionsUseMain":False}}}, open(sys.argv[3],"w"))' "$LOCATION" "$CIP" "$OB"

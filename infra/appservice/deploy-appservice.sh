@@ -253,6 +253,33 @@ fi
 [ -n "$SUBSCRIPTION_ID" ] && az account set --subscription "$SUBSCRIPTION_ID"
 CURRENT_SUB="$(az account show --query id -o tsv | tr -d '\r')"
 TENANT_ID="$(az account show --query tenantId -o tsv | tr -d '\r')"
+KT_TENANT_ID="e6c9ec09-8430-4a99-bf15-242bc089b409"
+KT_STG_CLOUDWIZ_SUB_ID="85917d52-02ad-493b-a2f7-d6180b0750aa"
+ALLOW_IP_RULES=0
+if [ "${CURRENT_SUB,,}" = "$KT_STG_CLOUDWIZ_SUB_ID" ] || [ "${TENANT_ID,,}" != "$KT_TENANT_ID" ]; then
+  ALLOW_IP_RULES=1
+fi
+
+if [[ "${RESOURCE_GROUP,,}" =~ -(common|network|ai)-[0-9]+$ ]]; then
+  echo "[ERROR] Dedicated app resources must be placed in a dedicated per-app Resource Group (got shared RG '$RESOURCE_GROUP')." >&2
+  exit 1
+fi
+if [[ "${EXISTING_STORAGE_ID,,}" =~ (^|/)staz01stgcloudwizmsprt01$ ]]; then
+  echo "[ERROR] Storage Account 'staz01stgcloudwizmsprt01' is reserved exclusively for Logic App Standard runtime. Use 'staz01stgcloudwizmsp01' instead." >&2
+  exit 1
+fi
+if [[ "${EXISTING_PLAN_ID,,}" =~ (^|/)asp-az01-stg-cloudwiz-msp-logic-01$ ]]; then
+  echo "[ERROR] App Service Plan 'asp-az01-stg-cloudwiz-msp-logic-01' is reserved for Logic App Standard workflows. Use 'asp-az01-stg-cloudwiz-msp-web-01' instead." >&2
+  exit 1
+fi
+if [ -n "$ALLOWED_IP_CIDRS" ] && [ "$ALLOW_IP_RULES" -eq 0 ]; then
+  echo "[ERROR] Adding allowed IPs (allowedIpCidrs) to App Service is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($KT_STG_CLOUDWIZ_SUB_ID)." >&2
+  exit 1
+fi
+if { [ "$ASSIGN_RBAC" -eq 0 ] || [ "$SKIP_RBAC" -eq 1 ]; } && [ "$WEBAPP_PUBLIC_ACCESS" != "Disabled" ] && [ "$ALLOW_IP_RULES" -eq 0 ]; then
+  echo "[ERROR] Enabling App Service publicNetworkAccess is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($KT_STG_CLOUDWIZ_SUB_ID)." >&2
+  exit 1
+fi
 
 resolve_id() {
   local val="$1" rtype="$2"
@@ -526,6 +553,10 @@ elif [ -n "$WEBAPP_PE_IP" ]; then
 fi
 
 if [ "$DEPLOY_MODE" = "kudu_temp_scm_ip" ]; then
+  if [ "$ALLOW_IP_RULES" -eq 0 ]; then
+    echo "[ERROR] Cannot reach Kudu Private Endpoint for '$NAME' from this network, and temporary SCM IP allowlisting is strictly forbidden outside sub-az01-og084902-stg-cloudwiz ($KT_STG_CLOUDWIZ_SUB_ID). Run from an internal VNet/Jumpbox." >&2
+    exit 1
+  fi
   CALLER_IP="$(curl -4 -fsS --connect-timeout 4 --max-time 8 https://api.ipify.org || curl -4 -fsS --connect-timeout 4 --max-time 8 https://ifconfig.me/ip)"
   echo "==> Temporarily allowing deployer IP (${CALLER_IP}/32) on Kudu SCM only (DefaultAction=Deny)..."
   OPEN_BODY="$(mktemp)"

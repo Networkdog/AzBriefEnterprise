@@ -284,7 +284,30 @@ try {
   $account = Invoke-AzJson account show
   if (-not $account) { throw "Run 'az login' first." }
   $subscription = $account.id
+  $ktTenantId = 'e6c9ec09-8430-4a99-bf15-242bc089b409'
+  $ktStgCloudwizSubId = '85917d52-02ad-493b-a2f7-d6180b0750aa'
   Write-Host "    Subscription: $($account.name) ($subscription)"
+
+  if ($ResourceGroup -match '-(common|network|ai)-\d+$') {
+    throw "Dedicated app resources must be placed in a dedicated per-app Resource Group (got shared RG '$ResourceGroup')."
+  }
+  if ($StorageAccountName -match '(^|/)staz01stgcloudwizmsprt01$') {
+    throw "Storage Account 'staz01stgcloudwizmsprt01' is reserved exclusively for Logic App Standard runtime. Use shared app data Storage 'staz01stgcloudwizmsp01' instead."
+  }
+  if ($AppServicePlan -match '(^|/)asp-az01-stg-cloudwiz-msp-logic-01$') {
+    throw "App Service Plan 'asp-az01-stg-cloudwiz-msp-logic-01' is reserved for Logic App Standard workflows. Use 'asp-az01-stg-cloudwiz-msp-web-01' for Web/API apps."
+  }
+  $hasAllowedIps = (@($AllowedIpCidrs | Where-Object { $_ }).Count -gt 0)
+  $isKtTenant = ($account.tenantId -and $account.tenantId.ToLowerInvariant() -eq $ktTenantId)
+  $isKtStgCloudwiz = ($subscription.ToLowerInvariant() -eq $ktStgCloudwizSubId)
+  $isDevCiRbacMode = ([bool]$AssignRoleAssignments -and (-not $SkipRoleAssignments))
+  $allowAppServiceIpRules = $isKtStgCloudwiz -or (-not $isKtTenant)
+  if ($hasAllowedIps -and (-not $allowAppServiceIpRules)) {
+    throw "Adding allowed IPs (allowedIpCidrs) to App Service is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId). Keep webAppPublicNetworkAccess='Disabled' and allowedIpCidrs=[] in subscription '$subscription'."
+  }
+  if ((-not $isDevCiRbacMode) -and ($WebAppPublicNetworkAccess -ne 'Disabled') -and (-not $allowAppServiceIpRules)) {
+    throw "Enabling App Service publicNetworkAccess is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId). Keep webAppPublicNetworkAccess='Disabled' in subscription '$subscription'."
+  }
 
   $existingPlanId = Resolve-ResourceId $AppServicePlan 'Microsoft.Web/serverfarms' $AppServicePlanResourceGroup
   $existingMiId = Resolve-ResourceId $ExistingManagedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities' $ManagedIdentityResourceGroup
@@ -685,6 +708,10 @@ try {
 
   try {
     if (-not $PackageUri -and $deployMode -notin @('kudu_direct', 'kudu_resolve')) {
+      if (-not $allowAppServiceIpRules) {
+        $peHint = if ($webAppPeIp) { " ($webAppPeIp)" } else { '' }
+        throw "Cannot reach Kudu Private Endpoint$peHint for '$Name' from this network. Temporary SCM IP allowlisting is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId); run Deploy-AppService.ps1 from an internal VNet/Jumpbox."
+      }
       $callerPublicIp = ''
       foreach ($ipSvc in @('https://api.ipify.org', 'https://ifconfig.me/ip')) {
         $candidateIp = ((& $curlCmd -4 -fsS --connect-timeout 4 --max-time 8 $ipSvc 2>$null) -join '').Trim()
