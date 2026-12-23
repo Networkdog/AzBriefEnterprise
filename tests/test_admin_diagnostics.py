@@ -81,6 +81,8 @@ def _settings(**overrides: Any) -> Settings:
         "mail_logic_app_url": None,
         "mail_logic_app_audience": None,
         "email_sender_address": None,
+        "email_recipient_address": None,
+        "azbrief_key_vault_references": None,
         "api_key": "plain-api-key",
         "admin_password": None,
     }
@@ -205,9 +207,20 @@ def _healthy_azure() -> FakeAzure:
             404,
             headers={"x-ms-error-code": "BlobNotFound", "x-ms-request-id": "blob-req-1"},
         )
-        .on("HEAD", ADMIN_CONFIG_URL, headers={"last-modified": "Mon, 01 Jan 2026 00:00:00 GMT"})
-        .on("PUT", f"https://{BLOB_HOST}{PROBE_PATH}", 201)
-        .on("GET", f"https://{RSS_HOST}{RSS_PATH}", text="<rss></rss>")
+        .on(
+            "HEAD",
+            ADMIN_CONFIG_URL,
+            headers={
+                "last-modified": "Mon, 01 Jan 2026 00:00:00 GMT",
+                "x-ms-blob-type": "BlockBlob",
+            },
+        )
+        .on("PUT", f"https://{BLOB_HOST}{PROBE_PATH}", 201, headers={"ETag": '"0xABC"'})
+        .on(
+            "GET",
+            f"https://{RSS_HOST}{RSS_PATH}",
+            text="<rss><channel><item><title>Update</title><guid>123</guid></item></channel></rss>",
+        )
     )
 
 
@@ -313,7 +326,7 @@ class TestHealthyDeployment:
         assert admin_config.message.startswith("Readable · last modified")
         assert results["storage_write"].status == "ok"
         assert results["storage_archive"].status == "skipped"
-        assert results["key_vault_references"].status == "ok"
+        assert results["key_vault_references"].status == "skipped"
         assert results["mail_transport"].status == "skipped"
         assert results["network_rss"].status == "ok"
         assert all(result.hint == "" for result in results.values() if result.status == "ok")
@@ -430,6 +443,19 @@ class TestFoundry:
         assert results["foundry_agent"].status == "failed"
         assert "expected kind 'hosted'" in results["foundry_agent"].message
 
+    async def test_trace_marker_alone_does_not_confirm_the_hosted_contract(self):
+        azure = _healthy_azure().on(
+            "POST",
+            f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
+            json_body={
+                "status": "completed",
+                "output_text": json.dumps({"trace_id": "invalid-request", "error": "private"}),
+            },
+        )
+        report, results = await _run(_settings(), azure)
+        assert results["foundry_roundtrip"].status == "failed"
+        assert "private" not in report.model_dump_json()
+
     async def test_configured_specialists_are_checked_individually(self):
         names = {
             "foundry_coordinator_agent_name": "coord",
@@ -499,6 +525,25 @@ class TestFoundry:
 
 
 class TestStorage:
+    async def test_proxy_success_pages_do_not_confirm_blob_access(self):
+        container = f"https://{BLOB_HOST}/azbrief"
+        page = "<html>Sign in to proxy</html>"
+        azure = (
+            _healthy_azure()
+            .on("HEAD", CHECKPOINT_URL, headers={"Content-Type": "text/html"})
+            .on("GET", container, text=page)
+            .on("PUT", f"https://{BLOB_HOST}{PROBE_PATH}", text=page)
+        )
+
+        report, results = await _run(_settings(archive_blob_container_url=container), azure)
+
+        assert not report.ok
+        for probe_id in ("storage_checkpoint", "storage_archive", "storage_write"):
+            assert results[probe_id].status == "failed"
+            assert results[probe_id].status_code == 200
+            assert "proxy" in results[probe_id].hint
+        assert page not in report.model_dump_json()
+
     @pytest.mark.parametrize(
         ("code", "message", "hint"),
         [
@@ -589,6 +634,123 @@ class TestStorage:
 
 
 class TestKeyVault:
+
+    async def test_malformed_map_does_not_hide_other_diagnostics(self):
+        report, results = await _run(
+            _settings(azbrief_key_vault_references='{"API_KEY": "private"'), _healthy_azure()
+        )
+        assert results["key_vault_metadata"].status == "failed"
+        assert results["foundry_roundtrip"].status == "ok"
+        assert "private" not in report.model_dump_json()
+
+    async def test_secret_get_closes_success_stream_without_reading_it(self):
+        class SecretStream(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self):
+                pytest.fail("The diagnostic must not read the secret body")
+                yield b""
+
+            async def aclose(self):
+                self.closed = True
+
+        stream = SecretStream()
+        azure = _healthy_azure().on(
+            "GET",
+            f"https://{KV_HOST}/secrets/api-key/abc123",
+            handler=lambda _: httpx.Response(
+                200, headers={"Content-Type": "application/json; charset=utf-8"}, stream=stream
+            ),
+        )
+        reference = "@Microsoft.KeyVault(VaultName=kv-azb;SecretName=api-key;SecretVersion=abc123)"
+        _, results = await _run(
+            _settings(azbrief_key_vault_references=json.dumps({"API_KEY": reference})), azure
+        )
+        assert results["key_vault_api_key"].status == "ok"
+        assert stream.closed
+
+    @pytest.mark.parametrize("status", [200, 403])
+    async def test_resolved_setting_still_requires_live_secret_access(self, status):
+        reference = f"@Microsoft.KeyVault(SecretUri=https://{KV_HOST}/secrets/api-key/abc123)"
+        azure = _healthy_azure().on(
+            "GET",
+            f"https://{KV_HOST}/secrets/api-key/abc123",
+            status,
+            json_body=(
+                {"value": "never-show-this"}
+                if status == 200
+                else {"error": {"code": "Forbidden", "innererror": {"code": "ForbiddenByRbac"}}}
+            ),
+            headers={"x-ms-request-id": "kv-request"},
+        )
+        settings = _settings(azbrief_key_vault_references=json.dumps({"API_KEY": reference}))
+        report, results = await _run(settings, azure)
+
+        probe = results["key_vault_api_key"]
+        assert probe.status == ("ok" if status == 200 else "failed")
+        assert probe.status_code == status
+        assert probe.request_id == "kv-request"
+        assert report.ok is (status == 200)
+        assert "never-show-this" not in report.model_dump_json()
+        assert "plain-api-key" not in report.model_dump_json()
+        assert azure.find("GET", "/secrets/api-key/abc123").headers["Authorization"] == (
+            f"Bearer {SECRET_TOKEN}"
+        )
+
+    async def test_resolved_app_service_reference_is_discovered_from_arm(self):
+        site_path = (
+            f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-azb/providers/Microsoft.Web"
+            "/sites/app-azb/config/configreferences/appsettings"
+        )
+        environ = {
+            "WEBSITE_SITE_NAME": "app-azb",
+            "WEBSITE_RESOURCE_GROUP": "rg-azb",
+            "WEBSITE_OWNER_NAME": f"{SUBSCRIPTION}+rg-azb-KoreaCentralwebspace-Linux",
+        }
+        azure = (
+            _healthy_azure()
+            .on(
+                "GET",
+                f"https://management.azure.com{site_path}",
+                json_body={
+                    "value": [
+                        {
+                            "id": f"{site_path}/API_KEY",
+                            "properties": {
+                                "vaultName": "kv-azb",
+                                "secretName": "api-key",
+                                "status": "Resolved",
+                            },
+                        }
+                    ]
+                },
+            )
+            .on(
+                "GET",
+                f"https://{KV_HOST}/secrets/api-key",
+                404,
+                json_body={"error": {"code": "SecretNotFound"}},
+            )
+        )
+        report, results = await _run(_settings(), azure, environ=environ)
+        assert not report.ok
+        assert results["key_vault_api_key"].error_code == "SecretNotFound"
+        assert "App Service status Resolved" in results["key_vault_api_key"].message
+
+        azure.on("GET", f"https://management.azure.com{site_path}", 403)
+        _, results = await _run(_settings(), azure, environ=environ)
+        assert results["key_vault_app_service"].status == "warning"
+        assert results["key_vault_app_service"].status_code == 403
+
+    async def test_non_vault_reference_is_not_contacted(self):
+        azure = _healthy_azure()
+        _, results = await _run(
+            _settings(api_key="@Microsoft.KeyVault(SecretUri=https://wrong.example/secrets/s)"),
+            azure,
+        )
+        assert results["key_vault_api_key"].status == "failed"
+        assert all(request.url.host != "wrong.example" for request in azure.requests)
+
     @pytest.mark.parametrize(
         ("status", "inner", "fragment", "hint"),
         [
@@ -601,11 +763,11 @@ class TestKeyVault:
     async def test_unresolved_reference_is_explained_by_the_vault(
         self, status, inner, fragment, hint
     ):
-        body: dict[str, Any] = {"value": []}
+        body: dict[str, Any] = {"value": "hidden"}
         if inner:
             body = {"error": {"code": "Forbidden", "innererror": {"code": inner}}}
         azure = _healthy_azure().on(
-            "GET", f"https://{KV_HOST}/secrets/api-key/versions", status, json_body=body
+            "GET", f"https://{KV_HOST}/secrets/api-key", status, json_body=body
         )
         credential = FakeCredential()
 
@@ -642,7 +804,7 @@ class TestKeyVault:
                 },
             )
             .on(
-                "GET", f"https://{KV_HOST}/secrets/mail-url/versions", 403,
+                "GET", f"https://{KV_HOST}/secrets/mail-url", 403,
                 json_body={"error": {"code": "Forbidden", "innererror": {"code": "ForbiddenByRbac"}}},
             )
         )
@@ -673,7 +835,7 @@ class TestMail:
     @pytest.mark.parametrize(
         ("status", "expected", "fragment"),
         [
-            (400, "ok", "no mail was sent"),
+            (400, "failed", "HTTP 400"),
             (202, "warning", "without recipients"),
             (401, "failed", "HTTP 401"),
             (404, "failed", "HTTP 404"),
@@ -692,6 +854,7 @@ class TestMail:
         assert relay.status == expected
         assert fragment in relay.message
         assert relay.target == LOGIC_APP_HOST
+        assert results["mail_delivery"].status == "skipped"
         payload = json.loads(azure.find("POST", urlsplit(LOGIC_APP_URL).path).content)
         assert "recipients" not in payload
         assert "content" not in payload
@@ -699,6 +862,132 @@ class TestMail:
         assert "SECRETSIG" not in dumped
         assert "sig=" not in dumped
         assert "/api/send-mail" not in dumped
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ({"error": {"code": "TriggerInputSchemaMismatch"}}, "ok"),
+            ({"status": "rejected", "reason": "secret text", "runId": "relay-123"}, "failed"),
+            ({"error": {"code": "BadRequest", "message": "secret text"}}, "failed"),
+        ],
+    )
+    async def test_only_trigger_schema_errors_confirm_reachability(self, body, expected):
+        azure = _healthy_azure().on("POST", LOGIC_APP_URL, 400, json_body=body)
+        report, results = await _run(
+            _settings(
+                mail_enabled=True,
+                mail_logic_app_url=LOGIC_APP_URL,
+                email_recipient_address="operator@example.org",
+            ),
+            azure,
+        )
+        trigger = results["mail_logic_app"]
+        assert trigger.status == expected
+        if body.get("status") == "rejected":
+            assert "MAIL_ALLOWED_CALLERS" in trigger.hint
+            assert trigger.request_id == "relay-123"
+        assert results["mail_delivery"].status == "skipped"
+        assert "secret text" not in report.model_dump_json()
+        assert "operator@example.org" not in report.model_dump_json()
+        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 1
+
+    @pytest.mark.parametrize(
+        ("status", "state", "expected"),
+        [
+            (202, "accepted", "ok"),
+            (202, "", "warning"),
+            (400, "rejected", "failed"),
+            (502, "failed", "failed"),
+        ],
+    )
+    async def test_real_send_is_opt_in_and_separate_from_trigger(self, status, state, expected):
+        def relay(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            if "recipients" not in body:
+                return httpx.Response(400, json={"error": {"code": "TriggerInputSchemaMismatch"}})
+            assert request.headers["x-caller-app"] == body["callerApp"] == "azbrief"
+            assert request.headers["x-azbrief-message-id"] == body["messageId"]
+            assert request.headers["Authorization"] == f"Bearer {SECRET_TOKEN}"
+            assert body["recipients"] == {"to": [{"address": "operator@example.org"}]}
+            assert body["content"]["subject"] and body["content"]["plainText"]
+            assert "senderAddress" not in body
+            return httpx.Response(
+                status,
+                json={
+                    "status": state,
+                    "messageId": body["messageId"],
+                    "backend": "office365",
+                    "runId": "run-42",
+                    "connectorStatusCode": 403,
+                    "reason": "private explanation",
+                },
+            )
+
+        azure = _healthy_azure().on("POST", LOGIC_APP_URL, handler=relay)
+        report, results = await _run(
+            _settings(
+                mail_enabled=True,
+                mail_logic_app_url=LOGIC_APP_URL,
+                mail_logic_app_audience="api://relay",
+                email_recipient_address="operator@example.org",
+            ),
+            azure,
+            send_test_email=True,
+        )
+        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 2
+        assert results["mail_logic_app"].status == "ok"
+        delivery = results["mail_delivery"]
+        assert delivery.status == expected
+        assert delivery.status_code == status
+        assert delivery.request_id == "run-42"
+        if status == 502:
+            assert "403" in delivery.message
+        if status == 400:
+            assert "MAIL_DEFAULT_SENDER" in delivery.hint
+        for sensitive in ("SECRETSIG", "operator@example.org", "private explanation", SECRET_TOKEN):
+            assert sensitive not in report.model_dump_json()
+
+    @pytest.mark.parametrize("recipient", [None, "a@co.com;b@co.com", "invalid", "a@host"])
+    async def test_no_test_submission_without_one_configured_recipient(self, recipient):
+        azure = _healthy_azure().on(
+            "POST", LOGIC_APP_URL, 400, json_body={"error": {"code": "TriggerInputSchemaMismatch"}}
+        )
+        _, results = await _run(
+            _settings(
+                mail_enabled=True,
+                mail_logic_app_url=LOGIC_APP_URL,
+                email_recipient_address=recipient,
+            ),
+            azure,
+            send_test_email=True,
+        )
+        assert results["mail_delivery"].status == "failed"
+        assert "EMAIL_RECIPIENT_ADDRESS" in results["mail_delivery"].hint
+        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 1
+
+    async def test_invalid_callback_does_not_abort_other_checks(self):
+        report, results = await _run(
+            _settings(mail_enabled=True, mail_logic_app_url="https://[bad?sig=PRIVATE"),
+            _healthy_azure(),
+        )
+        assert results["mail_logic_app"].status == "failed"
+        assert results["storage_write"].status == "ok"
+        assert "PRIVATE" not in report.model_dump_json()
+
+    async def test_rejected_trigger_stops_even_an_explicit_test(self):
+        azure = _healthy_azure().on("POST", LOGIC_APP_URL, 400, json_body={"status": "rejected"})
+        _, results = await _run(
+            _settings(
+                mail_enabled=True,
+                mail_logic_app_url=LOGIC_APP_URL,
+                email_recipient_address="operator@example.org",
+            ),
+            azure,
+            send_test_email=True,
+        )
+        assert results["mail_logic_app"].status == "failed"
+        assert results["mail_delivery"].status == "skipped"
+        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 1
 
     async def test_invalid_signature_hint_names_the_sig(self):
         azure = _healthy_azure().on("POST", LOGIC_APP_URL, 401, json_body={})
@@ -712,7 +1001,7 @@ class TestMail:
     async def test_unresolved_logic_app_reference_is_not_called(self):
         reference = f"@Microsoft.KeyVault(SecretUri=https://{KV_HOST}/secrets/mail-url)"
         azure = _healthy_azure().on(
-            "GET", f"https://{KV_HOST}/secrets/mail-url/versions", 403,
+            "GET", f"https://{KV_HOST}/secrets/mail-url", 403,
             json_body={"error": {"code": "Forbidden"}},
         )
 
@@ -798,10 +1087,16 @@ class TestIdentityAndRunner:
         assert results["network_rss"].status == "failed"
         assert "NAT gateway" in results["network_rss"].hint
 
+    async def test_successful_proxy_page_is_not_a_working_rss_feed(self):
+        azure = _healthy_azure().on("GET", f"https://{RSS_HOST}{RSS_PATH}", text="<html/>")
+        _, results = await _run(_settings(), azure)
+        assert results["network_rss"].status == "warning"
+        assert results["network_rss"].status_code == 200
+
     async def test_report_never_contains_tokens_or_secret_values(self):
         credential = FakeCredential(tokens={GRAPH_SCOPE: _jwt({"roles": []})})
         azure = _healthy_azure().on(
-            "GET", f"https://{KV_HOST}/secrets/api-key/versions", 403,
+            "GET", f"https://{KV_HOST}/secrets/api-key", 403,
             json_body={"error": {"code": "Forbidden"}},
         )
 
@@ -883,14 +1178,18 @@ class TestDiagnosticsRoute:
         assert response.status_code == 409
         assert response.json()["detail"] == "Diagnostics are already running."
 
-    def test_report_is_returned_as_json(self, client, monkeypatch):
+    @pytest.mark.parametrize(
+        "body", [None, {}, {"send_test_email": False}, {"send_test_email": True}]
+    )
+    def test_report_is_returned_as_json(self, client, monkeypatch, body):
         from datetime import datetime, timezone
 
         from src.admin.diagnostics import DiagnosticGroup
 
         self._configure(monkeypatch, ADMIN_UI_ENABLED="true", ADMIN_REQUIRE_AUTH="false")
 
-        async def fake_run() -> DiagnosticsReport:
+        async def fake_run(*, send_test_email: bool) -> DiagnosticsReport:
+            assert send_test_email is bool(body and body["send_test_email"])
             result = DiagnosticResult(
                 id="foundry_agent",
                 group="foundry",
@@ -916,12 +1215,29 @@ class TestDiagnosticsRoute:
         monkeypatch.setattr("src.admin.router.diagnostics_running", lambda: False)
         monkeypatch.setattr("src.admin.router.run_admin_diagnostics", fake_run)
 
-        response = client.post("/api/admin/diagnostics")
+        response = client.post("/api/admin/diagnostics", json=body)
 
         assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is False
-        assert body["groups"][0]["results"][0]["hint"] == HINT_FOUNDRY_RBAC
+        report = response.json()
+        assert report["ok"] is False
+        assert report["groups"][0]["results"][0]["hint"] == HINT_FOUNDRY_RBAC
+
+    @pytest.mark.parametrize(
+        ("body", "headers", "expected"),
+        [
+            ({"send_test_email": "true"}, {}, 422),
+            ({"send_test_email": 1}, {}, 422),
+            ({"send_test_email": True, "recipient": "other@example.org"}, {}, 422),
+            ({"send_test_email": True}, {"Origin": "https://other.example.org"}, 403),
+        ],
+    )
+    def test_rejects_unsafe_submission_options(self, client, monkeypatch, body, headers, expected):
+        self._configure(monkeypatch, ADMIN_UI_ENABLED="true", ADMIN_REQUIRE_AUTH="false")
+        monkeypatch.setattr(
+            "src.admin.router.run_admin_diagnostics", lambda **_: pytest.fail("unexpected probe")
+        )
+        response = client.post("/api/admin/diagnostics", json=body, headers=headers)
+        assert response.status_code == expected
 
     def test_page_exposes_the_diagnostics_command(self):
         from src.admin.page import render_admin_page

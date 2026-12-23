@@ -923,8 +923,8 @@ configuration row shows the location the store actually uses. When `ADMIN_CONFIG
 empty, that is `state/admin-config.json` next to the checkpoint blob, or
 `state/automatic-run-state.json` in environment-only mode.
 
-These rows prove only that the settings are present. A deployment can show every row as ready
-while a manual run still fails on RBAC, networking, or a Key Vault reference. **Run diagnostics**
+**Passed** describes a configuration check, not a live service guarantee. Even if all rows pass,
+a manual run can still fail on RBAC, networking, or a Key Vault reference. **Run diagnostics**
 (`POST /api/admin/diagnostics`) calls each dependency with the web app's own managed identity, the
 same path a manual run uses. It returns one result per probe with the HTTP status, error code,
 request ID, elapsed time, and a remediation hint.
@@ -934,19 +934,29 @@ request ID, elapsed time, and a remediation hint.
 | Managed identity | Credential construction; one token per configured audience (Foundry, Storage, Key Vault, Graph, ARM, Logic App) | `AZURE_CLIENT_ID` is not a user-assigned identity attached to the site, or the tenant is wrong |
 | Microsoft Foundry | Hosted Agent definition and version; specialist Prompt Agents when the web app names them; Responses round trip | Missing `Foundry User`/`Azure AI User` (403), wrong Agent name, disabled or inactive version, Hosted container or roster startup failure |
 | Storage Account | Checkpoint and Admin configuration blob reads; write to `state/diagnostics-probe.json`; Archive container listing | Missing Blob data role vs. storage firewall (`AuthorizationFailure`/`AuthorizationSourceIPMismatch`), missing container, private DNS failure |
-| Key Vault references | Every unresolved `@Microsoft.KeyVault(...)` app setting: the secret's version list (never its value) plus the App Service reference status | Missing `Key Vault Secrets User`, vault firewall, missing secret, stale cached reference |
-| Mail delivery | Logic App relay call or the Graph `Mail.Send` role in the token | Invalid or expired SAS signature (401/404), missing `Mail.Send` |
-| Outbound network | Azure Update RSS feed | Egress blocked through VNet integration |
+| Key Vault access | Secret GET for each known reference, including resolved settings and pinned versions; the app closes successful responses without reading their bodies | Missing `Key Vault Secrets User`, vault firewall, missing secret or version, unresolved reference |
+| Mail delivery | Logic App trigger and optional submission, or the Graph `Mail.Send` role in the token | Callback, caller/sender policy, connector or permission errors |
+| Outbound network | Fetch and parse the Azure Update RSS feed | Blocked egress, empty feed or unexpected proxy response |
 
-The probes are safe to run in production:
+The results distinguish failed, warning and skipped checks. Skipped checks are **not verified**.
+If a manual run still fails, open **Manual runs → View → Issues** for the affected update, stage
+and correlation IDs. The diagnostics do not run a full analysis or test the Hosted Agent's own
+permissions to read tenant resources.
 
-- **Round trip:** sends a deliberately invalid contract request with `store=false`. A `failed`
-  reply with trace ID `invalid-request` proves that the Hosted container started and parsed the
-  contract without making a model call.
-- **Logic App:** posts only `callerApp` and `messageId`, so the workflow schema rejects it with
-  400 and sends no mail. A 2xx means the schema accepted an incomplete payload and is reported as a
-  warning.
-- **Storage write:** overwrites a single fixed blob.
+- **Foundry:** the `store=false` round trip can start billed compute. It expects a completed
+  Responses call containing the specific `invalid-request` contract rejection, not a model call.
+- **Key Vault:** the App Service template sets `AZBRIEF_KEY_VAULT_REFERENCES` to a JSON map of
+  setting names to references, never secret values. With an older deployment the app tries to
+  discover references through ARM. If this is denied, redeploy the updated template rather than
+  assuming the vault is reachable. No target means no vault test.
+- **Logic App:** by default the app sends no mail. Only HTTP 400 with `TriggerInputSchemaMismatch`
+  confirms the trigger rejected the incomplete probe as expected. **Send one test email via Logic
+  App** (`{"send_test_email":true}`) submits one message after this check passes, without retries,
+  only to the single configured `EMAIL_RECIPIENT_ADDRESS`. No subscriber list or user-entered
+  address is used. A matching `202 accepted` confirms submission, not inbox delivery. Check workflow
+  history before repeating an inconclusive test. Direct Graph mode never sends a test message.
+- **Storage:** checks Blob properties, the listing XML and the write receipt (`201` with an ETag).
+  An HTTP 200 proxy page is not a pass. Only the fixed diagnostic blob is overwritten.
 - **Limits:** each probe times out after 20 seconds (150 seconds for the round trip). Only one
   diagnostic run executes at a time; a concurrent request gets 409.
 
@@ -1393,7 +1403,7 @@ their purpose is documented only here.
 | Web app startup fails with Hosted Agent configuration error | `FOUNDRY_HOSTED_AGENT_NAME` or project endpoint is missing | Deploy the Hosted Agent, then set both exact values; there is no local analyzer fallback |
 | Hosted Agent returns no completed response | Agent version, dedicated identity RBAC, network, or specialist Prompt Agent dependency failed | Run the roster `--check`, inspect `azd ai agent show`/monitor, and grant the Hosted identity the required roles |
 | `azd ai agent eval generate` returns `Data generation is not supported in this region` | Foundry evaluation data generation is unavailable in Korea Central | Use a supported evaluation region or register an existing dataset; the Hosted runtime is unaffected |
-| Manual runs fail although every Configuration Status row is ready | Configuration Status checks only that settings are present; RBAC, network, or Key Vault references fail at call time | Select **Run diagnostics** under Admin > Overview and follow the hint on each failed probe |
+| Manual runs fail although every Configuration Status row passed | A setting can exist while the app lacks access to the resource | Select **Run diagnostics** under Admin > Overview, then compare the results with **Manual runs → View → Issues** |
 | Resource Graph specialist is unavailable | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME` points to a missing Agent/version | Fix and provision that Agent; Hosted analysis fails closed instead of routing KQL to a general-purpose fallback |
 | Billing evidence returns 403 or no visible accounts | Hosted Agent identity lacks billing-scope access, or the account type does not expose the requested profile operation | Grant Billing Reader at the relevant billing account and preserve unsupported account types as explicit gaps |
 | The scheduled digest never starts | The WebJob is missing, Always On is off, or `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` is set | Check the Admin readiness checklist, then redeploy the package; the WebJob ships inside the same zip as the web app |

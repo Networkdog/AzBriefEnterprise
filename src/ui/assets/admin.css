@@ -307,7 +307,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
 .check-value code { color: var(--ink); }
 .readiness-summary.warn { border-left-color: var(--warning); background: var(--warning-soft); }
 .diagnostics-surface { margin: 16px 0 0; }
-.diagnostics-note { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.5; }
+.diagnostics-note { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.5;
+  overflow-wrap: anywhere; }
+.diagnostics-surface .inline-check { margin: 10px 0 4px; }
 .diagnostics-results { margin-top: 16px; min-width: 0; }
 .diagnostics-results[hidden] { display: none; }
 .diagnostics-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -333,7 +335,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
   border: 1px solid currentColor; border-radius: var(--radius-sm); font-size: 10px;
   font-weight: 800; text-align: center; text-transform: uppercase; white-space: nowrap; }
 .diag-ok { color: var(--success); }
-.diag-warning { color: var(--warning); }
+.diag-warning, .diag-partial { color: var(--warning); }
 .diag-failed { color: var(--danger); }
 .diag-skipped { color: var(--muted); }
 .empty { color: var(--muted); }

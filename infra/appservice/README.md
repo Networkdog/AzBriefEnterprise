@@ -25,6 +25,15 @@ This directory supports two operational deployment tracks:
 
 ---
 
+## Verifying the deployed configuration
+
+Use **Admin → Overview → Run diagnostics** from the deployed site. `main.bicep` derives
+`AZBRIEF_KEY_VAULT_REFERENCES` from the same reference strings as the app settings. Never put
+secret values in this map. A code-only upgrade of an older site relies on ARM reference discovery;
+if the identity cannot read the site configuration, redeploy the current template. A site without
+vault references needs no extra role. The optional Logic App submission test requires one
+`emailRecipientAddress` (`EMAIL_RECIPIENT_ADDRESS`); the default diagnostic sends no mail.
+
 ## Track 1: Developer Azure Subscription via GitHub Actions
 
 1. Bootstrap OIDC and GitHub Actions repository variables once (`./scripts/setup_github_actions.ps1 -ApplyGitHubVariables`).

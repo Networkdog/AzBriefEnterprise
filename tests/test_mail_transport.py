@@ -339,6 +339,18 @@ class TestEmailServiceDelivery:
 
 
 class TestLogicAppMailTransport:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sender", [None, ""])
+    async def test_relay_uses_its_default_sender_when_unset(self, monkeypatch, sender):
+        def accept(request: httpx.Request) -> httpx.Response:
+            assert "senderAddress" not in json.loads(request.content)
+            return httpx.Response(202)
+
+        _patch_client(monkeypatch, accept)
+        relay = LogicAppMailTransport("https://logic.azurewebsites.net/api/send-mail")
+        await relay.send({**MESSAGE, "senderAddress": sender})
+
     def test_rejects_non_https_or_unresolved_keyvault_reference(self):
         with pytest.raises(ValueError):
             LogicAppMailTransport("http://logic.azurewebsites.net/api/send-mail")

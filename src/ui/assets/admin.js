@@ -3,6 +3,7 @@ const text = (v) => (v === null || v === undefined || v === '') ? '—' : String
 let timeBasis = 'local';
 let activeRunDetail = null;
 let lastDiagnostics = null;
+let mailTestAvailable = false;
 
 async function api(path, options) {
   const res = await fetch(path, Object.assign({credentials: 'same-origin'}, options || {}));
@@ -500,11 +501,20 @@ async function loadStatus() {
     const count = document.createElement('div'); count.className = 'summary-count';
     count.textContent = data.ready + ' / ' + data.total;
     const copy = document.createElement('div'); copy.className = 'summary-copy';
-    copy.textContent = data.ok ? 'All components are ready.' : 'Some components need attention.';
+    copy.textContent = data.ok
+      ? 'Configuration checks passed. Run diagnostics below to verify connectivity.'
+      : 'Review the settings marked Attention, then run diagnostics below.';
     summary.append(count, copy);
     setPanelCaption(
-      'status', data.ready + ' / ' + data.total + ' ready · ' + (data.ok ? 'No action needed' : 'Attention required')
+      'status', data.ready + ' / ' + data.total + ' configuration checks passed'
     );
+    const testMail = $('diagnostics-send-email');
+    mailTestAvailable = data.mail_test_available === true;
+    testMail.disabled = !mailTestAvailable || $('status-diagnose').disabled;
+    if (!mailTestAvailable) testMail.checked = false;
+    $('diagnostics-email-note').textContent = mailTestAvailable
+      ? 'Only the configured default recipient will receive a test. Check the inbox to confirm delivery.'
+      : 'Requires an enabled Logic App relay and one default recipient (EMAIL_RECIPIENT_ADDRESS).';
 
     const sections = $('status-sections'); sections.replaceChildren();
     data.sections.forEach((sectionData) => {
@@ -518,17 +528,15 @@ async function loadStatus() {
         const name = document.createElement('div'); name.className = 'check-name';
         name.textContent = checkData.name;
         const state = document.createElement('div'); state.className = 'check-state';
-        state.textContent = checkData.ok ? 'Ready' : 'Attention';
+        state.textContent = checkData.ok ? 'Passed' : 'Attention';
         const detail = document.createElement('div'); detail.className = 'check-detail';
         detail.textContent = checkData.detail;
         head.append(name, state); check.append(head, detail);
-        if (checkData.value) {
-          const value = document.createElement('div'); value.className = 'check-value';
-          const label = document.createElement('span'); label.className = 'check-value-label';
-          label.textContent = 'Value';
-          const content = document.createElement('code'); content.textContent = checkData.value;
-          value.append(label, content); check.appendChild(value);
-        }
+        const value = document.createElement('div'); value.className = 'check-value';
+        const label = document.createElement('span'); label.className = 'check-value-label';
+        label.textContent = 'Value';
+        const content = document.createElement('code'); content.textContent = checkData.value || 'Not set';
+        value.append(label, content); check.appendChild(value);
         if (!checkData.ok && checkData.action) {
           const action = document.createElement('div'); action.className = 'check-action';
           action.textContent = 'Action: ' + checkData.action; check.appendChild(action);
@@ -547,7 +555,7 @@ $('status-refresh').addEventListener('click', async () => {
   }
 });
 
-const DIAGNOSTIC_STATES = {ok: 'OK', warning: 'Warning', failed: 'Failed', skipped: 'Skipped'};
+const DIAGNOSTIC_STATES = {ok: 'OK', warning: 'Warning', failed: 'Failed', skipped: 'Skipped', partial: 'Partial'};
 
 function diagnosticBadge(status) {
   const badge = document.createElement('span');
@@ -570,7 +578,8 @@ function renderDiagnosticResult(result) {
   }
   if (result.hint) {
     const hint = document.createElement('p'); hint.className = 'diag-result-hint';
-    hint.textContent = 'Fix: ' + result.hint; item.appendChild(hint);
+    hint.textContent = (result.status === 'failed' ? 'Fix: ' : 'Next: ') + result.hint;
+    item.appendChild(hint);
   }
   const meta = document.createElement('dl'); meta.className = 'run-issue-meta diag-result-meta';
   [
@@ -591,13 +600,13 @@ function renderDiagnostics(report) {
   lastDiagnostics = report;
   const counts = report.counts || {};
   const summary = $('diagnostics-summary'); summary.replaceChildren();
-  summary.className = 'readiness-summary ' + (report.ok ? (counts.warning ? 'warn' : 'ok') : 'bad');
+  summary.className = 'readiness-summary ' + (report.ok ? (counts.warning || counts.skipped ? 'warn' : 'ok') : 'bad');
   const count = document.createElement('div'); count.className = 'summary-count';
   count.textContent = (counts.failed || 0) + ' failed';
   const copy = document.createElement('div'); copy.className = 'summary-copy';
   copy.textContent = [
     (counts.ok || 0) + ' OK', (counts.warning || 0) + ' warning', (counts.skipped || 0) + ' skipped'
-  ].join(' · ') + (report.ok ? '' : ' · Fix the failed checks below before the next run.');
+  ].join(' · ') + ' · For analysis errors, open Manual runs → View → Issues.';
   summary.append(count, copy);
   $('diagnostics-meta').textContent = 'Checked ' + displayedDateTime(report.checked_at)
     + ' · ' + (Math.round((report.duration_ms || 0) / 100) / 10) + ' s';
@@ -607,7 +616,8 @@ function renderDiagnostics(report) {
     section.className = 'diag-group diag-group-' + group.status;
     const heading = document.createElement('h4'); heading.className = 'diag-group-head';
     const title = document.createElement('span'); title.textContent = group.title;
-    heading.append(title, diagnosticBadge(group.status));
+    const partial = group.status === 'ok' && group.results.some(result => result.status === 'skipped');
+    heading.append(title, diagnosticBadge(partial ? 'partial' : group.status));
     const list = document.createElement('ul'); list.className = 'diag-result-list';
     (group.results || []).forEach((result) => list.appendChild(renderDiagnosticResult(result)));
     section.append(heading, list); groups.appendChild(section);
@@ -617,16 +627,26 @@ function renderDiagnostics(report) {
 
 $('status-diagnose').addEventListener('click', async () => {
   const button = $('status-diagnose'); const message = $('diagnostics-msg');
-  button.disabled = true;
-  message.textContent = 'Running live diagnostics… this can take up to two minutes.';
+  const testMail = $('diagnostics-send-email');
+  const sendTestEmail = !testMail.disabled && testMail.checked;
+  testMail.checked = false;
+  button.disabled = true; testMail.disabled = true;
+  lastDiagnostics = null; $('diagnostics-results').hidden = true;
+  message.textContent = 'Running live diagnostics… this may take several minutes.';
   try {
-    const report = await api('/api/admin/diagnostics', {method: 'POST'});
+    const report = await api('/api/admin/diagnostics', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({send_test_email: sendTestEmail})
+    });
     renderDiagnostics(report);
-    message.textContent = report.ok ? 'Diagnostics finished. No blocking failure found.'
-      : 'Diagnostics found ' + ((report.counts || {}).failed || 0) + ' failure(s).';
+    message.textContent = 'Diagnostics finished. Review the results below.';
   } catch (e) {
-    message.textContent = 'Diagnostics could not run: ' + e.message;
-  } finally { button.disabled = false; }
+    message.textContent = 'Diagnostics could not finish: ' + e.message
+      + (sendTestEmail ? ' Check Logic App run history before sending again.' : '');
+  } finally {
+    button.disabled = false;
+    testMail.disabled = !mailTestAvailable;
+  }
 });
 
 async function loadRuns() {

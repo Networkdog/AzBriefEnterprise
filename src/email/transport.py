@@ -42,6 +42,29 @@ class MailTransportError(Exception):
         return self.status_code in _TRANSIENT_STATUS_CODES
 
 
+async def post_logic_app_request(
+    client: httpx.AsyncClient,
+    callback_url: str,
+    message: dict[str, Any],
+    token: Optional[str],
+    caller_app: str = "azbrief",
+) -> httpx.Response:
+    """Use the same relay request contract for production mail and Admin diagnostics."""
+    caller = str(message.get("callerApp") or caller_app)
+    headers = {
+        "Content-Type": "application/json",
+        "x-azbrief-message-id": message["messageId"],
+        "x-caller-app": caller,
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = {**message, "callerApp": caller}
+    # 발신자를 생략해야 릴레이가 기본 주소를 사용합니다. JSON null은 스키마에서 거부합니다.
+    if not (body.get("senderAddress") or "").strip():
+        body.pop("senderAddress", None)
+    return await client.post(callback_url, json=body, headers=headers)
+
+
 class LogicAppMailTransport:
     """Submit mail to a shared Logic App Standard HTTP request trigger."""
 
@@ -116,24 +139,16 @@ class LogicAppMailTransport:
             raise MailTransportError("Mail subject and body must be non-empty", 400)
 
         message_id = str(message.get("messageId") or uuid.uuid4().hex)
-        caller = str(message.get("callerApp") or self._caller_app)
-        headers = {
-            "Content-Type": "application/json",
-            "x-azbrief-message-id": message_id,
-            "x-caller-app": caller,
-        }
         token = await self._bearer_token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-
-        body = {
-            **message,
-            "callerApp": caller,
-            "messageId": message_id,
-        }
         try:
             async with httpx.AsyncClient(timeout=self._timeout_s) as client:
-                response = await client.post(self._callback_url, json=body, headers=headers)
+                response = await post_logic_app_request(
+                    client,
+                    self._callback_url,
+                    {**message, "messageId": message_id},
+                    token,
+                    self._caller_app,
+                )
         except httpx.HTTPError as exc:
             # httpx exception text can embed the request URL containing the SAS signature.
             raise MailTransportError(
@@ -148,7 +163,7 @@ class LogicAppMailTransport:
         logger.info(
             "mail_workflow_accepted",
             message_id=message_id,
-            caller_app=caller,
+            caller_app=message.get("callerApp") or self._caller_app,
             host=self.host,
             recipient_count=total_recipients,
         )

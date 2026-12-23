@@ -416,7 +416,7 @@ class TestAdminPage:
         assert 'id="status-summary"' in html
         assert 'id="status-sections"' in html
         assert 'id="status-refresh"' in html
-        assert "checkData.ok ? 'Ready' : 'Attention'" in html
+        assert "checkData.ok ? 'Passed' : 'Attention'" in html
         assert "checkData.action" in html
         assert "innerHTML" not in html
 

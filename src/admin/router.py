@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from structlog import get_logger
 
 from src.admin.auth import AdminPrincipal, extract_principal, require_admin
-from src.ui.auth import sign_in_redirect_url
 from src.admin.configuration import (
     AdminConfigurationEntryExistsError,
     AdminConfigurationEntryNotFoundError,
@@ -33,6 +32,7 @@ from src.archive.models import ArchiveSource
 from src.config import Subscriber, get_settings
 from src.orchestrator import RunSelection, get_run_store, parse_iso_utc, start_run
 from src.services.admin_config import AdminConfigConflictError, AdminConfigNotConfiguredError
+from src.ui.auth import enforce_same_origin_mutation, sign_in_redirect_url
 
 logger = get_logger()
 
@@ -111,6 +111,13 @@ class StartRunRequest(BaseModel):
         if self.mode == "update_url":
             return RunSelection(mode=self.mode, update_url=self.update_url)
         return RunSelection()
+
+
+class DiagnosticsRequest(BaseModel):
+    """Only the operator may opt in to one fixed-recipient relay submission."""
+
+    model_config = ConfigDict(extra="forbid")
+    send_test_email: bool = Field(default=False, strict=True)
 
 
 class SubscriberRequest(BaseModel):
@@ -324,15 +331,20 @@ async def admin_status(_: AdminPrincipal = Depends(require_admin)) -> dict:
 
 
 @router.post("/api/admin/diagnostics")
-async def admin_diagnostics(principal: AdminPrincipal = Depends(require_admin)) -> dict:
+async def admin_diagnostics(
+    request: Request,
+    options: Optional[DiagnosticsRequest] = None,
+    _: AdminPrincipal = Depends(require_admin),
+) -> dict:
     """Run live connectivity probes against every dependency a run needs."""
+    enforce_same_origin_mutation(request)
     if diagnostics_running():
         raise HTTPException(status_code=409, detail="Diagnostics are already running.")
-    logger.info("admin_diagnostics_started", principal=principal.display)
-    report = await run_admin_diagnostics()
+    send_test_email = options.send_test_email if options else False
+    logger.info("admin_diagnostics_started", send_test_email=send_test_email)
+    report = await run_admin_diagnostics(send_test_email=send_test_email)
     logger.info(
         "admin_diagnostics_reported",
-        principal=principal.display,
         ok=report.ok,
         failed=report.counts.get("failed", 0),
         warning=report.counts.get("warning", 0),

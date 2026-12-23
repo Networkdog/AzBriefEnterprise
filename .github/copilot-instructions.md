@@ -284,12 +284,16 @@ Admin **Configuration Status** checks (`src/admin/readiness.py`) prove presence 
 a safe `value` (names, versions, IDs, `safe_url()` without user info/query/SAS, Logic App host
 only, `secret_state()` for secrets). Live verification is `POST /api/admin/diagnostics`
 (`src/admin/diagnostics.py`): per-audience managed-identity tokens, Foundry Agent/version/
-contract round trip, Storage read/write/list, Key Vault reference versions, Logic App/Graph mail,
-and RSS egress, each with an HTTP status, error code, request ID, and fix hint. Probes must stay
-side-effect free: the round trip sends an invalid contract with `store=false` and expects
-`trace_id="invalid-request"` (no model call), the Logic App probe sends a schema-rejected payload
-(no mail), writes touch only `state/diagnostics-probe.json`, and Key Vault probes never read a
-secret value. One diagnostics run at a time (409). Both readiness and diagnostics resolve the
+contract round trip, Storage read/write/list, Key Vault secret GET, Logic App/Graph mail,
+and RSS parsing, with HTTP status, error code, request ID, and fix hints. Verify the complete
+`invalid-request` rejection (`store=false`, no model call). Validate Blob properties, listing XML
+and `201` with ETag, not HTTP success alone. Storage writes touch only `state/diagnostics-probe.json`.
+`AZBRIEF_KEY_VAULT_REFERENCES` contains references only; fall back
+to ARM discovery for older deployments. Never consume successful secret GET bodies or mark a
+missing target as verified. Only `400 TriggerInputSchemaMismatch` passes the mail trigger check.
+Default to no mail; only explicit `send_test_email=true` can submit one Logic App message to a
+single `EMAIL_RECIPIENT_ADDRESS`, without retries. Track submission separately from delivery.
+One diagnostics run at a time (409). Both readiness and diagnostics resolve the
 Admin configuration store through `resolve_admin_config_location()`, never the raw setting.
 
 **Mail.** `EmailService` supports two enterprise transports (`src/email/transport.py`):

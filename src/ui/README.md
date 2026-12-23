@@ -21,6 +21,9 @@ HTML 문서 구조, CSS 스타일시트, 브라우저 JavaScript를 Python 라�
 
 ## 아키텍처 불변 조건
 
+- **Admin 진단**: Overview에서 설정 검사와 실연결 결과를 구분합니다. 테스트 메일은 서버가
+  `mail_test_available=true`를 반환할 때만 선택할 수 있고, 진단을 시작할 때 선택을 해제합니다.
+  트리거와 발송 결과는 별도 행에 표시하고, 새 검사 중에는 이전 결과를 숨깁니다.
 - **코어 역참조 금지**: `src/agent/`, `src/rss/`, `src/services/`, `src/i18n/`은 `src/ui/`를 절대 import하지 않습니다 (`tests/test_architecture_boundaries.py`가 AST로 검증).
 - **기능 간 결합 금지**: `src/admin/`, `src/archive/`의 `page.py`는 80줄 이하의 얇은 어댑터로 유지하며, 서로의 `auth.py`나 `page.py`를 참조하지 않고 `src/ui/`만 사용합니다.
 - **폐쇄망·CSP 호환**: 외부 JS 번들러나 외부 CDN 스크립트/웹폰트를 쓰지 않으며(`font-src 'self'`), 요청별 CSP `nonce`로 인라인 `<style>`/`<script>`를 바인딩합니다.

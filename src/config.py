@@ -134,6 +134,10 @@ class Settings(BaseSettings):
         default=None,
         description="Explicit User-Assigned Managed Identity ARM resource ID",
     )
+    azbrief_key_vault_references: Optional[str] = Field(
+        default=None,
+        description="Diagnostic JSON map of app setting names to Key Vault references, never values.",
+    )
     azure_tenant_id: str = Field(..., description="Azure Tenant ID")
     azure_subscription_id: Optional[str] = Field(
         default=None,

@@ -14,6 +14,31 @@ async function checkControlSurfaces(page, baseUrl = 'http://127.0.0.1:8765') {
     await page.goto(baseUrl + '/admin');
     await readyAdmin();
     assert(await page.locator('section.panel:visible').count() === 1, 'Admin shows one workspace section');
+    assert((await page.locator('.shell-profile').textContent()) === 'SYNTHETIC PREVIEW',
+      'Run diagnostics tests only on the synthetic preview');
+    const testMail = page.locator('#diagnostics-send-email');
+    const diagnose = page.locator('#status-diagnose');
+    assert(await page.locator('#status-sections .check-value code').count() ===
+      await page.locator('#status-sections .check').count(), 'All settings show a value');
+    assert(!(await testMail.isChecked()) && await testMail.isEnabled(), 'Test email is opt-in');
+    await diagnose.click();
+    await page.locator('#diagnostics-results').waitFor();
+    const diagnostics = page.locator('#diagnostics-groups');
+    assert((await diagnostics.innerText()).includes('ForbiddenByRbac') &&
+      (await diagnostics.innerText()).includes('Key Vault Secrets User'), 'Vault failure includes cause and fix');
+    assert((await diagnostics.innerText()).includes('TriggerInputSchemaMismatch') &&
+      (await diagnostics.locator('.diag-result-skipped').innerText()).includes('Not tested'),
+      'A reachable trigger does not prove mail submission');
+    await testMail.check();
+    await diagnose.click();
+    await diagnostics.getByText('Synthetic workflow failure', {exact:false}).waitFor();
+    assert(!(await testMail.isChecked()) && (await diagnostics.innerText()).includes('run-mail-1'),
+      'Opt-in test shows backend failure and resets the checkbox');
+    for (const width of [320,390,768,1440]) {
+      await page.setViewportSize({width,height:900});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+        'Diagnostics fit width ' + width);
+    }
     await page.locator('[data-section="subscriber"]').click();
     await page.locator('#subs-search').fill('security');
     assert(await page.locator('#subs [data-table-row]:visible').count() === 1, 'Subscriber search filters visible rows');

@@ -902,8 +902,8 @@ query string, SAS token을 지웁니다. Secret 값은 표시하지 않고 `Conf
 쓰는 위치가 나옵니다. `ADMIN_CONFIG_BLOB_URL`이 비어 있으면 checkpoint blob 옆의
 `state/admin-config.json`, 환경 전용 mode에서는 `state/automatic-run-state.json`입니다.
 
-이 행들은 설정이 존재하는지만 확인합니다. 그래서 모든 행이 준비 완료여도 RBAC, 네트워크, Key Vault
-참조 문제로 수동 실행이 실패할 수 있습니다. **Run diagnostics**(`POST /api/admin/diagnostics`)는
+**Passed**는 설정 검사를 통과했다는 뜻이며, 실제 연결을 보장하지 않습니다. 모든 행이 통과해도
+권한, 네트워크, Key Vault 참조 문제로 수동 실행이 실패할 수 있습니다. **Run diagnostics**(`POST /api/admin/diagnostics`)는
 수동 실행과 같은 경로로, 웹앱의 managed identity를 사용해 각 의존 서비스를 실제로 호출합니다. 결과는
 probe마다 HTTP 상태, 오류 코드, request ID, 소요 시간, 조치 방법을 담습니다.
 
@@ -912,18 +912,29 @@ probe마다 HTTP 상태, 오류 코드, request ID, 소요 시간, 조치 방법
 | Managed identity | Credential 생성, 설정된 audience(Foundry, Storage, Key Vault, Graph, ARM, Logic App)별 token 발급 | `AZURE_CLIENT_ID`가 사이트에 연결된 user-assigned identity가 아니거나 tenant가 다름 |
 | Microsoft Foundry | Hosted Agent 정의와 버전, 웹앱에 이름이 설정된 specialist Prompt Agent, Responses 왕복 호출 | `Foundry User`/`Azure AI User` 누락(403), 잘못된 Agent 이름, 비활성 버전, Hosted container 또는 roster 시작 실패 |
 | Storage Account | Checkpoint·Admin 구성 blob 읽기, `state/diagnostics-probe.json` 쓰기, Archive container 목록 조회 | Blob data role 누락과 storage firewall(`AuthorizationFailure`/`AuthorizationSourceIPMismatch`) 구분, container 없음, private DNS 실패 |
-| Key Vault 참조 | 해석되지 않은 모든 `@Microsoft.KeyVault(...)` app setting의 secret 버전 목록(값은 읽지 않음)과 App Service 참조 상태 | `Key Vault Secrets User` 누락, vault firewall, secret 없음, 캐시된 참조 미갱신 |
-| 메일 발송 | Logic App relay 호출 또는 Graph token의 `Mail.Send` role | SAS 서명 오류·만료(401/404), `Mail.Send` 누락 |
-| Outbound 네트워크 | Azure Update RSS feed | VNet integration 경로의 egress 차단 |
+| Key Vault 접근 | 이미 해석된 참조도 포함해 각 비밀에 GET 요청을 보냅니다. 지정한 버전이 있으면 그대로 사용하고 성공 응답 본문은 읽지 않습니다. | `Key Vault Secrets User` 누락, 방화벽 차단, 비밀 또는 버전 누락, 미해결 참조 |
+| 메일 발송 | Logic App 트리거와 선택한 경우의 메일 제출 결과, 또는 Graph 토큰의 `Mail.Send` 역할 | 콜백, 호출자·발신자 정책, 커넥터 또는 권한 오류 |
+| 아웃바운드 네트워크 | Azure Update RSS 피드 조회 및 파싱 | 인터넷 연결 차단, 빈 피드, 예기치 않은 프록시 응답 |
 
-운영 환경에서 실행해도 안전합니다.
+실패와 경고, 건너뛴 검사를 구분합니다. **Skipped는 정상으로 확인한 항목이 아닙니다.**
+수동 실행이 계속 실패하면 **Manual runs → View → Issues**에서 해당 업데이트, 실패 단계와 추적 ID를
+확인하세요. 진단만으로는 전체 분석이나 Hosted Agent 자체의 테넌트 리소스 조회 권한을 검증하지 않습니다.
 
-- **왕복 호출:** 계약에 맞지 않는 요청을 `store=false`로 일부러 보냅니다. Trace ID가
-  `invalid-request`인 `failed` 응답이 오면 Hosted container가 시작되어 계약을 해석했다는 뜻입니다.
-  Model은 호출하지 않습니다.
-- **Logic App:** `callerApp`과 `messageId`만 보내므로 workflow schema가 400으로 거부하고 메일은
-  나가지 않습니다. 2xx가 오면 schema가 불완전한 payload를 받아들인 것이므로 경고로 표시합니다.
-- **Storage 쓰기:** 고정된 blob 하나만 덮어씁니다.
+- **Foundry:** `store=false`로 요청하면 유료 컴퓨팅이 시작될 수 있습니다. 모델을 호출하지 않고
+  Responses 요청이 완료되어 `invalid-request`에 해당하는 계약 오류를 정확히 반환하는지 확인합니다.
+- **Key Vault:** App Service 템플릿이 `AZBRIEF_KEY_VAULT_REFERENCES`에 설정 이름과 참조 경로를
+  JSON으로 저장합니다. 비밀값은 넣지 않습니다. 기존 배포에 이 설정이 없으면 ARM에서 참조를
+  조회합니다. 권한 부족으로 조회하지 못하면 정상으로 간주하지 말고 새 템플릿을 배포하세요.
+  대상을 찾지 못하면 Vault 검사를 건너뜁니다.
+- **Logic App:** 기본 진단은 메일을 보내지 않습니다. 트리거가 불완전한 요청을 HTTP 400과
+  `TriggerInputSchemaMismatch`로 거부할 때만 이 검사를 통과합니다. **Send one test email via
+  Logic App**(`{"send_test_email":true}`)을 선택하면 트리거 검사 통과 후 `EMAIL_RECIPIENT_ADDRESS`에
+  설정된 한 주소로만 한 통을 제출합니다. 구독자 목록이나 임의 주소를 사용하지 않고 재시도하지
+  않습니다. 요청과 일치하는 `202 accepted`는 제출 수락을 뜻하며, 도착 여부는 받은편지함에서
+  확인하세요. 결과가 불분명하면 다시 보내기 전에 워크플로 실행 기록을 확인하세요. Graph 직접
+  발송 모드에서는 테스트 메일을 보내지 않습니다.
+- **Storage:** Blob 속성, 목록 XML, 쓰기 응답(`201`과 ETag)을 확인합니다. 프록시가 HTTP 200으로
+  페이지를 반환해도 정상으로 판정하지 않습니다. 진단용으로 지정한 Blob 하나만 덮어씁니다.
 - **제한:** Probe마다 20초(왕복 호출은 150초) 뒤에 timeout됩니다. 진단은 한 번에 하나만 실행하며,
   실행 중에 들어온 요청은 409를 받습니다.
 
@@ -1416,7 +1427,7 @@ README를 추가하면 현재 `.gitignore` 정책에 따라 추적되지 않거�
 | 웹앱 시작 시 Hosted Agent 구성 오류 | `FOUNDRY_HOSTED_AGENT_NAME` 또는 project endpoint 누락 | Hosted Agent를 배포하고 두 값을 정확히 설정. 로컬 analyzer fallback은 없음 |
 | Hosted Agent가 completed response를 반환하지 않음 | Agent version, 전용 identity RBAC, network 또는 specialist Prompt Agent dependency 실패 | Roster `--check` 실행, `azd ai agent show`/monitor 확인, Hosted identity에 필요한 역할 부여 |
 | `azd ai agent eval generate`가 `Data generation is not supported in this region` 반환 | Korea Central에서 Foundry 평가 데이터 생성을 지원하지 않음 | 지원하는 평가 region을 사용하거나 기존 dataset 등록. Hosted runtime에는 영향 없음 |
-| Configuration Status는 모두 준비 완료인데 수동 실행이 실패 | Configuration Status는 설정이 있는지만 확인하고, RBAC·네트워크·Key Vault 참조 오류는 실제 호출 시점에 드러남 | Admin > Overview에서 **Run diagnostics**를 실행하고 실패한 probe의 조치 방법을 따름 |
+| Configuration Status를 모두 통과했는데 수동 실행 실패 | 설정이 있어도 앱에 리소스 접근 권한이 없을 수 있음 | Admin > Overview에서 **Run diagnostics**를 실행하고 **Manual runs → View → Issues**와 대조 |
 | Resource Graph specialist 사용 불가 | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME`이 없는 Agent/version을 가리킴 | 해당 Agent를 수정해 provisioning. Hosted 분석은 KQL을 범용 fallback으로 보내지 않고 fail closed함 |
 | Billing 근거가 403을 반환하거나 account가 보이지 않음 | Hosted Agent identity에 billing 범위 접근 권한이 없거나 account 유형에서 해당 profile 작업을 제공하지 않음 | 관련 billing account에 Billing Reader를 부여하고 지원하지 않는 account 유형은 명시적인 gap으로 유지 |
 | 예약 digest가 시작되지 않음 | WebJob이 없거나 Always On이 꺼짐, 또는 `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` 설정 | Admin readiness를 확인하고 패키지를 다시 배포. WebJob은 웹앱과 같은 zip에 포함됨 |

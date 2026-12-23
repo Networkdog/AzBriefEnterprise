@@ -15,6 +15,7 @@ from structlog import get_logger
 
 from scripts.preview_email import build_demo_items
 from src.admin.page import render_admin_page
+from src.admin.router import DiagnosticsRequest
 from src.archive.models import (
     ArchiveAnalysisResultV1,
     ArchiveDocumentV1,
@@ -79,11 +80,12 @@ def _matches(document: ArchiveDocumentV1, query: ArchiveQuery) -> bool:
     return not (query.analyzed_before and document.analyzed_at > query.analyzed_before)
 
 
-def _synthetic_diagnostics() -> dict:
+def _synthetic_diagnostics(send_test_email: bool = False) -> dict:
     """Return a mixed live-diagnostics report so every result state renders."""
     from src.admin.diagnostics import (
         GROUP_TITLES,
         HINT_FOUNDRY_RBAC,
+        HINT_KV_RBAC,
         HINT_STORAGE_NETWORK,
         DiagnosticGroup,
         DiagnosticResult,
@@ -101,22 +103,30 @@ def _synthetic_diagnostics() -> dict:
         ("foundry", "foundry_agent", "Hosted Agent definition", "failed", foundry,
          "Foundry denied access to agent 'azbrief-analysis-hosted'.", HINT_FOUNDRY_RBAC,
          403, "PermissionDenied", "6b1f0c2e-8d4a-4b7e-9f3c-1a2b3c4d5e6f", 286),
-        ("foundry", "foundry_roundtrip", "Hosted Agent round trip", "skipped", foundry,
-         "Skipped because the Hosted Agent definition could not be read.", "", None, "",
-         "", None),
+        ("foundry", "foundry_roundtrip", "Hosted Agent round trip", "failed", foundry,
+         "HTTP 403 (PermissionDenied)", HINT_FOUNDRY_RBAC, 403, "PermissionDenied",
+         "req-hosted-1", 135),
         ("storage", "storage_checkpoint", "Digest checkpoint blob", "ok", blob,
          "Reachable; the blob is created after the first scheduled digest.", "", 404,
          "BlobNotFound", "", 74),
         ("storage", "storage_archive", "Archive container", "failed", blob,
          "The storage account rejected the request.", HINT_STORAGE_NETWORK, 403,
          "AuthorizationFailure", "a1b2c3d4-0000-4000-8000-000000000001", 61),
-        ("key_vault", "key_vault_references", "Key Vault references", "ok", "",
-         "All Key Vault references resolved.", "", None, "", "", None),
-        ("mail", "mail_logic_app", "Logic App mail relay", "warning",
+        ("key_vault", "key_vault_api_key", "API_KEY reference", "failed",
+         "kv-azbrief.vault.azure.net/secrets/api-key",
+         "The identity lacks secret read permission.", HINT_KV_RBAC, 403,
+         "ForbiddenByRbac", "req-vault-1", 75),
+        ("mail", "mail_logic_app", "Logic App trigger", "ok",
          "contoso-mail.azurewebsites.net",
-         "The relay accepted a schema-invalid probe; check the trigger schema.",
-         "Restore the relay's request schema so malformed requests are rejected.", 202, "",
-         "", 512),
+         "Trigger reached. It rejected the missing mail fields as expected.",
+         "", 400, "TriggerInputSchemaMismatch", "req-trigger-1", 512),
+        ("mail", "mail_delivery", "Test email submission",
+         "failed" if send_test_email else "skipped", "contoso-mail.azurewebsites.net",
+         "Synthetic workflow failure: mail backend HTTP 403." if send_test_email
+         else "Not tested. Trigger validation does not verify sender policy or delivery.",
+         "Check the Office 365 connection." if send_test_email else "Select Send one test email.",
+         502 if send_test_email else None, "", "run-mail-1" if send_test_email else "",
+         614 if send_test_email else None),
         ("network", "network_rss", "Azure Update RSS feed", "ok", "www.microsoft.com",
          "Feed reachable.", "", 200, "", "", 233),
     ]
@@ -338,7 +348,7 @@ def create_app() -> FastAPI:
                 },
                 "Access & evidence": {
                     "Entra identity": "user-assigned 3f2a…9c1d",
-                    "Resource Graph": "tenant scope",
+                    "Key Vault bindings": "kv-azbrief.vault.azure.net · API_KEY",
                     "Azure API": "Hosted Agent identity",
                 },
                 "Delivery & storage": {
@@ -357,6 +367,7 @@ def create_app() -> FastAPI:
                 "ok": True,
                 "ready": 12,
                 "total": 12,
+                "mail_test_available": True,
                 "sections": [
                     {
                         "title": title,
@@ -393,8 +404,8 @@ def create_app() -> FastAPI:
         return result
 
     @app.post("/api/admin/diagnostics")
-    async def diagnostics_preview():
-        return _synthetic_diagnostics()
+    async def diagnostics_preview(options: DiagnosticsRequest | None = None):
+        return _synthetic_diagnostics(send_test_email=bool(options and options.send_test_email))
 
     @app.api_route("/api/admin/{area}", methods=["POST"])
     @app.api_route("/api/admin/{area}/{identifier:path}", methods=["PUT", "DELETE"])

@@ -55,7 +55,9 @@ __WEB_ICONS__
       <div id="status-sections"></div>
       <div class="diagnostics-surface action-surface" aria-labelledby="diagnostics-title">
         <div class="subsection-heading"><h3 id="diagnostics-title">Live connectivity diagnostics</h3></div>
-        <p class="diagnostics-note">Configuration status checks that values are present. Diagnostics call Foundry, Storage, Key Vault, the mail relay, and the Azure Updates feed with the app's managed identity and report the exact failure. A run takes up to about two minutes. The Hosted Agent round trip starts billed Foundry compute but makes no model call, and no email is sent.</p>
+        <p class="diagnostics-note">Check Foundry, Storage, Key Vault, mail and RSS from this app. This may take several minutes, start billed Hosted Agent compute and overwrite the diagnostics probe blob. No model call or email by default.</p>
+        <label class="inline-check"><input id="diagnostics-send-email" type="checkbox" autocomplete="off" disabled aria-describedby="diagnostics-email-note">Send one test email via Logic App</label>
+        <p class="diagnostics-note" id="diagnostics-email-note">Requires an enabled Logic App relay and one default recipient (EMAIL_RECIPIENT_ADDRESS).</p>
         <div class="action-row">
           <span id="diagnostics-msg" class="msg" role="status"></span>
           <button id="status-diagnose" type="button">Run diagnostics</button>

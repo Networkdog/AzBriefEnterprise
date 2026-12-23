@@ -3,7 +3,7 @@
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `email`
 
 `AnalysisResult`를 이메일 client에서 읽을 수 있는 **HTML과 plain text로 결정론적으로 렌더링**하고
-Managed Identity로 **Microsoft Graph `sendMail`** REST API를 직접 호출해 전달합니다. 분석 판단은 이 계층에서 바꾸지 않습니다.
+공유 Logic App 또는 Managed Identity 기반 **Microsoft Graph `sendMail`**로 전달합니다. 분석 판단은 이 계층에서 바꾸지 않습니다.
 
 ## 파일
 
@@ -11,7 +11,7 @@ Managed Identity로 **Microsoft Graph `sendMail`** REST API를 직접 호출해 
 |---|---|
 | [templates.py](templates.py) | 제한된 Markdown 변환, 공통 문서·section formatter, `EMAIL_COLORS` / `FONT_SIZE_PX`, responsive HTML |
 | [`service.py`](service.py) | 단건/digest 조립, subscriber 전송, console fallback |
-| [`transport.py`](transport.py) | `GraphMailTransport`: Managed Identity 토큰(`https://graph.microsoft.com/.default`)으로 `/v1.0/users/{sender}/sendMail` 직접 호출 |
+| [`transport.py`](transport.py) | `LogicAppMailTransport`: 공유 릴레이에 제출. `GraphMailTransport`: Managed Identity로 `/v1.0/users/{sender}/sendMail` 직접 호출 |
 | [`__init__.py`](__init__.py) | package 표시 |
 
 ## 렌더링 흐름
@@ -21,9 +21,14 @@ AnalysisResult + AzureUpdate
   -> section formatters
   -> HTML_EMAIL_TEMPLATE / HTML_DIGEST_TEMPLATE (shared document shell)
   -> independent plain-text body
-  -> GraphMailTransport -> Microsoft Graph sendMail (Managed Identity)
+  -> LogicAppMailTransport when MAIL_LOGIC_APP_URL is configured
+  -> otherwise GraphMailTransport -> Microsoft Graph sendMail (Managed Identity)
   -> console fallback when MAIL_ENABLED=false
 ```
+
+운영 발송과 Admin의 Logic App 진단은 `post_logic_app_request()`로 호출자, 메시지 ID와 인증 헤더를
+같은 방식으로 전송합니다. 발신자가 비어 있으면 `senderAddress`를 생략해 워크플로 기본값을 사용합니다.
+진단은 기본적으로 수신자나 본문을 전달하지 않으며, 명시적인 테스트 발송에는 재시도를 적용하지 않습니다.
 
 두 template은 `_EMAIL_DOCUMENT_START` / `_EMAIL_DOCUMENT_END`를 공유합니다.
 `format_email_masthead_html()`, `format_report_header_html()`, `format_email_section_html()`,

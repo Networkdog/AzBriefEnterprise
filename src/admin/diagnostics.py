@@ -1,7 +1,7 @@
 """Live, on-demand connectivity diagnostics for the Admin console.
 
 ``src.admin.readiness`` only proves that settings are *present*. A deployment can
-show every readiness check as Ready while a Manual Run still fails because the
+pass every configuration check while a Manual Run still fails because the
 managed identity lacks a role, a private endpoint or DNS zone is missing, a Key
 Vault reference never resolved, or the Hosted Agent container cannot start.
 
@@ -17,11 +17,10 @@ actionable hint:
   construction end to end.
 * **Storage** - checkpoint / Admin configuration blob reads, Archive container
   listing, and one write of the fixed ``state/diagnostics-probe.json`` blob.
-* **Key Vault** - every app setting that is still a literal
-  ``@Microsoft.KeyVault(...)`` reference, with the vault's own answer.
-* **Mail** - a schema-invalid POST to the Logic App relay (schema validation
-  rejects it with HTTP 400, so nothing is sent), or the Graph ``Mail.Send``
-  application role inside the managed identity token.
+* **Key Vault** - GET access to each referenced secret, including already
+  resolved settings. Successful response bodies are not consumed.
+* **Mail** - Logic App trigger validation and an independently opted-in test
+  submission, or the Graph ``Mail.Send`` application role in the identity token.
 * **Network** - outbound access to the Azure Update RSS feed.
 
 Results never contain tokens, SAS signatures, secret values, or full callback
@@ -36,17 +35,21 @@ import json
 import os
 import re
 import time
+import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Literal, Mapping, Optional
 from urllib.parse import quote, urlsplit
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from structlog import get_logger
 
 from src.agent.hosted_client import extract_response_text, hosted_agent_responses_endpoint
+from src.agent.hosted_contract import HostedAgentResponse
 from src.config import Settings, get_settings
-from src.rss.parser import AZURE_UPDATE_RSS_URL
+from src.email.transport import post_logic_app_request
+from src.rss.parser import AZURE_UPDATE_RSS_URL, AzureUpdateParser
 from src.services.admin_config import resolve_admin_config_location
 from src.services.blob_client import (
     BLOB_API_VERSION,
@@ -80,9 +83,11 @@ _SAFE_CODE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 _QUERY_LIKE = re.compile(r"\?\S*")
 _URL_LIKE = re.compile(r"https?://\S+")
-_KV_SECRET_URI = re.compile(r"SecretUri\s*=\s*([^;)\s]+)", re.IGNORECASE)
-_KV_VAULT_NAME = re.compile(r"VaultName\s*=\s*([^;)\s]+)", re.IGNORECASE)
-_KV_SECRET_NAME = re.compile(r"SecretName\s*=\s*([^;)\s]+)", re.IGNORECASE)
+_KV_URL = re.compile(
+    r"https://([a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net)/secrets/"
+    r"([a-z0-9-]{1,127})(?:/([a-z0-9-]{1,64}))?/?",
+    re.IGNORECASE | re.ASCII,
+)
 _DNS_MARKERS = (
     "name or service not known",
     "nodename nor servname",
@@ -91,17 +96,17 @@ _DNS_MARKERS = (
     "temporary failure in name resolution",
     "name resolution",
 )
-_KNOWN_SECRET_SETTINGS = (
-    ("API_KEY", "api_key"),
-    ("MAIL_LOGIC_APP_URL", "mail_logic_app_url"),
-    ("ADMIN_PASSWORD", "admin_password"),
-)
+_KNOWN_SECRET_SETTINGS = {
+    "API_KEY": "api_key",
+    "MAIL_LOGIC_APP_URL": "mail_logic_app_url",
+    "ADMIN_PASSWORD": "admin_password",
+}
 
 GROUP_TITLES = {
     "identity": "Managed identity",
     "foundry": "Microsoft Foundry",
     "storage": "Storage Account",
-    "key_vault": "Key Vault references",
+    "key_vault": "Key Vault access",
     "mail": "Mail delivery",
     "network": "Outbound network",
 }
@@ -112,11 +117,11 @@ HINT_FOUNDRY_RBAC = (
     "user-assigned managed identity, then retry after role propagation (up to 10 min)."
 )
 HINT_STORAGE_RBAC = (
-    "Grant 'Storage Blob Data Contributor' on the 'azbrief' container (or account) "
+    "Grant 'Storage Blob Data Contributor' on the 'azbrief' container "
     "to the web app's user-assigned managed identity."
 )
 HINT_STORAGE_NETWORK = (
-    "The storage firewall rejected this app. Allow the VNet integration subnet or "
+    "Verify the storage firewall allows the VNet integration subnet or "
     "use the blob private endpoint with the privatelink.blob.core.windows.net DNS zone "
     "linked to the VNet, and keep vnetRouteAllEnabled=true."
 )
@@ -206,7 +211,7 @@ def json_error_code(response: httpx.Response) -> str:
     """Return the innermost safe ``error.code`` from a JSON error body."""
     try:
         payload = response.json()
-    except Exception:
+    except ValueError:
         return ""
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
@@ -226,26 +231,97 @@ def blob_error_code(response: httpx.Response) -> str:
     return match.group(1) if match else ""
 
 
-def parse_keyvault_reference(raw: str) -> tuple[str, str]:
-    """Return ``(vault_host, secret_name)`` from an App Service Key Vault reference.
+def url_host(raw: Optional[str]) -> str:
+    """Return a display-safe host even when a dependency has malformed settings."""
+    if not raw:
+        return ""
+    if is_unresolved_keyvault_reference(raw):
+        return "Key Vault reference (unresolved)"
+    try:
+        return urlsplit(raw.strip()).hostname or "Invalid URL"
+    except ValueError:
+        return "Invalid URL"
 
-    Supports both ``SecretUri=https://<vault>/secrets/<name>[/<version>]`` and
-    ``VaultName=<vault>;SecretName=<name>`` forms. Returns empty strings when the
-    reference cannot be parsed.
-    """
-    uri_match = _KV_SECRET_URI.search(raw or "")
-    if uri_match:
-        parts = urlsplit(uri_match.group(1))
-        segments = [segment for segment in parts.path.split("/") if segment]
-        if parts.scheme == "https" and parts.hostname and len(segments) >= 2:
-            if segments[0].casefold() == "secrets":
-                return parts.hostname.lower(), segments[1]
+
+def valid_relay_url(raw: str) -> bool:
+    """Require an HTTPS relay without embedded credentials or a fragment."""
+    try:
+        parts = urlsplit(raw)
+        return bool(
+            parts.scheme == "https"
+            and parts.hostname
+            and parts.username is None
+            and not parts.fragment
+            and parts.port in (None, 443)
+        )
+    except ValueError:
+        return False
+
+
+def _vault_secret_url(raw: str) -> str:
+    """Validate the data-plane destination before sending a Key Vault token."""
+    raw = raw.strip()
+    if not is_unresolved_keyvault_reference(raw) or not raw.endswith(")"):
+        return ""
+    fields: dict[str, str] = {}
+    for part in raw.split("(", 1)[1][:-1].strip().rstrip(";").split(";"):
+        key, _, value = part.partition("=")
+        key = key.strip().casefold()
+        if not value.strip() or key in fields:
+            return ""
+        fields[key] = value.strip()
+    if fields.keys() == {"secreturi"}:
+        url = fields["secreturi"]
+    elif fields.keys() in (
+        {"vaultname", "secretname"},
+        {"vaultname", "secretname", "secretversion"},
+    ):
+        url = f"https://{fields['vaultname']}.vault.azure.net/secrets/{fields['secretname']}"
+        if "secretversion" in fields:
+            url += f"/{fields['secretversion']}"
+    else:
+        return ""
+    match = _KV_URL.fullmatch(url)
+    if not match:
+        return ""
+    host, name, pinned = match.groups()
+    return f"https://{host.lower()}/secrets/{name}" + (f"/{pinned}" if pinned else "")
+
+
+def parse_keyvault_reference(raw: str) -> tuple[str, str]:
+    """Return only the validated vault host and secret name for display."""
+    url = _vault_secret_url(raw)
+    if not url:
         return "", ""
-    vault_match = _KV_VAULT_NAME.search(raw or "")
-    secret_match = _KV_SECRET_NAME.search(raw or "")
-    if vault_match and secret_match:
-        return f"{vault_match.group(1).lower()}.vault.azure.net", secret_match.group(1)
-    return "", ""
+    parts = urlsplit(url)
+    return parts.hostname or "", parts.path.split("/")[2]
+
+
+def deployment_vault_references(settings: Settings) -> dict[str, str]:
+    """Read the non-secret binding map retained after App Service resolution."""
+    bindings = json.loads(settings.azbrief_key_vault_references or "{}")
+    if not isinstance(bindings, dict) or any(
+        not _SAFE_CODE.fullmatch(key) or not isinstance(value, str)
+        for key, value in bindings.items()
+    ):
+        raise ValueError("Invalid Key Vault reference map")
+    return {name: raw for name, raw in bindings.items() if raw}
+
+
+def has_test_recipient(settings: Settings) -> bool:
+    """Allow just one deployment-defined mailbox, never a list or user input."""
+    recipient = (settings.email_recipient_address or "").strip()
+    local, _, domain = recipient.partition("@")
+    return bool(
+        len(recipient) <= 254
+        and len(local) <= 64
+        and re.fullmatch(r"[\w+%'-]+(?:\.[\w+%'-]+)*", local, re.ASCII)
+        and "." in domain
+        and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label, re.ASCII)
+            for label in domain.lower().split(".")
+        )
+    )
 
 
 def token_roles(token: str) -> list[str]:
@@ -324,6 +400,7 @@ class AdminDiagnostics:
         environ: Optional[Mapping[str, str]] = None,
         probe_timeout_s: float = DEFAULT_PROBE_TIMEOUT_S,
         roundtrip_timeout_s: float = DEFAULT_ROUNDTRIP_TIMEOUT_S,
+        send_test_email: bool = False,
     ) -> None:
         self.settings = settings or get_settings()
         self._credential_factory = credential_factory
@@ -331,6 +408,11 @@ class AdminDiagnostics:
         self._environ = environ if environ is not None else os.environ
         self._probe_timeout_s = probe_timeout_s
         self._roundtrip_timeout_s = roundtrip_timeout_s
+        self._send_test_email = send_test_email
+        try:
+            self._bindings: Optional[dict[str, str]] = deployment_vault_references(self.settings)
+        except ValueError:
+            self._bindings = None
         self._tokens: dict[str, str] = {}
         self._token_errors: dict[str, str] = {}
 
@@ -342,7 +424,7 @@ class AdminDiagnostics:
         for name, value in self._environ.items():
             if is_unresolved_keyvault_reference(value):
                 found[name] = value
-        for setting_name, field_name in _KNOWN_SECRET_SETTINGS:
+        for setting_name, field_name in _KNOWN_SECRET_SETTINGS.items():
             value = getattr(self.settings, field_name, None)
             if is_unresolved_keyvault_reference(value) and setting_name not in found:
                 found[setting_name] = str(value)
@@ -392,9 +474,10 @@ class AdminDiagnostics:
             or settings.archive_blob_container_url
         ):
             scopes["storage"] = ("Azure Storage", STORAGE_SCOPE)
-        if references:
+        discover = bool(self._app_service_site() and not settings.azbrief_key_vault_references)
+        if references or self._bindings or discover:
             scopes["key_vault"] = ("Azure Key Vault", KEY_VAULT_SCOPE)
-            if self._app_service_site():
+            if discover or (references and self._app_service_site()):
                 scopes["arm"] = ("Azure Resource Manager", ARM_SCOPE)
         mode = self._mail_mode()
         audience = (settings.mail_logic_app_audience or "").strip().rstrip("/")
@@ -431,7 +514,7 @@ class AdminDiagnostics:
 
                 credential = get_azure_credential()
         except Exception as exc:
-            message = f"Credential could not be created ({type(exc).__name__}): {safe_text(exc)}"
+            message = f"Credential could not be created ({type(exc).__name__})"
             for key in scopes:
                 self._token_errors[key] = message
             return [
@@ -451,20 +534,21 @@ class AdminDiagnostics:
 
         async def acquire(key: str, label: str, scope: str) -> DiagnosticResult:
             started = time.monotonic()
+            audience = label if key == "logic_app" else scope
             try:
                 token = await asyncio.wait_for(
                     asyncio.to_thread(credential.get_token, scope), self._probe_timeout_s
                 )
             except Exception as exc:
-                message = f"Token request failed ({type(exc).__name__}): {safe_text(exc)}"
+                message = f"Token request failed ({type(exc).__name__})"
                 self._token_errors[key] = message
                 return _result(
                     f"identity_{key}",
                     "identity",
                     f"Token: {label}",
-                    "failed",
+                    "warning" if key == "arm" else "failed",
                     message,
-                    target=f"{target} · {scope}",
+                    target=f"{target} · {audience}",
                     hint=(
                         "Verify AZURE_CLIENT_ID matches a user-assigned identity attached to "
                         "this web app and that AZURE_TENANT_ID is the identity's tenant."
@@ -480,7 +564,7 @@ class AdminDiagnostics:
                 f"Token: {label}",
                 "ok",
                 f"Token acquired (valid for {remaining} min)" if remaining > 0 else "Token acquired",
-                target=f"{target} · {scope}",
+                target=f"{target} · {audience}",
                 started=started,
             )
 
@@ -559,16 +643,20 @@ class AdminDiagnostics:
                 f"kind {kind}" if kind else "",
                 f"latest version {latest_version}" if latest_version else "",
             )
-            if kind and kind != "hosted":
+            if kind != "hosted":
                 results.append(
                     _result(
                         "foundry_agent",
                         "foundry",
                         "Hosted Agent definition",
                         "failed",
-                        f"{message}; expected kind 'hosted'.",
+                        (
+                            f"{message}; expected kind 'hosted'."
+                            if kind
+                            else "The response did not identify a Hosted Agent."
+                        ),
                         target=target,
-                        hint="FOUNDRY_HOSTED_AGENT_NAME points to a non-hosted agent.",
+                        hint="Verify FOUNDRY_PROJECT_ENDPOINT and FOUNDRY_HOSTED_AGENT_NAME.",
                         response=response,
                         request_id=_request_id(response),
                         started=started,
@@ -637,7 +725,7 @@ class AdminDiagnostics:
             )
         elif status in (424, 500, 502, 503):
             hint = (
-                "The Hosted Agent container failed to start or crashed. Open the agent's "
+                "Check for startup failures or crashes. Open the agent's "
                 "container logs in the Foundry portal and confirm the AZBRIEF_PROMPT_* "
                 "specialist roster and model settings on the agent version."
             )
@@ -724,7 +812,7 @@ class AdminDiagnostics:
             error = version_payload.get("error")
             detail = ""
             if isinstance(error, dict):
-                detail = safe_code(error.get("code")) or safe_text(error.get("message"), 160)
+                detail = safe_code(error.get("code"))
             return _result(
                 "foundry_version",
                 "foundry",
@@ -853,7 +941,7 @@ class AdminDiagnostics:
         except ValueError:
             payload = {}
         runtime_failure_hint = (
-            "The container started but the analysis runtime failed. Check the Hosted Agent "
+            "Check the Hosted Agent "
             "container logs and that the agent version sets all five distinct "
             "AZBRIEF_PROMPT_* specialist names and their models exist."
         )
@@ -883,10 +971,17 @@ class AdminDiagnostics:
             ]
         text = extract_response_text(payload) if isinstance(payload, dict) else ""
         try:
-            wire = json.loads(text) if text else {}
-        except ValueError:
-            wire = {}
-        if isinstance(wire, dict) and wire.get("trace_id") == INVALID_REQUEST_TRACE_ID:
+            wire = HostedAgentResponse.model_validate_json(text)
+        except ValidationError:
+            wire = None
+        if (
+            wire is not None
+            and payload.get("status") == "completed"
+            and wire.operation == "analyze_update"
+            and wire.status == "failed"
+            and wire.trace_id == INVALID_REQUEST_TRACE_ID
+            and wire.error == "Invalid Hosted Agent request"
+        ):
             return [
                 _result(
                     "foundry_roundtrip",
@@ -904,7 +999,6 @@ class AdminDiagnostics:
                     started=started,
                 )
             ]
-        detail = safe_text(wire.get("error"), 160) if isinstance(wire, dict) else ""
         return [
             _result(
                 "foundry_roundtrip",
@@ -912,8 +1006,7 @@ class AdminDiagnostics:
                 probe_name,
                 "failed",
                 _join_message(
-                    "Unexpected Hosted Agent reply"
-                    + (f": {detail}" if detail else " (no contract response text)"),
+                    "Unexpected Hosted Agent reply (probe contract did not match)",
                     session_note,
                 ),
                 target=target,
@@ -934,14 +1027,17 @@ class AdminDiagnostics:
         response: httpx.Response,
         started: float,
     ) -> DiagnosticResult:
-        code = blob_error_code(response)
+        code = "" if response.is_success else blob_error_code(response)
         status = response.status_code
-        if code == "AuthorizationPermissionMismatch":
+        if response.is_success:
+            message = "Unexpected Blob Storage response; access could not be verified"
+            hint = "Check the storage endpoint, private DNS and any outbound proxy."
+        elif code == "AuthorizationPermissionMismatch":
             message, hint = "Identity lacks the required Blob data role", HINT_STORAGE_RBAC
         elif code in ("AuthorizationFailure", "AuthorizationSourceIPMismatch") or (
             status == 403 and not code
         ):
-            message, hint = "Request blocked by the storage firewall", HINT_STORAGE_NETWORK
+            message, hint = "Access denied; check the storage firewall", HINT_STORAGE_NETWORK
         elif status == 403:
             message, hint = "Access denied", HINT_STORAGE_RBAC
         elif status == 401 or code == "InvalidAuthenticationInfo":
@@ -988,6 +1084,8 @@ class AdminDiagnostics:
         started = time.monotonic()
         response = await client.head(url, headers=_blob_headers(token))
         if response.status_code == 200:
+            if not response.headers.get("x-ms-blob-type"):
+                return [self._storage_failure(probe_id, name, target, response, started)]
             modified = response.headers.get("last-modified", "")
             return [
                 _result(
@@ -1046,6 +1144,12 @@ class AdminDiagnostics:
             headers=_blob_headers(token),
         )
         if response.status_code == 200:
+            try:
+                listed = ET.fromstring(response.text).tag == "EnumerationResults"
+            except ET.ParseError:
+                listed = False
+            if not listed:
+                return [self._storage_failure("storage_archive", name, container, response, started)]
             return [
                 _result("storage_archive", "storage", name, "ok", "Listable",
                         target=container, response=response,
@@ -1105,7 +1209,7 @@ class AdminDiagnostics:
                 },
             ),
         )
-        if response.status_code in (200, 201):
+        if response.status_code == 201 and response.headers.get("ETag"):
             return [
                 _result("storage_write", "storage", name, "ok",
                         f"Wrote {PROBE_BLOB_NAME} (overwritten on each run)",
@@ -1134,6 +1238,15 @@ class AdminDiagnostics:
     ) -> tuple[dict[str, tuple[str, str]], Optional[DiagnosticResult]]:
         site = self._app_service_site()
         token = self._tokens.get("arm")
+        if site and "arm" in self._token_errors:
+            return {}, _result(
+                "key_vault_app_service",
+                "key_vault",
+                "App Service reference status",
+                "warning",
+                "ARM token unavailable; App Service references could not be verified.",
+                hint="Check Managed identity or deploy AZBRIEF_KEY_VAULT_REFERENCES.",
+            )
         if not site or not token:
             return {}, None
         subscription, group, name = site
@@ -1152,61 +1265,97 @@ class AdminDiagnostics:
             message, hint = classify_request_error(exc)
             return {}, _result(
                 "key_vault_app_service", "key_vault", "App Service reference status",
-                "skipped", message, hint=hint, started=started,
+                "warning", message, hint=hint, started=started,
             )
         if response.status_code != 200:
             return {}, _result(
                 "key_vault_app_service",
                 "key_vault",
                 "App Service reference status",
-                "skipped",
-                f"HTTP {response.status_code}; the identity cannot read the site's reference status.",
+                "warning",
+                f"HTTP {response.status_code}; the site's Key Vault references could not be verified.",
                 target=f"site {name}",
                 hint=(
-                    "Optional: grant 'Reader' on this web app to the identity, or open "
-                    "Portal > Environment variables to see each reference's status."
+                    "Deploy the current App Service template with AZBRIEF_KEY_VAULT_REFERENCES "
+                    "or check access to the site's configreferences/appsettings in ARM."
                 ),
                 response=response,
                 error_code=json_error_code(response),
+                request_id=_request_id(response),
                 started=started,
             )
         statuses: dict[str, tuple[str, str]] = {}
         try:
-            items = response.json().get("value", [])
+            payload = response.json()
         except ValueError:
-            items = []
-        for item in items if isinstance(items, list) else []:
+            payload = None
+        items = payload.get("value") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return {}, _result(
+                "key_vault_app_service",
+                "key_vault",
+                "App Service reference status",
+                "warning",
+                "ARM returned an unexpected reference collection.",
+                response=response,
+                request_id=_request_id(response),
+                started=started,
+            )
+        for item in items:
             if not isinstance(item, dict):
                 continue
-            setting = str(item.get("name") or "").rsplit("/", 1)[-1]
+            setting = str(item.get("name") or item.get("id") or "").rsplit("/", 1)[-1]
             properties = item.get("properties") or {}
-            if setting and isinstance(properties, dict):
-                statuses[setting] = (
-                    safe_code(properties.get("status")),
-                    safe_text(properties.get("details"), 200),
-                )
+            if not safe_code(setting) or not isinstance(properties, dict):
+                continue
+            raw = properties.get("reference")
+            if not isinstance(raw, str) or not raw:
+                vault = properties.get("vaultName") or ""
+                secret = properties.get("secretName") or ""
+                version = properties.get("secretVersion")
+                pin = f";SecretVersion={version}" if version else ""
+                raw = f"@Microsoft.KeyVault(VaultName={vault};SecretName={secret}{pin})"
+            statuses[setting] = (safe_code(properties.get("status")), raw)
         return statuses, None
 
     async def _probe_key_vault(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
-        references = self._unresolved_references()
-        if not references:
-            return [
+        unresolved = dict(self._unresolved_references())
+        statuses, status_note = await self._app_service_reference_statuses(client)
+        references = {key: raw for key, (_, raw) in statuses.items()}
+        references.update(self._bindings or {})
+        references.update(unresolved)
+        results: list[DiagnosticResult] = []
+        if self._bindings is None:
+            results.append(
+                _result(
+                    "key_vault_metadata",
+                    "key_vault",
+                    "Key Vault configuration",
+                    "failed",
+                    "AZBRIEF_KEY_VAULT_REFERENCES is not a valid reference map.",
+                    hint="Redeploy the App Service template. Include references only, not secret values.",
+                )
+            )
+        if status_note is not None:
+            results.append(status_note)
+        if not references and not results:
+            results.append(
                 _result(
                     "key_vault_references",
                     "key_vault",
                     "Key Vault references",
-                    "ok",
-                    "No app setting is an unresolved @Microsoft.KeyVault(...) reference.",
+                    "skipped",
+                    "No Key Vault target identified. No vault was contacted.",
+                    hint="If this app uses Key Vault, check AZBRIEF_KEY_VAULT_REFERENCES.",
                 )
-            ]
-        statuses, status_note = await self._app_service_reference_statuses(client)
-        results: list[DiagnosticResult] = []
-        for setting, raw in references:
-            results.append(
-                await self._probe_reference(client, setting, raw, statuses.get(setting))
             )
-        if status_note is not None:
-            results.append(status_note)
+        probes = [
+            self._probe_reference(
+                client, setting, raw, statuses.get(setting, ("", ""))[0], setting in unresolved
+            )
+            for setting, raw in sorted(references.items())
+        ]
+        results.extend(await asyncio.gather(*probes))
         return results
 
     async def _probe_reference(
@@ -1214,54 +1363,89 @@ class AdminDiagnostics:
         client: httpx.AsyncClient,
         setting: str,
         raw: str,
-        app_service_status: Optional[tuple[str, str]],
+        app_service_status: str,
+        unresolved: bool,
     ) -> DiagnosticResult:
         probe_id = f"key_vault_{setting.lower()}"
         name = f"{setting} reference"
-        status_note = ""
-        if app_service_status and app_service_status[0]:
-            status_note = f"App Service status {app_service_status[0]}"
-            if app_service_status[1]:
-                status_note += f": {app_service_status[1]}"
-        vault, secret = parse_keyvault_reference(raw)
-        if not vault or not secret:
+        status_note = f"App Service status {app_service_status}" if app_service_status else ""
+        url = _vault_secret_url(raw)
+        if not url:
             return _result(
-                probe_id, "key_vault", name, "failed",
+                probe_id,
+                "key_vault",
+                name,
+                "failed",
                 _join_message("The reference syntax could not be parsed", status_note),
                 hint="Use @Microsoft.KeyVault(SecretUri=https://<vault>.vault.azure.net/secrets/<name>).",
             )
-        target = f"{vault}/secrets/{secret}"
-        unresolved = f"{setting} is still the literal Key Vault reference"
+        target = url.removeprefix("https://")
+        problem = ""
+        if unresolved:
+            problem = f"{setting} is still the literal Key Vault reference"
+        elif app_service_status and app_service_status.casefold() != "resolved":
+            problem = "App Service could not resolve the reference"
+        elif setting in (self._bindings or {}):
+            field = _KNOWN_SECRET_SETTINGS.get(setting)
+            value = getattr(self.settings, field) if field else self._environ.get(setting)
+            if not (value or "").strip():
+                problem = f"{setting} is empty in this app"
         token = self._tokens.get("key_vault")
         if not token:
             return _result(
-                probe_id, "key_vault", name, "failed",
-                _join_message(unresolved, status_note,
-                              "vault not probed: Key Vault token request failed"),
-                target=target, hint=HINT_KV_RBAC,
+                probe_id,
+                "key_vault",
+                name,
+                "failed",
+                _join_message(
+                    problem, status_note, "vault not probed: Key Vault token request failed"
+                ),
+                target=target,
+                hint="Check the Key Vault token under Managed identity.",
             )
         started = time.monotonic()
         try:
-            response = await client.get(
-                f"https://{vault}/secrets/{quote(secret, safe='')}/versions",
-                params={"maxresults": "1", "api-version": KEY_VAULT_API_VERSION},
+            # 버전 목록 권한과 실제 GET 권한은 다릅니다. 성공 응답 본문은 읽지 않습니다.
+            async with client.stream(
+                "GET",
+                url,
+                params={"api-version": KEY_VAULT_API_VERSION},
                 headers={"Authorization": f"Bearer {token}"},
-            )
+            ) as response:
+                code = ""
+                if response.is_error:
+                    await response.aread()
+                    code = json_error_code(response)
         except httpx.HTTPError as exc:
             message, hint = classify_request_error(exc)
             return _result(
-                probe_id, "key_vault", name, "failed",
-                _join_message(unresolved, status_note, f"vault probe: {message}"),
-                target=target, hint=hint, started=started,
+                probe_id,
+                "key_vault",
+                name,
+                "failed",
+                _join_message(problem, status_note, f"vault probe: {message}"),
+                target=target,
+                hint=hint,
+                started=started,
             )
-        code = json_error_code(response)
-        if response.status_code == 200:
+        status: DiagnosticStatus = "failed"
+        media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if response.status_code == 200 and media_type == "application/json":
             vault_note = "this identity can read the secret now"
-            hint = HINT_KV_REFRESH
+            status = "failed" if problem else "ok"
+            hint = "Check the app setting and keyVaultReferenceIdentity. " + HINT_KV_REFRESH
+        elif response.status_code == 200:
+            vault_note = "unexpected non-JSON reply from the vault endpoint"
+            hint = "Check the vault hostname, DNS and any outbound proxy."
         elif code in ("ForbiddenByFirewall", "ForbiddenByConnection"):
             vault_note, hint = "the vault firewall rejected this app", HINT_KV_NETWORK
-        elif response.status_code == 403:
+        elif code in ("SecretDisabled", "SecretExpired", "SecretNotYetValid"):
+            vault_note, hint = "the secret is not usable", "Check the secret version and validity."
+        elif code == "ForbiddenByRbac":
             vault_note, hint = "the identity lacks secret read permission", HINT_KV_RBAC
+        elif response.status_code == 403:
+            vault_note = "the vault denied access"
+            hint = "Check the vault network rules and the identity's secret read permission."
         elif response.status_code == 404:
             vault_note = "the secret does not exist in the vault"
             hint = "Create the secret or correct the secret name in the reference."
@@ -1270,13 +1454,13 @@ class AdminDiagnostics:
             hint = "Check that the vault is in the identity's tenant (AZURE_TENANT_ID)."
         else:
             vault_note = f"vault answered HTTP {response.status_code}"
-            hint = HINT_KV_RBAC
+            hint = "Check Key Vault availability and request logs using the request ID."
         return _result(
             probe_id,
             "key_vault",
             name,
-            "failed",
-            _join_message(unresolved, status_note, vault_note),
+            status,
+            _join_message(problem, status_note, vault_note),
             target=target,
             hint=hint,
             response=response,
@@ -1289,7 +1473,17 @@ class AdminDiagnostics:
 
     async def _probe_mail(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
         mode = self._mail_mode()
-        settings = self.settings
+        if self._send_test_email and mode != "logic_app":
+            return [
+                _result(
+                    "mail_delivery",
+                    "mail",
+                    "Test email submission",
+                    "failed",
+                    "Test email was not sent: the Logic App relay is not enabled.",
+                    hint="Check MAIL_ENABLED and MAIL_LOGIC_APP_URL.",
+                )
+            ]
         if mode == "disabled":
             return [
                 _result("mail_transport", "mail", "Mail transport", "skipped",
@@ -1305,7 +1499,41 @@ class AdminDiagnostics:
             ]
         if mode == "graph":
             return [self._probe_graph_mail()]
-        return [await self._probe_logic_app(client)]
+        trigger = await self._probe_logic_app(client)
+        recipient_hint = "Set EMAIL_RECIPIENT_ADDRESS to one test mailbox."
+        if trigger.status != "ok":
+            delivery = _result(
+                "mail_delivery",
+                "mail",
+                "Test email submission",
+                "skipped",
+                "No test email submitted. The trigger check did not pass.",
+            )
+        elif not self._send_test_email:
+            delivery = _result(
+                "mail_delivery",
+                "mail",
+                "Test email submission",
+                "skipped",
+                "Not tested. Trigger validation does not verify sender policy or delivery.",
+                hint=(
+                    "Select Send one test email and run diagnostics again."
+                    if has_test_recipient(self.settings)
+                    else recipient_hint
+                ),
+            )
+        elif not has_test_recipient(self.settings):
+            delivery = _result(
+                "mail_delivery",
+                "mail",
+                "Test email submission",
+                "failed",
+                "No test email submitted. A single default recipient is required.",
+                hint=recipient_hint,
+            )
+        else:
+            delivery = await self._probe_logic_app(client, submit=True)
+        return [trigger, delivery]
 
     def _probe_graph_mail(self) -> DiagnosticResult:
         sender = (self.settings.email_sender_address or "").strip()
@@ -1336,70 +1564,135 @@ class AdminDiagnostics:
             ),
         )
 
-    async def _probe_logic_app(self, client: httpx.AsyncClient) -> DiagnosticResult:
+    async def _probe_logic_app(
+        self, client: httpx.AsyncClient, *, submit: bool = False
+    ) -> DiagnosticResult:
         settings = self.settings
-        name = "Logic App relay"
+        name = "Test email submission" if submit else "Logic App trigger"
+        probe_id = "mail_delivery" if submit else "mail_logic_app"
         raw = (settings.mail_logic_app_url or "").strip()
         if is_unresolved_keyvault_reference(raw):
             return _result(
-                "mail_logic_app", "mail", name, "failed",
+                probe_id,
+                "mail",
+                name,
+                "failed",
                 "MAIL_LOGIC_APP_URL is an unresolved Key Vault reference; mail cannot be sent.",
-                hint="See the Key Vault references group for the cause.",
+                hint="See the Key Vault access group for the cause.",
             )
-        parts = urlsplit(raw)
-        if parts.scheme != "https" or not parts.hostname:
+        if not valid_relay_url(raw):
             return _result(
-                "mail_logic_app", "mail", name, "failed",
-                "MAIL_LOGIC_APP_URL is not an HTTPS URL.",
+                probe_id,
+                "mail",
+                name,
+                "failed",
+                "MAIL_LOGIC_APP_URL is not a valid HTTPS callback URL.",
                 hint="Store the workflow's full HTTPS callback URL in the setting or secret.",
             )
-        target = parts.hostname
-        audience = (settings.mail_logic_app_audience or "").strip()
-        headers = {"Content-Type": "application/json", "x-caller-app": PROBE_CALLER_APP}
-        if audience:
-            token, skipped = self._token_or_skip("logic_app", "mail_logic_app", "mail", name, target)
+        target = url_host(raw)
+        token = None
+        if (settings.mail_logic_app_audience or "").strip():
+            token, skipped = self._token_or_skip("logic_app", probe_id, "mail", name, target)
             if skipped:
                 return skipped
-            headers["Authorization"] = f"Bearer {token}"
+        message_id = uuid.uuid4().hex
+        payload: dict[str, Any] = {"messageId": message_id}
+        if submit:
+            payload.update(
+                senderAddress=settings.email_sender_address,
+                recipients={"to": [{"address": (settings.email_recipient_address or "").strip()}]},
+                content={
+                    "subject": "[AzBrief] 메일 발송 진단",
+                    "plainText": "관리자가 AzBrief에서 요청한 메일 발송 테스트입니다.",
+                },
+            )
         started = time.monotonic()
         try:
-            response = await client.post(
-                raw,
-                json={"callerApp": PROBE_CALLER_APP, "messageId": f"diag-{int(time.time())}"},
-                headers=headers,
+            response = await asyncio.wait_for(
+                post_logic_app_request(client, raw, payload, token), self._probe_timeout_s
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
             message, hint = classify_request_error(exc)
             return _result(
-                "mail_logic_app", "mail", name, "failed", message, target=target,
+                probe_id,
+                "mail",
+                name,
+                "failed",
+                message,
+                target=target,
                 hint=(
-                    hint
-                    + " For a private Logic App also check privatelink.azurewebsites.net "
+                    hint + " For a private Logic App also check privatelink.azurewebsites.net "
                     "and its access restrictions."
+                    + (
+                        " Check run history before retrying; submission is unknown."
+                        if submit
+                        else ""
+                    )
                 ),
                 started=started,
             )
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        body = data if isinstance(data, dict) else {}
+        run_id = safe_id(body.get("runId")) or safe_id(response.headers.get("x-ms-workflow-run-id"))
         code = json_error_code(response)
         status = response.status_code
-        if status == 400:
-            return _result(
-                "mail_logic_app", "mail", name, "ok",
-                "Relay reachable and authorized; schema validation rejected the empty probe, "
-                "so no mail was sent.",
-                target=target, response=response, error_code=code, started=started,
+        outcome: DiagnosticStatus = "failed"
+        message = f"HTTP {status}" + (f" ({code})" if code else "")
+        hint = "Check the Logic App run history and its application logs."
+        if body.get("status") == "rejected":
+            message += " · Workflow rejected the request."
+            hint = (
+                "Check MAIL_ALLOWED_CALLERS for azbrief, MAIL_ALLOWED_SENDERS, "
+                "MAIL_DEFAULT_SENDER and the relay request schema."
             )
-        if 200 <= status < 300:
-            return _result(
-                "mail_logic_app", "mail", name, "warning",
-                "The relay accepted a payload without recipients or content.",
-                target=target,
-                hint=(
-                    "Enable schema validation on the Request trigger (operationOptions "
-                    "EnableSchemaValidation) so invalid requests are rejected."
-                ),
-                response=response, started=started,
+        elif body.get("status") == "failed":
+            message += " · Workflow failed."
+            backend_code = (
+                body.get("connectorStatusCode")
+                or body.get("graphStatusCode")
+                or body.get("acsStatusCode")
             )
-        if status in (401, 403):
+            if re.fullmatch(r"[1-5][0-9]{2}", str(backend_code)):
+                message += f" Mail backend HTTP {backend_code}."
+            hint = (
+                "Check MAIL_DEFAULT_SENDER in the workflow settings."
+                if status == 503
+                else "Check the Send_mail action, Office 365 connection or Graph Mail.Send permission."
+            )
+        elif (
+            status == 400
+            and not submit
+            and isinstance(body.get("error"), dict)
+            and body["error"].get("code") == "TriggerInputSchemaMismatch"
+        ):
+            outcome = "ok"
+            message = "Trigger reached. It rejected the missing mail fields as expected."
+        elif status == 400:
+            hint = "Unexpected request error. Check the callback URL, trigger schema and caller policy."
+        elif 200 <= status < 300:
+            if not submit:
+                outcome = "warning"
+                message = "The relay accepted a payload without recipients or content."
+                hint = "Check the workflow URL and enable Request trigger schema validation."
+            elif (
+                status == 202
+                and body.get("status") == "accepted"
+                and body.get("messageId") == message_id
+                and body.get("backend") in ("office365", "graph", "acs")
+            ):
+                outcome = "ok"
+                message = (
+                    f"Submission accepted by {body['backend']}. "
+                    "Check the default recipient's inbox to confirm delivery."
+                )
+            else:
+                outcome = "warning"
+                message = "Workflow answered, but mail submission is unconfirmed."
+                hint = "Check run history and the mailbox before retrying to avoid duplicate mail."
+        elif status in (401, 403):
             hint = (
                 "The callback signature (sig) is invalid or regenerated, the audience token "
                 "was rejected, or Logic App access restrictions block this app. Store the "
@@ -1407,13 +1700,18 @@ class AdminDiagnostics:
             )
         elif status == 404:
             hint = "The workflow or trigger was not found or is disabled; check the callback URL."
-        else:
-            hint = "Check the Logic App run history and its application logs."
         return _result(
-            "mail_logic_app", "mail", name, "failed",
-            f"HTTP {status}" + (f" ({code})" if code else ""),
-            target=target, hint=hint, response=response, error_code=code,
-            request_id=_request_id(response), started=started,
+            probe_id,
+            "mail",
+            name,
+            outcome,
+            message,
+            target=target,
+            hint=hint,
+            response=response,
+            error_code=code,
+            request_id=run_id or _request_id(response),
+            started=started,
         )
 
     # ---------------------------------------------------------------- network
@@ -1422,12 +1720,34 @@ class AdminDiagnostics:
         name = "Azure Update RSS feed"
         target = urlsplit(AZURE_UPDATE_RSS_URL).hostname or ""
         started = time.monotonic()
-        response = await client.get(AZURE_UPDATE_RSS_URL, follow_redirects=True)
+        response = await client.get(AZURE_UPDATE_RSS_URL)
         if response.status_code == 200:
+            updates = AzureUpdateParser().parse_feed(response.text)
+            if not updates:
+                return [
+                    _result(
+                        "network_rss",
+                        "network",
+                        name,
+                        "warning",
+                        "HTTP 200 but no Azure updates could be parsed.",
+                        hint="Check for an empty RSS feed or a proxy returning an HTML page.",
+                        target=target,
+                        response=response,
+                        started=started,
+                    )
+                ]
             return [
-                _result("network_rss", "network", name, "ok",
-                        f"Reachable ({len(response.content):,} bytes)",
-                        target=target, response=response, started=started)
+                _result(
+                    "network_rss",
+                    "network",
+                    name,
+                    "ok",
+                    f"Parsed {len(updates)} updates ({len(response.content):,} bytes)",
+                    target=target,
+                    response=response,
+                    started=started,
+                )
             ]
         return [
             _result(
@@ -1486,15 +1806,14 @@ class AdminDiagnostics:
         references = self._unresolved_references()
         identity_results = await self._acquire_tokens(self._required_scopes(references))
 
-        foundry_host = urlsplit(settings.foundry_project_endpoint or "").hostname or ""
-        mail_host = urlsplit(settings.mail_logic_app_url or "").hostname or ""
+        foundry_host = url_host(settings.foundry_project_endpoint)
+        mail_host = url_host(settings.mail_logic_app_url)
         admin_config_url = self._admin_config_blob_url()
-        storage_host = urlsplit(
+        storage_host = url_host(
             settings.checkpoint_blob_url
             or settings.archive_blob_container_url
             or admin_config_url
-            or ""
-        ).hostname or ""
+        )
         timeout = httpx.Timeout(self._probe_timeout_s)
         async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
             probes: list[Awaitable[list[DiagnosticResult]]] = [
@@ -1507,13 +1826,13 @@ class AdminDiagnostics:
                 self._guard("key_vault_references", "key_vault", "Key Vault references",
                             self._probe_key_vault(client), self._probe_timeout_s * 3),
                 self._guard("mail_transport", "mail", "Mail transport",
-                            self._probe_mail(client), self._probe_timeout_s, mail_host),
+                            self._probe_mail(client), self._probe_timeout_s * 2 + 1, mail_host),
                 self._guard("network_rss", "network", "Azure Update RSS feed",
                             self._probe_network(client), self._probe_timeout_s,
                             urlsplit(AZURE_UPDATE_RSS_URL).hostname or ""),
                 self._guard("storage_archive", "storage", "Archive container",
                             self._probe_archive(client), self._probe_timeout_s,
-                            urlsplit(settings.archive_blob_container_url or "").hostname or ""),
+                            url_host(settings.archive_blob_container_url)),
                 self._guard("storage_write", "storage", "Write access",
                             self._probe_storage_write(client), self._probe_timeout_s,
                             storage_host),
@@ -1528,7 +1847,7 @@ class AdminDiagnostics:
                             "Reachable; the blob is created after the first scheduled digest.",
                         ),
                         self._probe_timeout_s,
-                        urlsplit(settings.checkpoint_blob_url).hostname or "",
+                        url_host(settings.checkpoint_blob_url),
                     )
                 )
             if admin_config_url:
@@ -1546,7 +1865,7 @@ class AdminDiagnostics:
                             admin_config_url, admin_missing,
                         ),
                         self._probe_timeout_s,
-                        urlsplit(admin_config_url).hostname or "",
+                        url_host(admin_config_url),
                     )
                 )
             gathered = await asyncio.gather(*probes)

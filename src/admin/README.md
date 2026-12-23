@@ -15,7 +15,7 @@ Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
 | [`configuration.py`](configuration.py) | Subscriber/admin/매일 UTC 일정과 실행 lease를 ETag 보호 저장소에서 관리 |
 | [`diagnostics.py`](diagnostics.py) | Managed identity token, Foundry, Storage, Key Vault 참조, 메일, RSS egress를 실제로 호출하는 on-demand 진단 |
 | [`page.py`](page.py) | 외부 dependency 없는 HTML/CSS/JavaScript shell 렌더링 |
-| [`readiness.py`](readiness.py) | ARM/Foundry evidence를 섹션별 녹색/빨간 운영 체크로 판정하고 각 체크에 안전한 설정 값(`value`)을 붙임 |
+| [`readiness.py`](readiness.py) | 설정과 Admin 저장소 상태를 검사하고 안전한 적용값(`value`)과 테스트 메일 가능 여부를 반환 |
 | [`router.py`](router.py) | status, diagnostics, subscriber, schedule, update, run 조회와 제한된 mutation route |
 
 ## 요청 흐름
@@ -29,16 +29,13 @@ Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
   미발송이고 명시적으로 선택한 경우에만 digest를 전달합니다. 드라이런과 전달은 상호 배타적입니다.
 6. 추가한 매일 UTC 시각은 private Admin 구성에 저장됩니다. Scheduler WebJob은 ETag lease로 만기
   슬롯 하나를 선점한 경우에만 분석 런타임을 초기화합니다.
-7. `AdminReadinessCollector`는 ARM과 Foundry 조회를 병렬 실행하고 실패를 개별 빨간 체크와 조치
-  문구로 변환합니다. 하나의 provider 오류가 `/api/admin/status` 전체를 실패시키지 않습니다.
-8. Agent check는 latest version이 존재하는 것만으로 통과하지 않습니다. Hosted는
-  `HostedAgentDefinition`/`ACTIVE`, 6개 specialist는 `PromptAgentDefinition`/`ACTIVE`여야 합니다.
-9. 설정 값 체크는 존재 여부만 확인하므로 모두 녹색이어도 실행이 실패할 수 있습니다.
+7. `AdminReadinessCollector`는 `/api/admin/status`에서 설정과 Admin 구성 읽기 상태를 확인합니다.
+  `Passed`는 ARM·Foundry 연결 성공을 뜻하지 않습니다.
+8. **Run diagnostics**를 선택하면
   `POST /api/admin/diagnostics`는 `AdminDiagnostics.run()`으로 웹앱 managed identity token을
   audience별로 발급한 뒤 identity, Foundry, Storage, Key Vault, 메일, network 그룹의 probe를
-  병렬 실행합니다. Credential 생성이 실패하면 의존 probe를 모두 `skipped`로, 특정 audience
-  token만 실패하면 그 audience의 probe만 `skipped`로 표시합니다. `failed`가 하나도 없을 때만
-  `ok=true`입니다.
+  병렬 실행합니다. 한 서비스가 실패해도 다른 결과를 표시합니다. `ok=true`는 `failed`가 없다는
+  뜻이며 경고나 미검증 항목은 별도로 확인해야 합니다. 실행별 원인은 **Manual runs → View → Issues**에서 확인합니다.
 
 Easy Auth는 browser session cookie로 인증한 상태 변경 요청(`POST`/`PUT`/`DELETE`)에 CSRF 검사를
 적용합니다. Enterprise
@@ -54,7 +51,7 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
 | `302` | 로그인하지 않은 browser를 `/.auth/login/aad`로 이동 |
 | `401` | Admin API 호출에 인증 principal이 없음 |
 | `403` | 인증됐지만 object ID/UPN/group이 allow-list에 없음 |
-| `409` | 이미 digest run 또는 진단이 진행 중이라 새 요청을 시작할 수 없음 |
+| `409` | 같은 종류의 작업이 진행 중임. 진단은 다른 진단과만 동시 실행을 제한함 |
 
 ## 사용 예시
 
@@ -76,11 +73,14 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
 - Admin 구성 체크와 진단은 `resolve_admin_config_location()`이 계산한 실제 저장 위치를 사용합니다.
   `ADMIN_CONFIG_BLOB_URL`이 비어 있으면 checkpoint 옆 blob(환경 전용 mode에서는
   `automatic-run-state.json`)이며, 잘못된 명시 URL은 사라지지 않고 실패로 표시됩니다.
-- 진단은 운영 데이터를 바꾸지 않습니다. Hosted 왕복 호출은 계약 위반 요청을 `store=false`로
-  보내 `trace_id="invalid-request"` 응답만 확인하고 model을 호출하지 않습니다. Logic App
-  probe는 schema가 400으로 거부하는 payload만 보내므로 메일이 나가지 않고, Storage 쓰기는
-  `state/diagnostics-probe.json` 하나만 덮어씁니다. Key Vault probe는 secret 값이 아니라 버전
-  목록만 조회합니다. 결과 메시지는 `safe_text()`로 마스킹하고 길이를 제한합니다.
+- Hosted 왕복 호출은 `store=false`로 계약 위반 요청을 보내고 모델 호출 없이 예상한 `invalid-request`
+  오류 계약을 검증합니다. Storage 쓰기는 `state/diagnostics-probe.json`만 덮어씁니다.
+- Key Vault는 `AZBRIEF_KEY_VAULT_REFERENCES`의 참조(기존 배포는 ARM 조회)와 미해결 설정을
+  합쳐 비밀별 GET을 검사합니다. 성공 본문은 읽지 않으며, 미해결 참조는 GET 성공과 무관하게 실패입니다.
+- Logic App은 `400 TriggerInputSchemaMismatch`만 예상한 트리거 거절로 판정합니다. 요청 본문을
+  생략하면 발송하지 않습니다. `{"send_test_email":true}`일 때에만 트리거 검사 후 단일
+  `EMAIL_RECIPIENT_ADDRESS`로 한 번 제출합니다. 임의 수신자·본문을 받지 않으며, 일치하는
+  `202 accepted`는 받은편지함 도착이 아닌 제출 수락입니다.
 - 진단 결과는 `renderDiagnostics()`가 DOM API와 `textContent`로만 렌더링합니다.
 - 사용자 입력을 inline script/style에 삽입하지 않으며 CSP nonce와 `frame-ancestors 'none'`을
   유지합니다.

@@ -24,6 +24,7 @@ def _settings(**overrides) -> Settings:
         "archive_ui_enabled": True,
         "mail_enabled": True,
         "email_sender_address": "sender@example.com",
+        "azbrief_key_vault_references": None,
         "api_key": "secret",
     }
     values.update(overrides)
@@ -136,6 +137,8 @@ def test_value_helpers_never_echo_credentials():
         "https://acct.blob.core.windows.net:8443/c/b.json"
     )
     assert safe_url("relative/path?sig=X") == "relative/path"
+    assert safe_url("//user:pw@acct.blob.core.windows.net/c/b.json") == "Invalid URL"
+    assert safe_url("DefaultEndpointsProtocol=https;AccountKey=hidden") == "Invalid URL"
     assert safe_url(KV_REFERENCE) == "Key Vault reference (unresolved)"
     assert safe_url(None) == ""
     assert url_host(LOGIC_APP_URL) == "la-mail.azurewebsites.net"
@@ -182,4 +185,24 @@ async def test_each_check_shows_its_configured_value_without_secrets():
     dumped = report.model_dump_json()
     for secret in ("SECRETSIG", "CKSIG", "sig=", "/api/send-mail", "super-secret-api-key"):
         assert secret not in dumped
+    assert not report.mail_test_available
 
+
+@pytest.mark.asyncio
+async def test_resolved_vault_and_test_mail_settings_are_visible_without_secret_or_recipient():
+    report = await AdminReadinessCollector(
+        settings=_settings(
+            azbrief_key_vault_references=(
+                '{"MAIL_LOGIC_APP_URL":"@Microsoft.KeyVault(VaultName=kv-azb;SecretName=mail-url)"}'
+            ),
+            mail_logic_app_url=LOGIC_APP_URL,
+            email_recipient_address="operator@example.org",
+        ),
+        configuration=Configuration(),
+        runtime_ready=lambda: True,
+    ).collect()
+    checks = {check.id: check for section in report.sections for check in section.checks}
+    assert checks["key_vault"].value == "kv-azb.vault.azure.net · MAIL_LOGIC_APP_URL"
+    assert report.mail_test_available
+    for private in ("operator@example.org", "SECRETSIG", "mail-url"):
+        assert private not in report.model_dump_json()

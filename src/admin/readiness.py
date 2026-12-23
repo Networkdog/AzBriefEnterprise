@@ -21,6 +21,13 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field
 
 from src.admin.configuration import AdminConfigurationManager, get_admin_configuration
+from src.admin.diagnostics import (
+    deployment_vault_references,
+    has_test_recipient,
+    parse_keyvault_reference,
+    url_host,
+    valid_relay_url,
+)
 from src.config import Settings, get_settings
 from src.orchestrator import services_ready
 from src.services.admin_config import resolve_admin_config_location
@@ -54,6 +61,7 @@ class ReadinessReport(BaseModel):
     ready: int
     total: int
     checked_at: datetime
+    mail_test_available: bool = False
     sections: list[ReadinessSection] = Field(default_factory=list)
 
 
@@ -90,21 +98,17 @@ def safe_url(raw: Optional[str]) -> str:
         return ""
     if is_unresolved_keyvault_reference(value):
         return "Key Vault reference (unresolved)"
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return "Invalid URL"
     if not parts.scheme or not parts.hostname:
-        return value.split("?", 1)[0].split("#", 1)[0]
-    netloc = parts.hostname + (f":{parts.port}" if parts.port else "")
+        if parts.scheme or parts.netloc or any(char in parts.path for char in "@:;="):
+            return "Invalid URL"
+        return parts.path
+    netloc = parts.hostname + (f":{port}" if port else "")
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-
-
-def url_host(raw: Optional[str]) -> str:
-    """Return only the host of a URL whose path or query may be secret."""
-    value = (raw or "").strip()
-    if not value:
-        return ""
-    if is_unresolved_keyvault_reference(value):
-        return "Key Vault reference (unresolved)"
-    return urlsplit(value).hostname or ""
 
 
 def secret_state(raw: Optional[str]) -> str:
@@ -172,24 +176,30 @@ class AdminReadinessCollector:
         identity_ok = not identity_missing
         checkpoint_ok = bool(settings.checkpoint_blob_url or settings.checkpoint_file_path)
         archive_ok = settings.archive_enabled and settings.archive_ui_enabled
-        recipient_ok = bool((settings.email_recipient_address or "").strip() or subscriber_count)
+        single_recipient = has_test_recipient(settings)
+        recipient_ok = bool(single_recipient or subscriber_count)
         logic_app_url = (getattr(settings, "mail_logic_app_url", None) or "").strip()
         logic_app_unresolved = is_unresolved_keyvault_reference(logic_app_url)
+        relay_configured = settings.mail_enabled and valid_relay_url(logic_app_url)
         sender_configured = bool((settings.email_sender_address or "").strip())
         email_ok = bool(
             settings.mail_enabled
             and not logic_app_unresolved
-            and (bool(logic_app_url) or sender_configured)
+            and (relay_configured if logic_app_url else sender_configured)
             and recipient_ok
         )
         if logic_app_unresolved:
             email_detail = "MAIL_LOGIC_APP_URL Key Vault reference is unresolved"
+        elif logic_app_url and settings.mail_enabled and not relay_configured:
+            email_detail = "MAIL_LOGIC_APP_URL must be a valid HTTPS callback URL"
         elif email_ok and logic_app_url:
             email_detail = f"Shared Logic App relay enabled · {subscriber_count} subscribers"
         elif email_ok:
             email_detail = f"Graph sendMail enabled · {subscriber_count} subscribers"
         else:
-            email_detail = "MAIL_ENABLED, sender/Logic App URL, or recipient/subscribers not configured"
+            email_detail = (
+                "MAIL_ENABLED, sender/Logic App URL, or recipient/subscribers not configured"
+            )
 
         api_key_raw = (settings.api_key or "").strip()
         api_key_unresolved = is_unresolved_keyvault_reference(api_key_raw)
@@ -197,6 +207,35 @@ class AdminReadinessCollector:
             getattr(settings, "auth_provider", "entra") == "password" and not api_key_raw
         )
         api_key_ok = (bool(api_key_raw) and not api_key_unresolved) or api_key_optional
+        try:
+            bindings = deployment_vault_references(settings)
+            for key, raw in (
+                ("API_KEY", api_key_raw),
+                ("MAIL_LOGIC_APP_URL", logic_app_url),
+                ("ADMIN_PASSWORD", settings.admin_password),
+            ):
+                if raw and is_unresolved_keyvault_reference(raw):
+                    bindings[key] = raw
+            vault_hosts = {parse_keyvault_reference(raw)[0] for raw in bindings.values()}
+            vault_valid = "" not in vault_hosts
+        except ValueError:
+            vault_valid = False
+            vault_hosts = set()
+        vault_unresolved = (
+            api_key_unresolved
+            or logic_app_unresolved
+            or (is_unresolved_keyvault_reference(settings.admin_password))
+        )
+        if not vault_valid:
+            vault_value = "Invalid reference metadata"
+        elif vault_hosts:
+            vault_value = ", ".join(sorted(vault_hosts)) + " · " + ", ".join(sorted(bindings))
+        else:
+            vault_value = (
+                "No references configured"
+                if settings.azbrief_key_vault_references
+                else "No local metadata · run diagnostics to discover App Service references"
+            )
 
         hosted_value = _join(
             settings.foundry_hosted_agent_name or "",
@@ -262,7 +301,7 @@ class AdminReadinessCollector:
             transport_value = _join(
                 f"Logic App relay {url_host(logic_app_url)}",
                 (
-                    f"audience {settings.mail_logic_app_audience}"
+                    f"audience {safe_url(settings.mail_logic_app_audience)}"
                     if settings.mail_logic_app_audience
                     else "SAS only"
                 ),
@@ -277,8 +316,12 @@ class AdminReadinessCollector:
             f"{subscriber_count} subscribers",
             (
                 "default recipient set"
-                if (settings.email_recipient_address or "").strip()
-                else ""
+                if single_recipient
+                else (
+                    "invalid default recipient"
+                    if (settings.email_recipient_address or "").strip()
+                    else ""
+                )
             ),
         )
 
@@ -326,7 +369,7 @@ class AdminReadinessCollector:
                         "Azure tenant and subscription",
                         identity_ok,
                         (
-                            f"Managed identity {settings.azure_client_id or 'default'}"
+                            f"Managed identity {settings.effective_managed_identity_client_id or 'default'}"
                             if identity_ok
                             else f"Missing: {', '.join(identity_missing)}"
                         ),
@@ -370,6 +413,14 @@ class AdminReadinessCollector:
                         archive_value,
                     ),
                     _check(
+                        "key_vault",
+                        "Key Vault bindings",
+                        vault_valid and not vault_unresolved,
+                        "Unresolved reference" if vault_unresolved else "Reference configuration",
+                        "Check App Service references and run the Key Vault access diagnostic.",
+                        vault_value,
+                    ),
+                    _check(
                         "email_delivery",
                         "Email delivery",
                         email_ok,
@@ -411,6 +462,7 @@ class AdminReadinessCollector:
             ready=ready,
             total=len(checks),
             checked_at=datetime.now(timezone.utc),
+            mail_test_available=relay_configured and single_recipient,
             sections=sections,
         )
 

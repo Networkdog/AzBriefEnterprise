@@ -288,6 +288,14 @@ var bindKvPassword = authProvider == 'password' && hasKeyVault && (useKeyVaultSe
 var bindKvApiKey = hasKeyVault && (useKeyVaultSecret || !empty(apiKey))
 var bindKvMailRelay = enableMail && hasKeyVault && !empty(mailLogicAppSecretName)
 
+// App Service는 참조를 해석한 뒤 환경 변수에 값만 남기므로 진단에는 참조 경로만 별도로 전달합니다.
+var keyVaultReferences = {
+  API_KEY: bindKvApiKey ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${effectiveApiKeySecretName})' : ''
+  ADMIN_PASSWORD: bindKvPassword ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${adminSecretName})' : ''
+  MAIL_LOGIC_APP_URL: bindKvMailRelay ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${mailLogicAppSecretName})' : ''
+  MICROSOFT_PROVIDER_AUTHENTICATION_SECRET: authProvider == 'entra' && hasKeyVault && !empty(entraClientId) ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${entraSecretName})' : ''
+}
+
 var baseAppSettings = [
   { name: 'WEBSITES_PORT', value: '8000' }
   { name: 'SCM_DO_BUILD_DURING_DEPLOYMENT', value: useOryxBuild ? '1' : '0' }
@@ -300,6 +308,7 @@ var baseAppSettings = [
   { name: 'AZURE_CLIENT_ID', value: effectiveIdentityClientId }
   { name: 'AZBRIEF_MANAGED_IDENTITY_CLIENT_ID', value: effectiveIdentityClientId }
   { name: 'AZBRIEF_MANAGED_IDENTITY_RESOURCE_ID', value: effectiveIdentityId }
+  { name: 'AZBRIEF_KEY_VAULT_REFERENCES', value: string(keyVaultReferences) }
   { name: 'AZURE_SUBSCRIPTION_ID', value: primaryTargetSub }
   { name: 'AZBRIEF_SUBSCRIPTION_IDS', value: targetSubscriptionIds }
   { name: 'FOUNDRY_PROJECT_ENDPOINT', value: foundryEndpoint }
@@ -324,7 +333,7 @@ var baseAppSettings = [
   { name: 'MAIL_ENABLED', value: string(enableMail) }
   {
     name: 'MAIL_LOGIC_APP_URL'
-    value: bindKvMailRelay ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${mailLogicAppSecretName})' : ''
+    value: keyVaultReferences.MAIL_LOGIC_APP_URL
   }
   { name: 'MAIL_LOGIC_APP_AUDIENCE', value: mailLogicAppAudience }
   { name: 'EMAIL_SENDER_ADDRESS', value: emailSenderAddress }
@@ -332,7 +341,7 @@ var baseAppSettings = [
   { name: 'SUBSCRIBERS', value: subscribers }
   {
     name: 'API_KEY'
-    value: bindKvApiKey ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${effectiveApiKeySecretName})' : ''
+    value: keyVaultReferences.API_KEY
   }
   { name: 'LOG_LEVEL', value: 'INFO' }
   { name: 'LOG_FILE_ENABLED', value: 'false' }
@@ -347,7 +356,7 @@ var passwordAuthSettings = authProvider == 'password'
       { name: 'ADMIN_PASSWORD_HASH', value: adminPasswordHash }
       {
         name: 'ADMIN_PASSWORD'
-        value: bindKvPassword ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${adminSecretName})' : ''
+        value: keyVaultReferences.ADMIN_PASSWORD
       }
     ]
   : []
@@ -362,7 +371,7 @@ var entraAuthSettings = authProvider == 'entra'
         ? [
             {
               name: 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET'
-              value: '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${entraSecretName})'
+              value: keyVaultReferences.MICROSOFT_PROVIDER_AUTHENTICATION_SECRET
             }
           ]
         : []
