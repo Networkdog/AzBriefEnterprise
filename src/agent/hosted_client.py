@@ -1,6 +1,7 @@
 """App Service control-plane proxy for the AzBrief Foundry Hosted Agent runtime."""
 
 import asyncio
+import re
 import time
 import uuid
 from typing import Any, Optional, Union
@@ -34,10 +35,31 @@ _MAX_ANALYSIS_ATTEMPTS = 3
 class HostedAgentError(RuntimeError):
     """Raised when the configured Hosted Agent cannot complete an operation."""
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        request_id: str = "",
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.trace_id = ""
+        self.request_id = request_id
+
+
+_SAFE_ERROR_CODE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
+
+
+def _service_error_code(response: httpx.Response) -> str:
+    """Return the service's machine-readable error code without its free-text message."""
+    try:
+        payload = response.json()
+    except Exception:
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and _SAFE_ERROR_CODE.match(code) else ""
 
 
 def hosted_agent_responses_endpoint(project_endpoint: str, agent_name: str) -> str:
@@ -138,9 +160,12 @@ async def invoke_hosted_agent(
                         )
                         await asyncio.sleep(delay)
                         continue
+                    error_code = _service_error_code(exc.response)
                     raise HostedAgentError(
-                        f"Hosted Agent request failed: HTTP {status_code}",
+                        f"Hosted Agent request failed: HTTP {status_code}"
+                        + (f" ({error_code})" if error_code else ""),
                         status_code=status_code,
+                        request_id=exc.response.headers.get("apim-request-id", ""),
                     ) from exc
                 except httpx.RequestError as exc:
                     if attempt + 1 < max_attempts:
@@ -260,7 +285,7 @@ class HostedAgentAnalyzer:
             "foundry_hosted_customization_done",
             trace_id=request.trace_id,
             update_id=update.id,
-            subscriber=subscriber.email,
+            language=subscriber.language,
         )
         return AnalysisResult.model_validate(response.result)
 

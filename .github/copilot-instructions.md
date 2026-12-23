@@ -273,7 +273,12 @@ constructing the analysis runtime. Admin manual runs use a bounded `RunSelection
 (checkpoint/date range/recent count/Update ID/Update URL) and never
 advance the scheduled digest checkpoint. Admin manual runs default to `send_email=false`; delivery
 is explicit, and `dry_run=true` cannot request email. Run diagnostics expose only the safe
-`RunRecord` projection. Console-managed subscribers may be updated with ETag protection, while
+`RunRecord` projection. Every `partial`/`failed` cause goes through `RunRecord.add_issue()` /
+`add_exception_issue()` (stage, message, public update ID/title or digest week, error type, HTTP
+status, trace/request ID), which redacts and bounds each field and caps the list at
+`MAX_RUN_ISSUES` (50, overflow counted in `issues_dropped`). Never put recipient addresses, report
+content, or raw tenant evidence into an issue; label recipients `the default recipient` or
+`recipient #N`. Console-managed subscribers may be updated with ETag protection, while
 deployment subscribers remain immutable and cannot be shadowed.
 
 **Mail.** `EmailService` supports two enterprise transports (`src/email/transport.py`):
@@ -600,6 +605,13 @@ After achieving clean logs, run `python -c "import src"` and `python -m pytest t
 | `report_phase_done` | INFO | Report generated (check `report_chars`, token usage) |
 | `analysis_complete` | INFO | Full analysis summary (relevance, urgency, elapsed) |
 | `subscriber_customization_started` | INFO | Per-subscriber report customization |
+| `orchestrator_run_started` / `orchestrator_targets_selected` | INFO | Control-plane run options and resolved target window (all orchestrator events carry `run_id`) |
+| `orchestrator_update_failed` / `orchestrator_analysis_halted` | WARNING | Isolated Hosted analysis failure (`error_type`, `status_code`, `trace_id`, `request_id`) or consecutive-failure stop |
+| `orchestrator_archive_failed` | ERROR | Archive write failed; delivery and checkpoint withheld |
+| `orchestrator_recipient_not_delivered` / `orchestrator_recipient_delivery_failed` | WARNING | Digest rejected or failed for an anonymized `recipient #N` |
+| `checkpoint_read_failed` / `checkpoint_commit_failed` / `checkpoint_not_advanced` | WARNING/INFO | Durable watermark read/commit outcome |
+| `orchestrator_run_complete` / `orchestrator_run_failed` | INFO/ERROR | Final status, counters, error, and `issue_count` |
+| `hosted_agent_http_response` | INFO | Hosted Agent HTTP status, attempt, and `apim-request-id` |
 
 ---
 

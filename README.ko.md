@@ -325,6 +325,13 @@ sequenceDiagram
 | `pending` | 연속 완료 prefix 뒤에 남아 checkpoint가 아직 포함하지 못한 항목 수 |
 | `email_sent` | 구독자가 없을 때 기본 digest가 전송됐는지, 구독자가 있을 때 한 명 이상에게 전달됐는지 여부 |
 | `checkpoint_committed` | 계산한 watermark가 durable store에서 실제로 전진했는지 여부 |
+| `issues` | 어느 단계에서 무엇이 실패했는지 설명하는 마스킹된 진단 최대 50개(아래 참조) |
+| `issues_dropped` | 50개 상한을 넘어 생략된 진단 수 |
+
+드라이런이 아닌 실행이 끝까지 진행됐더라도 실패·대기·연기 항목이 남았거나, 연속 실패로
+분석을 멈췄거나, 요청한 digest를 전달하지 못했다면 `partial`로 끝납니다. Scheduler는
+`partial`을 `failed`와 같이 프로세스 종료 코드 `1`로 처리합니다. `error`는 카운트 요약 뒤에
+첫 번째 진단을 붙입니다. 예: `...; first issue: [analysis] 123456: Hosted Agent request failed: HTTP 424 (...)`.
 
 현재 checkpoint는 **분석 window의 처리 상태**를 추적하며 delivery queue가 아닙니다. Archive
 저장 실패는 digest와 checkpoint를 모두 막지만 digest 전송 실패는 별개입니다. 따라서 digest
@@ -332,6 +339,37 @@ sequenceDiagram
 이메일만 재시도하지 않습니다. 더 강한 전달 보장이 필요하면 별도의 outbox 또는 delivery
 checkpoint가 필요합니다. 운영 경보는 `completed` 하나가 아니라 위 카운터와 전송 로그를 함께
 사용해야 합니다.
+
+### 실행 진단과 로그
+
+실행마다 문제의 구체적인 원인을 `RunRecord.issues`에 기록하므로 `partial`과 `failed`가 원인
+없는 표시로 남지 않습니다. 진단 항목에는 `stage`(`selection`, `analysis`, `deferred`, `halted`,
+`archive`, `digest`, `delivery`, `checkpoint`, `run`), `message`, 영향받은 공개
+`update_id`/`update_title` 또는 digest `week_range`, `error_type`, `status_code`, Hosted
+`trace_id`, 서비스 `request_id`, 기록 시각(UTC)이 들어갑니다. 메시지는 로그와 같은 마스킹을
+거치며(이메일 주소, 자격 증명, token, URL query string) 길이도 제한합니다(메시지 500자, 실행당
+50개). 수신자는 주소 대신 `the default recipient` 또는 `recipient #N`으로만 표시하고, 원시
+tenant evidence나 보고서 본문은 진단에 복사하지 않습니다.
+
+Hosted Agent proxy는 실패한 Responses 호출의 안전한 서비스 오류 코드와 `apim-request-id` header를
+보존하지만(`Hosted Agent request failed: HTTP 403 (PermissionDenied)`) 서비스의 자유 텍스트
+메시지는 버립니다. `EmailService.last_delivery_error`는 마지막 digest 전송의 transport 실패 유형,
+메시지, HTTP 상태를 제공하며 예상하지 못한 예외는 유형만 남깁니다.
+
+같은 실행은 구조화 JSON 로그에서 `run_id`로 추적할 수 있습니다.
+
+| 이벤트 | 수준 | 의미 |
+|---|---|---|
+| `orchestrator_run_started` / `orchestrator_targets_selected` / `orchestrator_run_empty` | INFO | 실행 옵션, 확정된 대상 window와 개수, 또는 빈 window |
+| `orchestrator_update_started` / `orchestrator_update_analyzed` / `orchestrator_update_archived` | INFO | 업데이트별 진행 상황과 경과 시간 |
+| `orchestrator_update_deferred` | INFO | 실행 시간 예산이 부족해 다음 실행으로 넘긴 업데이트 |
+| `orchestrator_update_failed` / `orchestrator_analysis_halted` | WARNING | 격리된 분석 실패 또는 연속 실패로 인한 중단 |
+| `orchestrator_archive_failed` | ERROR | Archive 저장 실패로 전달과 checkpoint를 보류함 |
+| `orchestrator_digest_started` / `orchestrator_digest_skipped` / `orchestrator_weekly_digest_complete` | INFO | 주간별 digest 생성과 전달 |
+| `orchestrator_recipient_not_delivered` / `orchestrator_recipient_delivery_failed` / `orchestrator_digest_partial` / `orchestrator_digest_failed` | WARNING | 익명화된 수신자에 대한 전달 거부 또는 실패 |
+| `checkpoint_read_failed` / `checkpoint_commit_failed` / `checkpoint_not_advanced` / `checkpoint_committed` | WARNING/INFO | Durable watermark 읽기와 commit 결과 |
+| `orchestrator_run_complete` / `orchestrator_run_failed` | INFO/ERROR | 최종 카운터, 상태, 오류, 진단 수 |
+| `hosted_agent_http_response` / `foundry_hosted_analysis_failed` | INFO/WARNING | Hosted Agent HTTP 상태, `apim-request-id`, 시도 횟수, 실패 유형 |
 
 ### 단건 Hosted Agent 호출
 
@@ -815,7 +853,10 @@ Admin과 Archive는 밝은 운영 화면, 일정한 높이의 입력란, 반응�
 입력과 같은 테두리 작업면 안에 두고, 결과 목록은 별도 하위 제목 아래에 표시합니다. 수동 실행은
 기본적으로 분석과 Archive 저장만 수행하고 이메일은 보내지 않습니다. **Digest 이메일 발송**을
 선택해야 전달하며, 드라이런은 대상만 확인하므로 발송과 동시에 요청할 수 없습니다. 실행 진단은
-처리 수, Archive/checkpoint/전달 상태와 제한된 오류를 표시합니다. 최근 업데이트는 URL 입력으로
+처리 수, Archive/checkpoint/전달 상태와 제한된 오류를 표시합니다. 실행을 열면 **Issues (N)**
+목록에 기록된 원인이 하나씩 나옵니다. 각 항목에는 단계, 메시지, 영향받은 업데이트 또는 digest 주간,
+오류 유형, HTTP 상태, trace ID, request ID, 기록 시각이 있고 50개를 넘어 생략된 항목 수도
+알려 줍니다. 최근 업데이트는 URL 입력으로
 바로 가져올 수 있습니다. 관리 콘솔에서 만든 구독자는 제자리에서 수정할 수 있고 배포 구독자는
 계속 보호됩니다. 관리 표는 작업 열을 첫 열에 두므로 mobile 운영자는 부가 필드를 가로로
 스크롤하기 전에도 진단·수정·삭제·선택 명령을 사용할 수 있습니다. 작업 열은 가로 스크롤 중에도

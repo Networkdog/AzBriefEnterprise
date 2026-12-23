@@ -369,6 +369,8 @@ class TestAdminPage:
         assert "tr.dataset.status = r.status" in page
         assert "['partial', 'Partial']" in page
         assert "partial: 'Partial'" in page
+        assert 'id="run-detail-issues"' in page
+        assert "renderRunIssues(run.issues, run.issues_dropped)" in page
         assert "Send weekly digest emails" in page
         assert "$('run-form').reportValidity()" in page
         assert "$('start-date').value > $('end-date').value" in page

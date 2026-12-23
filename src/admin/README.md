@@ -83,6 +83,10 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
   그대로 유지합니다. 미완료 수동 대상은 자동 재개되지 않습니다.
 - 실행 이력의 진단은 safe `RunRecord` projection만 사용해 Archive 실패, 전달, checkpoint, bounded
   error를 표시합니다. 원시 tenant evidence나 secret은 표시하지 않습니다.
+- 실행 상세의 **Issues (N)** 목록은 `RunRecord.issues`를 `textContent`로만 렌더링합니다. 각 항목은
+  단계, 메시지, 공개 Update ID/제목 또는 digest 주간, 오류 유형, HTTP 상태, trace ID, request ID,
+  기록 시각을 보여 줍니다. 서버가 마스킹과 길이 제한을 적용하고 최대 50개만 보관하며, 초과분은
+  `issues_dropped`로 알립니다. 수신자는 주소 대신 `recipient #N`으로만 표시합니다.
 - Console-managed 구독자는 ETag 보호 `PUT`으로 수정할 수 있지만 배포 구독자는 수정·삭제할 수
   없습니다. 이메일 변경은 모든 배포/관리 구독자와 중복되지 않아야 합니다.
 - 배포 cron은 보호된 기본 일정이고 Admin 일정은 추가 항목입니다. 같은 일정 occurrence는

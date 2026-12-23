@@ -129,6 +129,13 @@ class _ApplicationInsightsErrorHandler(logging.Handler):
                     "http_request_id",
                     "error_type",
                     "error_message",
+                    "error",
+                    "stage",
+                    "reason",
+                    "recipient",
+                    "week_range",
+                    "issue_count",
+                    "elapsed_s",
                 }
                 and isinstance(value, (str, bool, int, float))
             }

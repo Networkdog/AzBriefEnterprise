@@ -12,6 +12,7 @@ from src.agent.scope import AnalysisScope
 from src.archive.models import ArchiveReceipt
 from src.config import get_settings
 from src.orchestrator import (
+    MAX_RUN_ISSUES,
     RunRecord,
     RunSelection,
     RunStore,
@@ -844,6 +845,9 @@ class TestExecuteRun:
         assert record.email_sent is True
         assert record.checkpoint_committed is False
         assert email.calls == [{"items": 4, "recipient": None}]
+        assert [issue["stage"] for issue in record.issues] == ["analysis"] * 3 + ["halted"]
+        assert "93 target(s) were not run" in record.issues[-1]["message"]
+        assert "first issue: [analysis] u" in record.error
         logger.warning.assert_any_call(
             "orchestrator_analysis_halted",
             run_id=record.run_id,
@@ -1038,6 +1042,10 @@ class TestCheckpointIntegration:
 
         assert record.status == "completed"
         assert record.checkpoint_committed is False
+        assert record.error == ""
+        [issue] = record.issues
+        assert issue["stage"] == "checkpoint"
+        assert "next run re-covers this window: blob unreachable" in issue["message"]
 
     @pytest.mark.asyncio
     async def test_an_unreadable_store_falls_back_to_the_default_window(self, store):
@@ -1048,6 +1056,9 @@ class TestCheckpointIntegration:
 
         assert record.since is not None
         assert record.since > datetime.now(UTC) - timedelta(hours=25)
+        [issue] = record.issues
+        assert issue["stage"] == "checkpoint"
+        assert "fell back to the last 24 hours: blob unreachable" in issue["message"]
 
     @pytest.mark.asyncio
     async def test_archive_failure_blocks_email_and_checkpoint(self, store):
@@ -1074,3 +1085,175 @@ class TestCheckpointIntegration:
         assert record.pending == 2
         assert email.calls == []
         assert checkpoint.advanced == []
+        assert [issue["stage"] for issue in record.issues] == ["archive"]
+        assert record.issues[0]["update_id"] == "u0"
+        assert "delivery and checkpoint were withheld: archive unavailable" in (
+            record.issues[0]["message"]
+        )
+
+
+class TestRunIssues:
+    """A partial or failed run explains itself through redacted, bounded issues."""
+
+    @pytest.mark.asyncio
+    async def test_failed_analysis_is_listed_with_the_update_and_cause(self):
+        record = RunRecord(run_id="issue-analysis", since=datetime(2026, 7, 1, tzinfo=UTC))
+
+        await execute_run(
+            record, _FakeAnalyzer(fail_ids={"u0"}), _FakeEmailService(), _FakeParser(_targets(2))
+        )
+
+        assert record.status == "partial"
+        [issue] = record.to_dict()["issues"]
+        assert issue["stage"] == "analysis"
+        assert issue["update_id"] == "u0"
+        assert issue["update_title"] == "Update 0"
+        assert issue["error_type"] == "RuntimeError"
+        assert issue["message"] == "analysis exploded"
+        assert issue["at"]
+        assert record.error.endswith("first issue: [analysis] u0: analysis exploded")
+
+    @pytest.mark.asyncio
+    async def test_hosted_agent_identifiers_reach_the_issue(self):
+        from src.agent.hosted_client import HostedAgentError
+
+        class _HostedFailure(_FakeAnalyzer):
+            async def analyze_update(self, update, scope=None):
+                error = HostedAgentError(
+                    "Hosted Agent request failed: HTTP 424 (DependencyFailed)",
+                    status_code=424,
+                    request_id="req-424",
+                )
+                error.trace_id = "trace-424"
+                raise error
+
+        record = RunRecord(run_id="issue-hosted", since=datetime(2026, 7, 1, tzinfo=UTC))
+
+        await execute_run(record, _HostedFailure(), _FakeEmailService(), _FakeParser(_targets(1)))
+
+        [analysis, digest] = record.issues
+        assert analysis["error_type"] == "HostedAgentError"
+        assert analysis["status_code"] == 424
+        assert analysis["request_id"] == "req-424"
+        assert analysis["trace_id"] == "trace-424"
+        assert "DependencyFailed" in analysis["message"]
+        assert digest["stage"] == "digest"
+        assert "nothing to send" in digest["message"]
+
+    @pytest.mark.asyncio
+    async def test_rejected_default_digest_carries_the_transport_reason(self):
+        class _RejectingEmail(_FakeEmailService):
+            def __init__(self):
+                super().__init__(delivered=False)
+                self.last_delivery_error = {
+                    "error_type": "MailTransportError",
+                    "message": "Graph sendMail returned HTTP 403",
+                    "status_code": 403,
+                }
+
+        record = RunRecord(run_id="issue-delivery", since=datetime(2026, 7, 1, tzinfo=UTC))
+
+        await execute_run(record, _FakeAnalyzer(), _RejectingEmail(), _FakeParser(_targets(1)))
+
+        assert record.status == "partial"
+        [issue] = record.issues
+        assert issue["stage"] == "delivery"
+        assert issue["status_code"] == 403
+        assert issue["error_type"] == "MailTransportError"
+        assert issue["week_range"]
+        assert issue["message"] == (
+            "Digest for the default recipient was not delivered: Graph sendMail returned HTTP 403"
+        )
+
+    @pytest.mark.asyncio
+    async def test_subscriber_failures_are_numbered_without_addresses(self, monkeypatch):
+        from src.config import Subscriber
+
+        class Configuration:
+            async def get_subscribers(self):
+                return [
+                    Subscriber(email="one@example.com", name="One", language="en"),
+                    Subscriber(email="two@example.com", name="Two", language="ko"),
+                ]
+
+        class _PerRecipientEmail(_FakeEmailService):
+            async def send_digest_report(self, items, **kwargs):
+                await super().send_digest_report(items, **kwargs)
+                if kwargs["recipient"] == "one@example.com":
+                    return False
+                raise RuntimeError("Graph rejected two@example.com")
+
+        monkeypatch.setattr("src.error_logging._secret_values", ())
+        monkeypatch.setattr("src.orchestrator.get_admin_configuration", lambda: Configuration())
+        record = RunRecord(run_id="issue-subscribers", since=datetime(2026, 7, 1, tzinfo=UTC))
+
+        await execute_run(record, _FakeAnalyzer(), _PerRecipientEmail(), _FakeParser(_targets(1)))
+
+        issues = record.to_dict()["issues"]
+        assert record.status == "partial"
+        assert [issue["stage"] for issue in issues] == ["delivery", "delivery"]
+        assert "recipient #1 was not delivered" in issues[0]["message"]
+        assert "the mail transport reported no delivery" in issues[0]["message"]
+        assert issues[1]["message"].startswith("Digest for recipient #2 failed: ")
+        assert "@example.com" not in str(issues)
+        assert "@example.com" not in record.to_dict()["error"]
+
+    @pytest.mark.asyncio
+    async def test_selection_failure_is_recorded_once(self):
+        class _BrokenParser:
+            async def get_updates(self):
+                raise RuntimeError("feed down")
+
+        record = RunRecord(run_id="issue-selection")
+
+        await execute_run(record, _FakeAnalyzer(), _FakeEmailService(), _BrokenParser())
+
+        assert record.status == "failed"
+        [issue] = record.issues
+        assert issue["stage"] == "selection"
+        assert issue["message"] == "Target selection (checkpoint) failed: feed down"
+
+    @pytest.mark.asyncio
+    async def test_unexpected_run_failure_becomes_a_run_issue(self, monkeypatch):
+        async def _exploding_digest(*_args, **_kwargs):
+            raise RuntimeError("digest pipeline crashed")
+
+        monkeypatch.setattr("src.orchestrator._send_digest", _exploding_digest)
+        record = RunRecord(run_id="issue-run", since=datetime(2026, 7, 1, tzinfo=UTC))
+
+        await execute_run(record, _FakeAnalyzer(), _FakeEmailService(), _FakeParser(_targets(1)))
+
+        assert record.status == "failed"
+        [issue] = record.issues
+        assert issue["stage"] == "run"
+        assert issue["error_type"] == "RuntimeError"
+        assert issue["message"] == "digest pipeline crashed"
+
+    def test_issue_list_is_capped_and_counts_the_overflow(self):
+        record = RunRecord(run_id="issue-cap")
+
+        for index in range(MAX_RUN_ISSUES + 5):
+            record.add_issue("analysis", f"failure {index}", update_id=f"u{index}")
+
+        payload = record.to_dict()
+        assert len(payload["issues"]) == MAX_RUN_ISSUES
+        assert payload["issues_dropped"] == 5
+        assert payload["issues"][-1]["message"] == f"failure {MAX_RUN_ISSUES - 1}"
+
+    def test_issue_fields_are_redacted_and_bounded(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr("src.error_logging._secret_values", ())
+        record = RunRecord(run_id="issue-redaction")
+
+        record.add_issue(
+            "delivery",
+            "Failure for user@example.com; api_key=private-key " + "x" * 2000,
+            update_title="t" * 1000,
+            status_code="403",  # type: ignore[arg-type]
+        )
+
+        [issue] = record.to_dict()["issues"]
+        assert "user@example.com" not in issue["message"]
+        assert "private-key" not in issue["message"]
+        assert len(issue["message"]) <= 500
+        assert len(issue["update_title"]) <= 200
+        assert issue["status_code"] is None

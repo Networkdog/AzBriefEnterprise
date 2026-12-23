@@ -50,8 +50,19 @@ async function checkControlSurfaces(page, baseUrl = 'http://127.0.0.1:8765') {
     await page.locator('#runs').getByRole('button', {name:'View', exact:true}).last().click();
     await page.locator('#run-detail-error').waitFor({state:'visible'});
     assert(await page.locator('#run-detail-error').innerText() === 'Error: Synthetic upstream timeout', 'Run diagnostics keep the specific failure');
+    assert(!(await page.locator('#run-detail-issues').isVisible()), 'Runs without issues hide the issue list');
     await page.locator('#run-detail-close').click();
     assert(!(await page.locator('#run-detail').isVisible()), 'Run details close');
+    await page.locator('#runs-filter').selectOption('partial');
+    await page.locator('#runs').getByRole('button', {name:'View', exact:true}).last().click();
+    await page.locator('#run-detail-issues').waitFor({state:'visible'});
+    assert(await page.locator('#run-detail-issue-list > li').count() === 2, 'Partial run lists each recorded issue');
+    const firstIssue = await page.locator('#run-detail-issue-list > li').first().innerText();
+    assert(firstIssue.includes('update-504312') && firstIssue.includes('HTTP 424') && firstIssue.includes('4f0d2c1b9a8e4e53'),
+      'Run issues name the update, cause, and trace ID');
+    assert((await page.locator('#run-detail-issues-title').innerText()) === 'Issues (2)', 'Issue heading counts issues');
+    await page.locator('#run-detail-close').click();
+    await page.locator('#runs-filter').selectOption('');
     page.off('request', trackRuns);
 
     await page.goto(baseUrl + '/archive');

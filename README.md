@@ -308,6 +308,13 @@ this status alone, so operational validation must inspect these fields together:
 | `pending` | Number of items beyond the contiguous completed prefix that the checkpoint does not yet cover |
 | `email_sent` | Whether the default digest was sent when there are no subscribers, or at least one subscriber received it otherwise |
 | `checkpoint_committed` | Whether the calculated watermark actually advanced in the durable store |
+| `issues` | Up to 50 redacted diagnostics explaining what went wrong and where (see below) |
+| `issues_dropped` | Number of further diagnostics omitted after the 50-item cap |
+
+A non-dry run that reaches the end with failed, pending, or deferred items, a consecutive-failure
+halt, or an undelivered requested digest ends as `partial`. The scheduler treats `partial` like
+`failed` (process exit code `1`). Its `error` summarizes the counts and appends the first issue,
+for example `...; first issue: [analysis] 123456: Hosted Agent request failed: HTTP 424 (...)`.
 
 The current checkpoint tracks **processing state for the analysis window**; it is not a delivery
 queue. An archive write failure blocks both the digest and checkpoint, but digest delivery failure
@@ -315,6 +322,38 @@ is separate. The analyzed contiguous prefix may therefore be committed even when
 fails with `email_sent=false`, and the next scheduled run does not retry only the email. Stronger
 delivery guarantees require a separate outbox or delivery checkpoint. Operators should alert on
 the counters above and delivery logs together rather than relying on `completed` alone.
+
+### Run diagnostics and logs
+
+Each run records the specific cause of every problem in `RunRecord.issues`, so `partial` and
+`failed` are never bare labels. An issue has a `stage` (`selection`, `analysis`, `deferred`,
+`halted`, `archive`, `digest`, `delivery`, `checkpoint`, `run`), a `message`, the affected public
+`update_id`/`update_title` or digest `week_range`, `error_type`, `status_code`, Hosted `trace_id`,
+service `request_id`, and the UTC time it was recorded. Messages are passed through the same
+redaction as logs (email addresses, credentials, tokens, and URL query strings are masked) and are
+bounded (500 characters per message, 50 issues per run). Recipients are identified only as
+`the default recipient` or `recipient #N`, never by address, and raw tenant evidence or report
+content is never copied into an issue.
+
+The Hosted Agent proxy keeps the safe service error code and the `apim-request-id` header of a
+failed Responses call (`Hosted Agent request failed: HTTP 403 (PermissionDenied)`) but drops the
+service's free-text message. `EmailService.last_delivery_error` exposes the transport failure type,
+message, and HTTP status of the latest digest send; unexpected exceptions are reduced to their type.
+
+The same run is traceable in the structured JSON logs through `run_id`:
+
+| Event | Level | Meaning |
+|---|---|---|
+| `orchestrator_run_started` / `orchestrator_targets_selected` / `orchestrator_run_empty` | INFO | Run options, the resolved target window and count, or an empty window |
+| `orchestrator_update_started` / `orchestrator_update_analyzed` / `orchestrator_update_archived` | INFO | Per-update progress with elapsed time |
+| `orchestrator_update_deferred` | INFO | Update left for the next run because the run-time budget is insufficient |
+| `orchestrator_update_failed` / `orchestrator_analysis_halted` | WARNING | Isolated analysis failure or consecutive-failure stop |
+| `orchestrator_archive_failed` | ERROR | Archive write failed; delivery and checkpoint were withheld |
+| `orchestrator_digest_started` / `orchestrator_digest_skipped` / `orchestrator_weekly_digest_complete` | INFO | Digest build and delivery per week |
+| `orchestrator_recipient_not_delivered` / `orchestrator_recipient_delivery_failed` / `orchestrator_digest_partial` / `orchestrator_digest_failed` | WARNING | Rejected or failed delivery to an anonymized recipient |
+| `checkpoint_read_failed` / `checkpoint_commit_failed` / `checkpoint_not_advanced` / `checkpoint_committed` | WARNING/INFO | Durable watermark read and commit outcome |
+| `orchestrator_run_complete` / `orchestrator_run_failed` | INFO/ERROR | Final counters, status, error, and issue count |
+| `hosted_agent_http_response` / `foundry_hosted_analysis_failed` | INFO/WARNING | Hosted Agent HTTP status, `apim-request-id`, attempt, and failure type |
 
 ### One Hosted Agent call
 
@@ -833,7 +872,10 @@ mutation button stays in the same bordered action surface as its inputs, with th
 under a separate subsection heading. Manual runs default to analysis and Archive persistence
 without email delivery; selecting **Digest email** opts in to delivery, while dry-run only resolves
 targets and cannot request email. Run diagnostics expose counts, Archive/checkpoint/delivery state,
-and a bounded error. A recent update can populate the manual-run URL directly. Console-managed
+and a bounded error. Opening a run shows an **Issues (N)** list with each recorded cause: stage,
+message, affected update or digest week, error type, HTTP status, trace ID, request ID, and time,
+plus a note when more than 50 issues were omitted. A recent update can populate the manual-run URL
+directly. Console-managed
 subscriber profiles can be edited in place; deployment-defined subscribers remain protected.
 Management tables keep the action column first so mobile operators can act before horizontal
 scrolling through secondary fields.

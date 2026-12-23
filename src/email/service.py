@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from structlog import get_logger
 
 from src.agent.models import AnalysisResult, ImpactSummary, extract_retirement_countdowns
 from src.agent.scope import AnalysisScope
 from src.config import Subscriber, get_settings
+from src.error_logging import redact_text
 
 if TYPE_CHECKING:
     from src.agent.hosted_client import HostedAgentAnalyzer
@@ -114,6 +115,21 @@ class EmailService:
                 or (self.settings.mail_logic_app_url or "").strip()
             )
         )
+        # Secret- and recipient-free reason for the most recent failed digest send,
+        # read by the orchestrator to explain an undelivered digest in run diagnostics.
+        self.last_delivery_error: Optional[dict[str, Any]] = None
+
+    def _record_delivery_error(self, exc: BaseException) -> None:
+        """Keep a redacted, recipient-free reason for the latest failed delivery."""
+        if isinstance(exc, MailTransportError):
+            message = redact_text(str(exc))[:300] or "Mail transport rejected the message"
+        else:
+            message = f"Unexpected {type(exc).__name__} while sending mail"
+        self.last_delivery_error = {
+            "error_type": type(exc).__name__,
+            "message": message,
+            "status_code": getattr(exc, "status_code", None),
+        }
 
     async def _submit(self, message: dict) -> dict:
         """Send one message through the shared Logic App relay or Microsoft Graph sendMail.
@@ -487,14 +503,14 @@ class EmailService:
         if not self._use_email and not (recipient and self._transport_ready):
             return self._print_to_console(update, result, email_content)
 
-        recipient = recipient or self.settings.email_recipient_address
-
         logger.info(
             "Sending analysis report email",
             update_id=update.id,
-            recipient=recipient,
+            explicit_recipient=recipient is not None,
             relevance=result.relevance,
         )
+
+        recipient = recipient or self.settings.email_recipient_address
 
         try:
             message = {
@@ -537,14 +553,17 @@ class EmailService:
                     pass
             logger.error(
                 "Failed to send email",
-                error=str(e),
+                error=redact_text(str(e)),
+                error_type=type(e).__name__,
+                status_code=e.status_code,
                 update_id=update.id,
             )
             return False
         except Exception as e:
             logger.error(
                 "Unexpected error sending email",
-                error=str(e),
+                error=redact_text(str(e)),
+                error_type=type(e).__name__,
                 update_id=update.id,
             )
             return False
@@ -612,7 +631,7 @@ class EmailService:
             )
             scope_outcomes = dict(zip(unique_scopes, outcomes))
 
-        async def _customize(sub):
+        async def _customize(number: int, sub):
             scope = subscriber_scopes[sub.email]
             source_result = base_result
             if scope.is_bounded:
@@ -620,7 +639,7 @@ class EmailService:
                 if isinstance(source_result, BaseException) or source_result is None:
                     logger.warning(
                         "subscriber_scoped_analysis_failed",
-                        subscriber=sub.email,
+                        recipient=f"recipient #{number}",
                         update_id=update.id,
                         error=(
                             type(source_result).__name__
@@ -632,10 +651,18 @@ class EmailService:
             try:
                 return await analyzer.customize_for_subscriber(source_result, sub, update)
             except Exception as e:
-                logger.error("Customization failed", subscriber=sub.email, error=str(e))
+                logger.error(
+                    "Customization failed",
+                    recipient=f"recipient #{number}",
+                    update_id=update.id,
+                    error=redact_text(str(e)),
+                    error_type=type(e).__name__,
+                )
                 return source_result
 
-        customized_results = await asyncio.gather(*[_customize(s) for s in subscribers])
+        customized_results = await asyncio.gather(
+            *[_customize(number, s) for number, s in enumerate(subscribers, start=1)]
+        )
 
         _custom_elapsed = time.time() - _t0
         logger.info(
@@ -647,15 +674,15 @@ class EmailService:
         # Phase 2: Send all emails in parallel
         _t1 = time.time()
 
-        async def _send(sub, result):
+        async def _send(number: int, sub, result):
+            recipient_label = f"recipient #{number}"
             try:
                 if result is None:
                     return False
                 if self.settings.report_filtering_enabled and not result.should_notify:
                     logger.info(
                         "Subscriber report skipped - not relevant to role",
-                        subscriber=sub.email,
-                        name=sub.name,
+                        recipient=recipient_label,
                         role=sub.role,
                     )
                     return False
@@ -666,7 +693,7 @@ class EmailService:
                 if alert_level == "critical_only" and urg != "critical":
                     logger.info(
                         "Subscriber report filtered by alert_level",
-                        subscriber=sub.email,
+                        recipient=recipient_label,
                         alert_level=alert_level,
                         urgency=urg,
                     )
@@ -674,7 +701,7 @@ class EmailService:
                 if alert_level == "important_and_above" and urg not in ("critical", "high"):
                     logger.info(
                         "Subscriber report filtered by alert_level",
-                        subscriber=sub.email,
+                        recipient=recipient_label,
                         alert_level=alert_level,
                         urgency=urg,
                     )
@@ -687,16 +714,22 @@ class EmailService:
                     language=sub.language,
                     archive_url=("" if subscriber_scopes[sub.email].is_bounded else archive_url),
                 )
-                logger.info(
-                    "Subscriber report sent", subscriber=sub.email, name=sub.name, sent=sent
-                )
+                logger.info("Subscriber report sent", recipient=recipient_label, sent=sent)
                 return sent
             except Exception as e:
-                logger.error("Failed to send to subscriber", subscriber=sub.email, error=str(e))
+                logger.error(
+                    "Failed to send to subscriber",
+                    recipient=recipient_label,
+                    error=redact_text(str(e)),
+                    error_type=type(e).__name__,
+                )
                 return False
 
         send_results = await asyncio.gather(
-            *[_send(s, r) for s, r in zip(subscribers, customized_results)]
+            *[
+                _send(number, s, r)
+                for number, (s, r) in enumerate(zip(subscribers, customized_results), start=1)
+            ]
         )
 
         _send_elapsed = time.time() - _t1
@@ -1269,8 +1302,14 @@ class EmailService:
         Returns:
             True if sent/printed successfully.
         """
+        self.last_delivery_error = None
         if not items:
             logger.info("No items for digest — skipping")
+            self.last_delivery_error = {
+                "error_type": "NoItems",
+                "message": "The digest had no items to send",
+                "status_code": None,
+            }
             return False
 
         email_content = self.build_digest_content(items, date_range, language)
@@ -1284,13 +1323,14 @@ class EmailService:
             print("=" * 80 + "\n")
             return True
 
-        recipient = recipient or self.settings.email_recipient_address
-
         logger.info(
             "Sending digest report",
-            recipient=recipient,
+            explicit_recipient=recipient is not None,
             update_count=len(items),
+            date_range=date_range,
+            language=language,
         )
+        recipient = recipient or self.settings.email_recipient_address
 
         try:
             message = {
@@ -1305,13 +1345,31 @@ class EmailService:
                 },
             }
 
-            await self._submit(message)
-            logger.info("Digest email sent", recipient=recipient)
+            send_result = await self._submit(message)
+            logger.info(
+                "Digest email sent",
+                update_count=len(items),
+                date_range=date_range,
+                message_id=send_result.get("id") if isinstance(send_result, dict) else None,
+            )
             return True
 
         except MailTransportError as e:
-            logger.error("Failed to send digest", error=str(e))
+            self._record_delivery_error(e)
+            logger.error(
+                "Failed to send digest",
+                error=self.last_delivery_error["message"],
+                error_type=type(e).__name__,
+                status_code=e.status_code,
+                date_range=date_range,
+            )
             return False
         except Exception as e:
-            logger.error("Unexpected error sending digest", error=str(e))
+            self._record_delivery_error(e)
+            logger.error(
+                "Unexpected error sending digest",
+                error=redact_text(str(e)),
+                error_type=type(e).__name__,
+                date_range=date_range,
+            )
             return False

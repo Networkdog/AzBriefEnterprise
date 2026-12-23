@@ -230,6 +230,35 @@ class TestEmailServiceDelivery:
         )
 
         assert await service.send_digest_report([{"update": object()}], "2026-09-08") is False
+        assert service.last_delivery_error == {
+            "error_type": "MailTransportError",
+            "message": "down",
+            "status_code": 502,
+        }
+
+    @pytest.mark.asyncio
+    async def test_delivery_error_is_reset_and_hides_unexpected_details(self, monkeypatch):
+        service = _service(monkeypatch)
+        service.build_digest_content = MagicMock(
+            return_value={"html_content": "<p>d</p>", "subject": "digest", "plain_content": "d"}
+        )
+        monkeypatch.setattr(
+            service, "_submit", AsyncMock(side_effect=ValueError("admin@contoso.com rejected"))
+        )
+
+        assert await service.send_digest_report([{"update": object()}], "2026-09-08") is False
+        assert service.last_delivery_error == {
+            "error_type": "ValueError",
+            "message": "Unexpected ValueError while sending mail",
+            "status_code": None,
+        }
+
+        assert await service.send_digest_report([], "2026-09-08") is False
+        assert service.last_delivery_error["error_type"] == "NoItems"
+
+        monkeypatch.setattr(service, "_submit", AsyncMock(return_value={"id": "m1"}))
+        assert await service.send_digest_report([{"update": object()}], "2026-09-08") is True
+        assert service.last_delivery_error is None
 
     @pytest.mark.asyncio
     async def test_single_report_retries_once_on_a_transient_failure(

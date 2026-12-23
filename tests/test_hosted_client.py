@@ -277,6 +277,53 @@ async def test_customization_fails_fast_and_preserves_status(monkeypatch):
     assert len(attempts) == 1
 
 
+@pytest.mark.asyncio
+async def test_http_failure_keeps_the_service_code_and_request_id_but_not_the_message(
+    monkeypatch,
+):
+    class Credential:
+        def get_token(self, _scope):
+            return type("Token", (), {"token": "entra-token"})()
+
+        def close(self):
+            return None
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, *_args, **_kwargs):
+            return httpx.Response(
+                403,
+                json={"error": {"code": "PermissionDenied", "message": "tenant secret detail"}},
+                headers={"apim-request-id": "req-403"},
+                request=httpx.Request("POST", _ENDPOINT),
+            )
+
+    monkeypatch.setattr(hosted_client, "get_azure_credential", lambda: Credential())
+    monkeypatch.setattr(hosted_client.httpx, "AsyncClient", Client)
+    request = HostedCustomizationRequest(
+        update=HostedUpdate.model_validate(_update().to_dict()),
+        result=_result_payload(),
+        subscriber=HostedSubscriber(email="admin@example.com", name="Admin"),
+        trace_id="trace-3",
+    )
+
+    with pytest.raises(hosted_client.HostedAgentError) as exc:
+        await hosted_client.invoke_hosted_agent(_settings(), request)
+
+    assert str(exc.value) == "Hosted Agent request failed: HTTP 403 (PermissionDenied)"
+    assert exc.value.status_code == 403
+    assert exc.value.request_id == "req-403"
+    assert "tenant secret detail" not in str(exc.value)
+
+
 def test_proxy_fails_closed_without_a_hosted_agent_name():
     with pytest.raises(hosted_client.HostedAgentError):
         hosted_client.HostedAgentAnalyzer(_settings(foundry_hosted_agent_name=None))

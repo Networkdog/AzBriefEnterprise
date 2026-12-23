@@ -129,7 +129,35 @@ def create_app() -> FastAPI:
         },
     ]
     runs = []
-    for index, status in enumerate(("running", "completed", "failed", "completed")):
+    partial_issues = [
+        {
+            "at": (_NOW - timedelta(hours=3, minutes=4)).isoformat(),
+            "stage": "analysis",
+            "message": "HostedAgentError: Hosted Agent request failed with HTTP 424 (code: "
+            "upstream_timeout)",
+            "update_id": "update-504312",
+            "update_title": "Retirement: Azure Storage TLS 1.0 and 1.1 support",
+            "error_type": "HostedAgentError",
+            "status_code": 424,
+            "trace_id": "4f0d2c1b9a8e4e53",
+            "request_id": "9b8e6c2a-3d41-4f6b-9a71-0f1e2d3c4b5a",
+            "week_range": "",
+        },
+        {
+            "at": (_NOW - timedelta(hours=3, minutes=1)).isoformat(),
+            "stage": "delivery",
+            "message": "Digest was not delivered to recipient #2: MailTransportError: "
+            "Microsoft Graph sendMail returned HTTP 403",
+            "update_id": "",
+            "update_title": "",
+            "error_type": "MailTransportError",
+            "status_code": 403,
+            "trace_id": "",
+            "request_id": "",
+            "week_range": "",
+        },
+    ]
+    for index, status in enumerate(("running", "completed", "failed", "partial")):
         runs.append(
             {
                 "run_id": f"{index + 1:032x}",
@@ -138,7 +166,7 @@ def create_app() -> FastAPI:
                 "selection": {"mode": "recent", "recent_count": 10},
                 "total": 10,
                 "analyzed": 4 if status == "running" else 9,
-                "failed": int(status == "failed"),
+                "failed": int(status in ("failed", "partial")),
                 "deferred": 0,
                 "pending": 6 if status == "running" else 0,
                 "relevant": 6,
@@ -148,12 +176,18 @@ def create_app() -> FastAPI:
                 "started_at": (_NOW - timedelta(hours=index)).isoformat(),
                 "finished_at": None if status == "running" else _NOW.isoformat(),
                 "dry_run": False,
-                "send_email": False,
+                "send_email": status == "partial",
                 "email_sent": False,
                 "commit_checkpoint": False,
                 "checkpoint_committed": False,
                 "watermark": None,
-                "error": "Synthetic upstream timeout" if status == "failed" else None,
+                "error": {
+                    "failed": "Synthetic upstream timeout",
+                    "partial": "1 of 10 update(s) failed analysis; first issue: [analysis] "
+                    "update-504312: HostedAgentError: Hosted Agent request failed with HTTP 424",
+                }.get(status),
+                "issues": partial_issues if status == "partial" else [],
+                "issues_dropped": 0,
             }
         )
 

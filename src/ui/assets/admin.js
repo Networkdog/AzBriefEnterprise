@@ -423,7 +423,54 @@ function renderRunDetail(run) {
   ].forEach(([label, value]) => addRunFact(facts, label, value));
   const error = $('run-detail-error'); error.hidden = !run.error;
   error.textContent = run.error ? 'Error: ' + run.error : '';
+  renderRunIssues(run.issues, run.issues_dropped);
   detail.hidden = false;
+}
+
+const RUN_ISSUE_STAGES = {
+  selection: 'Target selection', analysis: 'Analysis', deferred: 'Deferred',
+  halted: 'Analysis halted', archive: 'Archive', digest: 'Digest',
+  delivery: 'Email delivery', checkpoint: 'Checkpoint', run: 'Run'
+};
+
+function renderRunIssues(issues, dropped) {
+  const section = $('run-detail-issues'); const list = $('run-detail-issue-list');
+  const more = $('run-detail-issues-dropped');
+  const items = Array.isArray(issues) ? issues : [];
+  const extra = Number(dropped) || 0;
+  list.replaceChildren();
+  items.forEach((issue) => {
+    const item = document.createElement('li'); item.className = 'run-issue';
+    const head = document.createElement('div'); head.className = 'run-issue-head';
+    const stage = document.createElement('span'); stage.className = 'run-issue-stage';
+    stage.textContent = RUN_ISSUE_STAGES[issue.stage] || issue.stage || 'Run';
+    head.appendChild(stage);
+    const subject = [issue.update_id, issue.update_title].filter(Boolean).join(' · ');
+    if (subject) {
+      const target = document.createElement('span'); target.className = 'run-issue-subject';
+      target.textContent = subject; head.appendChild(target);
+    }
+    const message = document.createElement('p'); message.className = 'run-issue-message';
+    message.textContent = issue.message || 'Unknown error';
+    const meta = document.createElement('dl'); meta.className = 'run-issue-meta';
+    [
+      ['Error type', issue.error_type], ['HTTP status', issue.status_code],
+      ['Week', issue.week_range], ['Trace ID', issue.trace_id],
+      ['Request ID', issue.request_id], ['Recorded', issue.at ? displayedDateTime(issue.at) : '']
+    ].forEach(([label, value]) => {
+      if (value === undefined || value === null || value === '') return;
+      const term = document.createElement('dt'); term.textContent = label;
+      const description = document.createElement('dd'); description.textContent = String(value);
+      meta.append(term, description);
+    });
+    item.append(head, message);
+    if (meta.childElementCount) item.appendChild(meta);
+    list.appendChild(item);
+  });
+  $('run-detail-issues-title').textContent = 'Issues (' + (items.length + extra) + ')';
+  more.hidden = !extra;
+  more.textContent = extra ? '+' + extra + ' more issue(s) were not kept. See the run log for all of them.' : '';
+  section.hidden = !items.length && !extra;
 }
 
 async function showRunDetail(runId, button) {
@@ -434,7 +481,7 @@ async function showRunDetail(runId, button) {
     $('run-detail-close').onclick = () => { $('run-detail').hidden = true; button.focus(); };
   }
   catch (e) {
-    activeRunDetail = null;
+    activeRunDetail = null; renderRunIssues([], 0);
     $('run-detail').hidden = false; $('run-detail-error').hidden = false;
     $('run-detail-error').textContent = 'Could not load run details: ' + e.message;
   } finally { button.disabled = false; }
