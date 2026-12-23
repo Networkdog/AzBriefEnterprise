@@ -41,17 +41,27 @@ if [ "$INCLUDE_KIT" -eq 1 ]; then
     cp -f "$HERE/azuredeploy.json" "$HERE/main.json"
   fi
   OUT_DIR="$(dirname "$OUTPUT_PATH")"
+  HOSTED_PKG="$OUT_DIR/${APP_SLUG}-hosted-source.pkg"
+  (cd "$ROOT" && "$PYTHON_BIN" -m scripts.export_foundry_kit_assets --prompt-json "$HERE/foundry-prompt-agents.json" --hosted-zip "$HOSTED_PKG")
+  [ -f "$ROOT/scripts/recreate_kt_foundry.ps1" ] && cp -f "$ROOT/scripts/recreate_kt_foundry.ps1" "$HERE/Recreate-KtFoundry.ps1"
   KIT_ZIP="$OUT_DIR/${APP_SLUG}-customer-kit.zip"
-  "$PYTHON_BIN" - "$HERE" "$OUTPUT_PATH" "$HASH" "$KIT_ZIP" <<'PY'
+  "$PYTHON_BIN" - "$HERE" "$OUTPUT_PATH" "$HASH" "$KIT_ZIP" "$HOSTED_PKG" <<'PY'
 import pathlib, sys, time, zipfile
-here, app_zip, sha, kit_zip = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
+here, app_zip, sha, kit_zip, hosted_pkg = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4]), pathlib.Path(sys.argv[5])
 now_utc = time.gmtime()[:6]
 files = [
     ("azbrief.zip", app_zip.read_bytes(), 0o100644),
     ("azbrief.zip.sha256", f"{sha}  azbrief.zip\n".encode("utf-8"), 0o100644),
 ]
+if hosted_pkg.is_file():
+    files.append((hosted_pkg.name, hosted_pkg.read_bytes(), 0o100644))
+recreate_ps1 = here / "Recreate-KtFoundry.ps1"
+if recreate_ps1.is_file():
+    files.append(("recreate_kt_foundry.ps1", recreate_ps1.read_bytes(), 0o100644))
 for name in (
     "Deploy-AppService.ps1",
+    "Recreate-KtFoundry.ps1",
+    "foundry-prompt-agents.json",
     "deploy-appservice.sh",
     "deploy.config.example.json",
     "azuredeploy.json",

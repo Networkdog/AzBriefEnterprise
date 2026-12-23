@@ -4,7 +4,7 @@ Supports two enterprise delivery modes behind the same ``send(message)`` contrac
 
 1. **Shared Logic App Standard Relay** (:class:`LogicAppMailTransport`, ``MAIL_LOGIC_APP_URL``):
    Posts the mail payload to a shared enterprise Logic App Standard ``Request`` trigger
-   (for example ``logic-az01-stg-cloudwiz-msp-mail-01`` in KT shared infrastructure).
+   (for example ``logic-az01-stg-cloudwiz-msp-sendbot-01`` in ``rg-az01-og084902-stg-cloudwiz-msp-common-01``).
    The SAS callback URL is treated as a secret and never logged or echoed in errors.
 2. **Direct Microsoft Graph** (:class:`GraphMailTransport`):
    Calls ``POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`` directly with the

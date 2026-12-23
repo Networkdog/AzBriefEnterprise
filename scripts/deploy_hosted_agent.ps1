@@ -296,7 +296,8 @@ try {
     }
     $env:AZURE_DEV_USER_AGENT = "microsoft_foundry_skill"
 
-    foreach ($command in @("azd", "git", "python")) {
+    $requiredCommands = if ($FromPackage) { @("azd", "python") } else { @("azd", "git", "python") }
+    foreach ($command in $requiredCommands) {
         if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
             throw "Required command not found: $command"
         }

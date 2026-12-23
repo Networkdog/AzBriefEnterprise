@@ -77,16 +77,30 @@ if ($IncludeDeployKit) {
     throw 'azuredeploy.json is missing and Azure CLI (az bicep) is unavailable.'
   }
 
+  $promptAgentsJson = Join-Path $PSScriptRoot 'foundry-prompt-agents.json'
+  $hostedSourcePkg = Join-Path $outDir "$appSlug-hosted-source.pkg"
+  Push-Location $repoRoot
+  try {
+    & $PythonExecutable -m scripts.export_foundry_kit_assets --prompt-json $promptAgentsJson --hosted-zip $hostedSourcePkg
+    if ($LASTEXITCODE -ne 0) { throw 'export_foundry_kit_assets failed.' }
+  } finally {
+    Pop-Location
+  }
+  Copy-Item (Join-Path $repoRoot 'scripts\recreate_kt_foundry.ps1') (Join-Path $PSScriptRoot 'Recreate-KtFoundry.ps1') -Force
+
   $kitZip = Join-Path $outDir "$appSlug-customer-kit.zip"
   $kitStage = Join-Path $outDir 'customer-kit-stage'
   if (Test-Path $kitStage) { Remove-Item $kitStage -Recurse -Force }
   New-Item -ItemType Directory -Path $kitStage -Force | Out-Null
   Copy-Item $OutputPath (Join-Path $kitStage "$appSlug.zip") -Force
   [IO.File]::WriteAllText((Join-Path $kitStage "$appSlug.zip.sha256"), "$hashValue  $appSlug.zip`n", (New-Object Text.UTF8Encoding($false)))
+  Copy-Item $hostedSourcePkg (Join-Path $kitStage "$appSlug-hosted-source.pkg") -Force
+  Copy-Item (Join-Path $repoRoot 'scripts\recreate_kt_foundry.ps1') (Join-Path $kitStage 'recreate_kt_foundry.ps1') -Force
 
   foreach ($kitFile in @(
     'Deploy-AppService.ps1',
     'Recreate-KtFoundry.ps1',
+    'foundry-prompt-agents.json',
     'deploy-appservice.sh',
     'deploy.config.example.json',
     'azuredeploy.json',
@@ -159,8 +173,10 @@ with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as kz:
         ('connections.json', (logic_root / 'connections.json').read_bytes(), 0o100644),
         ('send-mail/workflow.json', (logic_root / 'send-mail/workflow.json').read_bytes(), 0o100644),
         ('Deploy-MailLogicApp.ps1', (logic_root / 'infra/Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
+        ('deploy_mail_logicapp.ps1', (logic_root / 'infra/Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
         ('deploy-mail-logicapp.sh', (logic_root / 'infra/deploy-mail-logicapp.sh').read_bytes().replace(b'\r\n', b'\n'), 0o100755),
         ('deploy.mail-logicapp.example.json', (logic_root / 'infra/deploy.mail-logicapp.example.json').read_bytes(), 0o100644),
+        ('main.bicep', (logic_root / 'infra/main.bicep').read_bytes(), 0o100644),
         ('azuredeploy.json', (logic_root / 'infra/azuredeploy.json').read_bytes(), 0o100644),
     ]:
         zi = zipfile.ZipInfo(arc, date_time=now_utc)

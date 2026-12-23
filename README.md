@@ -644,8 +644,8 @@ enterprise transports:
 
 1. **Shared Multi-Tool Logic App Standard Relay (`LogicAppMailTransport`)** — Recommended for KT MSP
    environments where multiple tools (`AzBriefEnterprise`, `azfirewallagent`, `armbackup`, etc.)
-   share one mail gateway (`logic-az01-stg-cloudwiz-msp-mail-01` in dedicated RG
-   `rg-az01-og084902-stg-cloudwiz-msp-mail-01`, reusing `asp-az01-stg-cloudwiz-msp-logic-01` and
+   share one mail gateway (`logic-az01-stg-cloudwiz-msp-sendbot-01` in shared RG
+   `rg-az01-og084902-stg-cloudwiz-msp-common-01`, hosted on `asp-az01-stg-cloudwiz-msp-logic-01` and
    runtime storage `staz01stgcloudwizmsprt01` — see [`logicapp/`](logicapp/README.md)). Only the
    shared Logic App's User-Assigned Managed Identity needs Microsoft Graph `Mail.Send` (scoped via
    Exchange Online Application RBAC), while consumer apps read the trigger callback URL from Key
@@ -653,6 +653,14 @@ enterprise transports:
 2. **Direct Microsoft Graph (`GraphMailTransport`)** — Default in the KT deployment kit (`enableMail: true`, `mailLogicAppSecretName: ""`, zero Key Vault required) while the shared Logic App is not yet provisioned. When `MAIL_LOGIC_APP_URL` is unset, the web app and WebJob call `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` directly using their User-Assigned Managed Identity (`Mail.Send`, optionally scoped to the E5 sender mailbox via Exchange Online Application RBAC).
 
 Until mail is enabled, `enableMail=false` (`MAIL_ENABLED=false`) and reports print to the console log.
+
+For a manually configured **Office 365 Outlook** shared relay, use
+[`logicapp/send-mail-office365/workflow.json`](logicapp/send-mail-office365/workflow.json) and the
+[manual setup guide](logicapp/README.md). It preserves the same caller contract, accepts any caller
+by default, pins the sender to `MAIL_DEFAULT_SENDER`, and uses a Portal-authenticated `office365`
+connection instead of Graph application permissions. Configure Private Endpoint/DNS access for
+all intended VNet callers separately; VNet Integration alone does not restrict inbound traffic.
+The existing `send-mail` workflow and infrastructure deployers remain unchanged.
 
 ### Post-deployment steps
 

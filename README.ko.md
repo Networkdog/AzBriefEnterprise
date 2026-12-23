@@ -668,8 +668,8 @@ Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/e
 
 1. **다중 도구 공용 Logic App Standard 릴레이(`LogicAppMailTransport`)** — `AzBriefEnterprise`,
    `azfirewallagent`, `armbackup` 등 여러 내부 도구가 하나의 메일 게이트웨이를 공유하는 KT MSP 환경에
-   권장됩니다([`logicapp/`](logicapp/README.md), 전용 RG `rg-az01-og084902-stg-cloudwiz-msp-mail-01`에
-   배치하며 공용 `asp-az01-stg-cloudwiz-msp-logic-01` 플랜과 런타임 전용 `staz01stgcloudwizmsprt01`을
+   권장됩니다([`logicapp/`](logicapp/README.md), 공용 RG `rg-az01-og084902-stg-cloudwiz-msp-common-01`에
+   `logic-az01-stg-cloudwiz-msp-sendbot-01` 이름으로 배치하며 공용 `asp-az01-stg-cloudwiz-msp-logic-01` 플랜과 런타임 전용 `staz01stgcloudwizmsprt01`을
    재사용). 공용 Logic App의 단일 User-Assigned Managed Identity에만 Microsoft Graph `Mail.Send`(Exchange
    Online Application RBAC로 발신 사서함 제한)를 부여하고, 각 도구는 공용 Key Vault의
    `shared-mail-relay-callback-url` Secret을 참조해 발송합니다.
@@ -680,6 +680,14 @@ Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/e
    `Mail.Send` 앱 권한 부여 및 선택적 Exchange Online Application RBAC 범위 제한 지원).
 
 메일을 활성화하기 전에는 `enableMail=false`(`MAIL_ENABLED=false`)이며 보고서는 console 로그에 출력됩니다.
+
+**Office 365 Outlook** 공용 릴레이를 수동 구성하려면
+[`logicapp/send-mail-office365/workflow.json`](logicapp/send-mail-office365/workflow.json)과
+[수동 구성 안내](logicapp/README.md)를 사용합니다. 기존 호출 계약을 유지하며 기본적으로 모든
+호출 앱을 허용하고, 발신자는 `MAIL_DEFAULT_SENDER`로 고정합니다. Graph 앱 권한 대신 Portal에서
+로그인한 `office365` 연결을 사용합니다. 같은 VNet의 호출 앱이 접근하도록 Private Endpoint와 DNS를
+별도 구성해야 하며, VNet Integration만으로는 인바운드를 제한할 수 없습니다.
+기존 `send-mail` 워크플로와 인프라 배포 스크립트는 변경하지 않았습니다.
 
 ### 배포 후 단계
 

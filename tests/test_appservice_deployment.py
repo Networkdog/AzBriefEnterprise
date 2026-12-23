@@ -300,7 +300,15 @@ class TestBicep:
         assert "/27" in recreate_script
         assert "cognitiveservices account purge" in recreate_script
         assert "deletedAccounts" in recreate_script
+        assert "virtualNetworkLinks" in recreate_script
+        assert "Ensure-FoundrySelectedNetworksAndIps" in recreate_script
+        assert "foundry-prompt-agents.json" in recreate_script
+        assert "azbrief-hosted-source.pkg" in recreate_script
+        assert "version  = '2.0.0'" in recreate_script
+        assert "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME" in recreate_script
+        assert "AZURE_DEV_USER_AGENT" not in recreate_script
         assert "Microsoft.Authorization/roleAssignments" not in recreate_script
+        assert (ROOT / "infra" / "appservice" / "foundry-prompt-agents.json").is_file()
         put_fn_match = re.search(
             r"function Put-CleanCapabilityHostAndWait.*?\n\}",
             recreate_script,
@@ -323,8 +331,11 @@ class TestBicep:
         mail_cfg = json.loads(
             _text(ROOT / "logicapp" / "infra" / "deploy.mail-logicapp.example.json")
         )
-        assert mail_cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-mail-01"
-        assert mail_cfg["managedIdentityName"] == "umi-az01-stg-cloudwiz-msp-mail-01"
+        assert mail_cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-common-01"
+        assert mail_cfg["logicAppName"] == "logic-az01-stg-cloudwiz-msp-sendbot-01"
+        assert mail_cfg["managedIdentityName"] == "umi-az01-stg-cloudwiz-msp-sendbot-01"
+        assert mail_cfg["enableLogicAppPrivateEndpoint"] is True
+        assert "sbn-az01-og084902-cloudwiz-msp-pe" in mail_cfg["privateEndpointSubnetId"]
         assert mail_cfg["keyVault"] == ""
         assert "asp-az01-stg-cloudwiz-msp-logic-01" in mail_cfg["existingWorkflowPlanId"]
         assert "staz01stgcloudwizmsprt01" in mail_cfg["storageAccount"]

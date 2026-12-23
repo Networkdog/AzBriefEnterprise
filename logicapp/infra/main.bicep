@@ -1,15 +1,12 @@
-// KT Landing Zone Shared Multi-Tool Email Relay — Logic App Standard
+// KT Landing Zone Shared Multi-Tool Email Relay — Logic App Standard (sendbot)
 //
-// Follows all 6 KT Cloud MSP Governance Principles (kt-appservice-deploy-kit v1.3.0):
-//   1. Shared Resources First: Reuses existing `asp-az01-stg-cloudwiz-msp-logic-01` (when compatible)
-//      and dedicated Logic App host runtime Storage `staz01stgcloudwizmsprt01` (never `staz01stgcloudwizmsp01`),
-//      Log Analytics `law-az01-stg-cloudwiz-msp`, and `sbn-*-pe` (never the shared hosting Key Vault).
-//   2. Dedicated RG Isolation: Deploys `logic-az01-stg-cloudwiz-msp-mail-01`, UAMI `umi-az01-stg-cloudwiz-msp-mail-01`,
-//      and inbound `pe-sites-*` into dedicated `rg-az01-og084902-stg-cloudwiz-msp-mail-01` (never `*-common-01`).
-//   3. Zero VMs, Zero Container PaaS/Docker, Zero Databases.
-//   4. User-Assigned Managed Identity ONLY (`identity.type: 'UserAssigned'`) + zero Role Assignments (`assignDataPlaneRbac = false`).
-//   5. `publicNetworkAccess: 'Disabled'` on first PUT + OAuth host storage (`AzureWebJobsStorage__credential = 'managedIdentity'`).
-//   6. IP allowlisting strictly prohibited outside `sub-az01-og084902-stg-cloudwiz` (`85917d52-02ad-493b-a2f7-d6180b0750aa`).
+// Specification for KT CloudWiz MSP shared environment (sub-az01-og084902-stg-cloudwiz / 85917d52-02ad-493b-a2f7-d6180b0750aa):
+//   1. Resource Group: `rg-az01-og084902-stg-cloudwiz-msp-common-01`
+//   2. Hosting Plan:   `asp-az01-stg-cloudwiz-msp-logic-01`
+//   3. Logic App Name: `logic-az01-stg-cloudwiz-msp-sendbot-01`
+//   4. Managed ID:     `umi-az01-stg-cloudwiz-msp-sendbot-01` (UserAssigned only, zero Role Assignments)
+//   5. Runtime Store:  `staz01stgcloudwizmsprt01` (`AzureWebJobsStorage__credential = 'managedIdentity'`, `AzureWebJobsSecretStorageType = 'Files'`)
+//   6. Private Link:   `pe-sites-logic-az01-stg-cloudwiz-msp-sendbot-01` in `sbn-az01-og084902-cloudwiz-msp-pe`
 
 targetScope = 'resourceGroup'
 
@@ -19,10 +16,10 @@ param location string = resourceGroup().location
 @minLength(3)
 @maxLength(56)
 @description('Name of the shared Logic App Standard resource.')
-param logicAppName string = 'logic-az01-stg-cloudwiz-msp-mail-01'
+param logicAppName string = 'logic-az01-stg-cloudwiz-msp-sendbot-01'
 
 @description('Name of the Workflow Standard (WS1) plan created when existingWorkflowPlanId is empty.')
-param workflowPlanName string = 'wsp-az01-stg-cloudwiz-msp-mail-01'
+param workflowPlanName string = 'asp-az01-stg-cloudwiz-msp-logic-01'
 
 @allowed([
   'WS1'
@@ -39,7 +36,7 @@ param existingWorkflowPlanId string = ''
 param isWorkflowStandardPlan bool = true
 
 @description('Dedicated User-Assigned Managed Identity name for the shared mail relay.')
-param managedIdentityName string = 'umi-az01-stg-cloudwiz-msp-mail-01'
+param managedIdentityName string = 'umi-az01-stg-cloudwiz-msp-sendbot-01'
 
 @description('Optional existing User-Assigned Managed Identity ARM ID.')
 param existingManagedIdentityId string = ''
@@ -81,8 +78,8 @@ param enableLogicAppPrivateEndpoint bool = true
 @description('Optional local privatelink.azurewebsites.net DNS zone ID. Leave empty when KT Hub DINE manages DNS.')
 param sitesPrivateDnsZoneId string = ''
 
-@description('Comma-separated allow-listed sender mailbox addresses (fail-closed when empty).')
-param mailAllowedSenders string = ''
+@description('Comma-separated allow-listed sender mailbox addresses (or "*" / "" to allow any mailbox permitted on the Managed Identity).')
+param mailAllowedSenders string = '*'
 
 @description('Optional default sender mailbox used when a caller omits senderAddress.')
 param mailDefaultSender string = ''
@@ -213,6 +210,7 @@ resource logicApp 'Microsoft.Web/sites@2023-12-01' = {
     vnetRouteAllEnabled: !empty(vnetIntegrationSubnetId) && vnetRouteAllEnabled
     siteConfig: {
       netFrameworkVersion: 'v6.0'
+      alwaysOn: (createPlan || isWorkflowStandardPlan) ? null : true
       functionsRuntimeScaleMonitoringEnabled: createPlan || isWorkflowStandardPlan
       http20Enabled: true
       ftpsState: 'Disabled'
@@ -292,7 +290,7 @@ resource logicAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-p
   }
 }
 
-var createPe = enableLogicAppPrivateEndpoint && !empty(privateEndpointSubnetId) && logicAppPublicNetworkAccess == 'Disabled'
+var createPe = enableLogicAppPrivateEndpoint && !empty(privateEndpointSubnetId)
 var effectivePeRg = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : resourceGroup().name
 var uniqueSuffix = uniqueString(subscription().subscriptionId, resourceGroup().id, logicAppName)
 

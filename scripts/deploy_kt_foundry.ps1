@@ -47,26 +47,37 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 if (-not (Test-Path -LiteralPath $venvPython)) {
     throw "Virtual environment Python not found under '$repoRoot\.venv'. Create .venv and install requirements.txt first."
 }
+$venvBinDir = Split-Path -Parent $venvPython
+if ($venvBinDir -and (Test-Path -LiteralPath $venvBinDir -PathType Container)) {
+    $env:PATH = "$venvBinDir$([System.IO.Path]::PathSeparator)$env:PATH"
+}
 
 function Write-Step([string]$Message) {
     Write-Host "`n==> $Message" -ForegroundColor Cyan
 }
 
 function Invoke-AzJson {
-    param(
-        [Parameter(ValueFromRemainingArguments = $true)]
-        [string[]]$Arguments,
-        [switch]$AllowFailure
-    )
-    $cleanArgs = @($Arguments | Where-Object { $_ -ne '-AllowFailure' })
-    $raw = & az @cleanArgs -o json 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        if ($AllowFailure) { return $null }
-        throw "az $($cleanArgs -join ' ') failed (exit $LASTEXITCODE): $($raw -join "`n")"
+    $allowFailure = $args -contains '-AllowFailure'
+    $cleanArgs = @($args | Where-Object { $_ -ne '-AllowFailure' })
+    $errFile = [System.IO.Path]::GetTempFileName()
+    $prevPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $stdout = & az @cleanArgs -o json 2>$errFile
+        $code = $LASTEXITCODE
+        $stderr = Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue
+    } finally {
+        $ErrorActionPreference = $prevPref
+        Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
     }
-    $txt = ($raw | Out-String).Trim()
+    if ($code -ne 0) {
+        if ($allowFailure) { return $null }
+        throw "az $($cleanArgs -join ' ') failed (exit $code):`n$stderr"
+    }
+    if ($null -eq $stdout) { return $null }
+    $txt = ($stdout -join "`n").Trim()
     if ([string]::IsNullOrWhiteSpace($txt)) { return $null }
-    return ($txt | ConvertFrom-Json)
+    return ($txt | ConvertFrom-Json) | ForEach-Object { $_ }
 }
 
 function Test-PrivateIpAddress([string]$IpText) {
@@ -205,7 +216,7 @@ try {
 
     $fdHost = "$FoundryAccountName.services.ai.azure.com"
     if ($fdPna -ieq 'Disabled') {
-        Write-Step "Checking Private Link DNS resolution for '$fdHost'"
+        Write-Step "Checking Private Link DNS resolution for '$fdHost' (publicNetworkAccess=Disabled)"
         $resolvedIps = @()
         try {
             $resolvedIps = @([System.Net.Dns]::GetHostAddresses($fdHost) | ForEach-Object { $_.IPAddressToString })
@@ -215,11 +226,13 @@ try {
         $hasPrivateIp = @($resolvedIps | Where-Object { Test-PrivateIpAddress $_ }).Count -gt 0
         if (-not $hasPrivateIp) {
             throw (
-                "Shared Foundry '$FoundryAccountName' has publicNetworkAccess=Disabled, and '$fdHost' currently resolves to [$($resolvedIps -join ', ')] (not a Private Endpoint IP).`n" +
-                "Management-plane project '$FoundryProjectName' is ready, but data-plane Prompt Agent & Hosted Agent deployment must run from a Jumpbox/VDI/VPN connected to 'vnet-az01-og084902-cloudwiz-msp-01' (Private DNS 'privatelink.services.ai.azure.com')."
+                "Shared Foundry '$FoundryAccountName' currently has publicNetworkAccess=Disabled while '$fdHost' resolves to [$($resolvedIps -join ', ')].`n" +
+                "Run '.\scripts\recreate_kt_foundry.ps1' to configure Selected Networks & Private Endpoints (allowing deployer IPs) and deploy all Prompt + Hosted Agents."
             )
         }
         Write-Host "    Private Link DNS OK: $fdHost -> $($resolvedIps -join ', ')"
+    } else {
+        Write-Host "    Foundry Networking mode: Selected Networks & Private Endpoints (deploying via allowed IP rules)."
     }
 
     Write-Step "Resolving model deployment on '$FoundryAccountName'"

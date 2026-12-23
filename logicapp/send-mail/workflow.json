@@ -98,9 +98,25 @@
               }
             },
             {
-              "contains": [
-                "@split(replace(toLower(coalesce(appsetting('MAIL_ALLOWED_SENDERS'), '')), ' ', ''), ',')",
-                "@toLower(trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), '')))"
+              "or": [
+                {
+                  "equals": [
+                    "@trim(coalesce(appsetting('MAIL_ALLOWED_SENDERS'), ''))",
+                    ""
+                  ]
+                },
+                {
+                  "equals": [
+                    "@trim(coalesce(appsetting('MAIL_ALLOWED_SENDERS'), ''))",
+                    "*"
+                  ]
+                },
+                {
+                  "contains": [
+                    "@split(replace(toLower(coalesce(appsetting('MAIL_ALLOWED_SENDERS'), '')), ' ', ''), ',')",
+                    "@toLower(trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), '')))"
+                  ]
+                }
               ]
             },
             {
@@ -198,6 +214,7 @@
               },
               "Send_mail": {
                 "type": "Http",
+                "operationOptions": "DisableAsyncPattern",
                 "runAfter": {
                   "Select_to_recipients": [
                     "Succeeded"

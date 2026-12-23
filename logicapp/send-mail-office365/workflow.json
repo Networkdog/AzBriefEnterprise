@@ -1,0 +1,300 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "operationOptions": "EnableSchemaValidation",
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": ["inputs", "outputs"]
+          }
+        },
+        "inputs": {
+          "method": "POST",
+          "schema": {
+            "type": "object",
+            "required": ["recipients", "content"],
+            "properties": {
+              "callerApp": {"type": "string"},
+              "messageId": {"type": "string"},
+              "senderAddress": {"type": "string"},
+              "recipients": {
+                "type": "object",
+                "required": ["to"],
+                "properties": {
+                  "to": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "required": ["address"],
+                      "properties": {
+                        "address": {
+                          "type": "string",
+                          "maxLength": 254,
+                          "pattern": "^[^\\s@;,<>]+@[^\\s@;,<>]+(?![\\s\\S])"
+                        }
+                      }
+                    }
+                  },
+                  "cc": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "required": ["address"],
+                      "properties": {
+                        "address": {
+                          "type": "string",
+                          "maxLength": 254,
+                          "pattern": "^[^\\s@;,<>]+@[^\\s@;,<>]+(?![\\s\\S])"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "content": {
+                "type": "object",
+                "required": ["subject"],
+                "properties": {
+                  "subject": {"type": "string"},
+                  "html": {"type": "string"},
+                  "plainText": {"type": "string"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "actions": {
+      "Request_context": {
+        "type": "Compose",
+        "runAfter": {},
+        "inputs": {
+          "callerApp": "@if(equals(trim(coalesce(triggerBody()?['callerApp'], '')), ''), 'unspecified', trim(coalesce(triggerBody()?['callerApp'], '')))",
+          "messageId": "@if(equals(trim(coalesce(triggerBody()?['messageId'], '')), ''), guid(), trim(coalesce(triggerBody()?['messageId'], '')))",
+          "runId": "@workflow().run.name"
+        }
+      },
+      "Validate_configuration": {
+        "type": "If",
+        "runAfter": {
+          "Request_context": ["Succeeded"]
+        },
+        "expression": {
+          "not": {
+            "equals": ["@trim(coalesce(appsetting('MAIL_DEFAULT_SENDER'), ''))", ""]
+          }
+        },
+        "actions": {
+          "Validate_request": {
+            "type": "If",
+            "runAfter": {},
+            "expression": {
+              "and": [
+                {
+                  "lessOrEquals": [
+                    "@add(length(triggerBody()?['recipients']?['to']), length(coalesce(triggerBody()?['recipients']?['cc'], json('[]'))))",
+                    50
+                  ]
+                },
+                {
+                  "not": {
+                    "equals": ["@trim(triggerBody()?['content']?['subject'])", ""]
+                  }
+                },
+                {
+                  "or": [
+                    {
+                      "not": {
+                        "equals": ["@trim(coalesce(triggerBody()?['content']?['html'], ''))", ""]
+                      }
+                    },
+                    {
+                      "not": {
+                        "equals": ["@trim(coalesce(triggerBody()?['content']?['plainText'], ''))", ""]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "or": [
+                    {
+                      "equals": ["@trim(coalesce(triggerBody()?['senderAddress'], ''))", ""]
+                    },
+                    {
+                      "equals": [
+                        "@toLower(trim(coalesce(triggerBody()?['senderAddress'], '')))",
+                        "@toLower(trim(appsetting('MAIL_DEFAULT_SENDER')))"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "or": [
+                    {
+                      "equals": ["@trim(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), ''))", ""]
+                    },
+                    {
+                      "equals": ["@trim(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), ''))", "*"]
+                    },
+                    {
+                      "contains": [
+                        "@split(replace(toLower(coalesce(appsetting('MAIL_ALLOWED_CALLERS'), '')), ' ', ''), ',')",
+                        "@toLower(outputs('Request_context')?['callerApp'])"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Select_to_addresses": {
+                "type": "Select",
+                "runAfter": {},
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": ["inputs", "outputs"]
+                  }
+                },
+                "inputs": {
+                  "from": "@triggerBody()?['recipients']?['to']",
+                  "select": "@item()?['address']"
+                }
+              },
+              "Select_cc_addresses": {
+                "type": "Select",
+                "runAfter": {},
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": ["inputs", "outputs"]
+                  }
+                },
+                "inputs": {
+                  "from": "@coalesce(triggerBody()?['recipients']?['cc'], json('[]'))",
+                  "select": "@item()?['address']"
+                }
+              },
+              "Send_mail": {
+                "type": "ApiConnection",
+                "runAfter": {
+                  "Select_to_addresses": ["Succeeded"],
+                  "Select_cc_addresses": ["Succeeded"]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": ["inputs", "outputs"]
+                  }
+                },
+                "inputs": {
+                  "host": {
+                    "connection": {
+                      "referenceName": "office365"
+                    }
+                  },
+                  "method": "post",
+                  "path": "/v2/Mail",
+                  "body": {
+                    "From": "@trim(appsetting('MAIL_DEFAULT_SENDER'))",
+                    "To": "@join(body('Select_to_addresses'), ';')",
+                    "Cc": "@join(body('Select_cc_addresses'), ';')",
+                    "Subject": "@trim(triggerBody()?['content']?['subject'])",
+                    "Body": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), concat('<pre style=\"white-space:pre-wrap;font-family:inherit\">', replace(replace(replace(coalesce(triggerBody()?['content']?['plainText'], ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</pre>'), triggerBody()?['content']?['html'])"
+                  },
+                  "retryPolicy": {
+                    "type": "none"
+                  }
+                }
+              },
+              "Accepted_response": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {
+                  "Send_mail": ["Succeeded"]
+                },
+                "inputs": {
+                  "statusCode": 202,
+                  "headers": {"Content-Type": "application/json"},
+                  "body": {
+                    "status": "accepted",
+                    "backend": "office365",
+                    "callerApp": "@outputs('Request_context')?['callerApp']",
+                    "messageId": "@outputs('Request_context')?['messageId']",
+                    "runId": "@outputs('Request_context')?['runId']"
+                  }
+                }
+              },
+              "Failed_response": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {
+                  "Send_mail": ["Failed", "TimedOut", "Skipped"]
+                },
+                "inputs": {
+                  "statusCode": 502,
+                  "headers": {"Content-Type": "application/json"},
+                  "body": {
+                    "status": "failed",
+                    "backend": "office365",
+                    "connectorStatusCode": "@coalesce(actions('Send_mail')?['outputs']?['statusCode'], 0)",
+                    "callerApp": "@outputs('Request_context')?['callerApp']",
+                    "messageId": "@outputs('Request_context')?['messageId']",
+                    "runId": "@outputs('Request_context')?['runId']"
+                  }
+                }
+              }
+            },
+            "else": {
+              "actions": {
+                "Rejected_response": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "runAfter": {},
+                  "inputs": {
+                    "statusCode": 400,
+                    "headers": {"Content-Type": "application/json"},
+                    "body": {
+                      "status": "rejected",
+                      "reason": "수신자 합계는 50명 이하여야 하며 제목과 본문이 필요합니다. 발신자는 설정된 주소와 같아야 하고 호출 앱이 허용되어야 합니다.",
+                      "callerApp": "@outputs('Request_context')?['callerApp']",
+                      "messageId": "@outputs('Request_context')?['messageId']",
+                      "runId": "@outputs('Request_context')?['runId']"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "else": {
+          "actions": {
+            "Configuration_error_response": {
+              "type": "Response",
+              "kind": "Http",
+              "runAfter": {},
+              "inputs": {
+                "statusCode": 503,
+                "headers": {"Content-Type": "application/json"},
+                "body": {
+                  "status": "failed",
+                  "reason": "Logic App의 MAIL_DEFAULT_SENDER 설정이 필요합니다.",
+                  "callerApp": "@outputs('Request_context')?['callerApp']",
+                  "messageId": "@outputs('Request_context')?['messageId']",
+                  "runId": "@outputs('Request_context')?['runId']"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "outputs": {}
+  },
+  "kind": "Stateful"
+}

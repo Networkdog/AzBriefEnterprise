@@ -287,6 +287,13 @@ Managed Identity (`Mail.Send`).
 When `MAIL_ENABLED=false`, reports print to the console. Never reintroduce `azure-communication-email`
 or Consumption Logic Apps (`Microsoft.Logic/workflows` is denied by KT policy).
 
+For manual Office 365 Outlook setup, `logicapp/send-mail-office365/workflow.json` preserves the relay
+contract using a Portal-authenticated `office365` managed connection and fixed `MAIL_DEFAULT_SENDER`.
+An empty or `*` `MAIL_ALLOWED_CALLERS` accepts all apps; caller names are not authentication.
+Private Endpoint/DNS and public access restrictions enforce the network boundary, not workflow
+JSON or outbound VNet Integration. Keep the existing Graph workflow/deployers and generated Portal
+connections intact; Outlook submission disables retries and does not implement deduplication.
+
 **Browser Auth (`AUTH_PROVIDER`).** Supports both `entra` (`authsettingsV2` Easy Auth with `excludedPaths`
 `['/health', '/api/health', '/api/analyze']`) and `password` (built-in KT operator sign-in `/login`, default
 `admin` / `password`, backed by a salted `pbkdf2_sha256` or OWASP `scrypt` verifier `ADMIN_PASSWORD_HASH`

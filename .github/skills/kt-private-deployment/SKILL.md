@@ -16,6 +16,7 @@ AzBrief Enterprise deploys **only** onto Azure App Service (never Container Apps
 - **Main control-plane template**: [`infra/appservice/main.bicep`](../../../infra/appservice/main.bicep) and pre-compiled [`infra/appservice/azuredeploy.json`](../../../infra/appservice/azuredeploy.json) / [`infra/appservice/main.json`](../../../infra/appservice/main.json)
 - **KT single-archive customer kit & zero-flag deployer**: [`infra/appservice/Build-Package.ps1`](../../../infra/appservice/Build-Package.ps1), [`infra/appservice/Deploy-AppService.ps1`](../../../infra/appservice/Deploy-AppService.ps1), [`infra/appservice/deploy-appservice.sh`](../../../infra/appservice/deploy-appservice.sh), [`infra/appservice/deploy.config.example.json`](../../../infra/appservice/deploy.config.example.json), [`infra/appservice/CUSTOMER_DEPLOY_KO.md`](../../../infra/appservice/CUSTOMER_DEPLOY_KO.md)
 - **Shared multi-tool Logic App Standard mail relay**: [`logicapp/README.md`](../../../logicapp/README.md), [`logicapp/send-mail/workflow.json`](../../../logicapp/send-mail/workflow.json), [`logicapp/infra/main.bicep`](../../../logicapp/infra/main.bicep), [`logicapp/infra/Deploy-MailLogicApp.ps1`](../../../logicapp/infra/Deploy-MailLogicApp.ps1)
+- **Manual Office 365 Outlook relay**: [`logicapp/send-mail-office365/workflow.json`](../../../logicapp/send-mail-office365/workflow.json) uses a Portal-authenticated `office365` connection, fixed `MAIL_DEFAULT_SENDER`, and the same multi-app contract. Empty/`*` `MAIL_ALLOWED_CALLERS` permits all callers but is not authentication. Configure Private Endpoint/DNS for all intended VNet subnets; preserve Portal-generated connections and do not use the existing Graph deployer for this manual workflow.
 - **Dev/POC shared-foundation bootstrapper**: [`infra/appservice/platform.bicep`](../../../infra/appservice/platform.bicep) and [`scripts/provision_appservice_platform.ps1`](../../../scripts/provision_appservice_platform.ps1)
 - **Read-only preflight validator**: [`scripts/preflight_appservice.py`](../../../scripts/preflight_appservice.py)
 - **Deterministic Linux-wheel & WebJob packager**: [`scripts/package_appservice.py`](../../../scripts/package_appservice.py)
@@ -24,6 +25,37 @@ AzBrief Enterprise deploys **only** onto Azure App Service (never Container Apps
 - **Contract tests**: [`tests/test_appservice_deployment.py`](../../../tests/test_appservice_deployment.py), [`tests/test_kt_password_and_storage_readiness.py`](../../../tests/test_kt_password_and_storage_readiness.py)
 
 Never hand-edit `infra/appservice/azuredeploy.json` or `infra/appservice/main.json`; compile them from `infra/appservice/main.bicep`.
+
+## KT Shared Resource Catalog
+
+The following catalog is supplied by the KT operator for
+`sub-az01-og084902-stg-cloudwiz` (`85917d52-02ad-493b-a2f7-d6180b0750aa`).
+The seven hosting/operations resources belong to
+`rg-az01-og084902-stg-cloudwiz-msp-common-01`; the three shared AI resources belong to
+`rg-az01-og084902-stg-cloudwiz-msp-ai-01`.
+Reuse them for their stated purpose; verify their current existence, configuration, and
+available capacity before deployment. This catalog is not a live Azure validation.
+
+| Shared Resource ID | Purpose & Usage Rules |
+|---|---|
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourcegroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/microsoft.operationalinsights/workspaces/law-az01-stg-cloudwiz-msp` | Shared Log Analytics workspace for collecting and storing application logs and diagnostic logs from all applications hosted in this subscription. Use this workspace unless there is a specific reason to use another. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Automation/automationAccounts/aa-az01-stg-cloudwiz-msp-ctrl-01` | Shared Automation Account hosting management automation scripts. Every Runbook name and Automation variable name must include the workload name to prevent workloads from mixing. This shared platform resource does not replace AzBrief's triggered WebJob digest scheduler. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverFarms/asp-az01-stg-cloudwiz-msp-logic-01` | Shared **Windows** App Service Plan hosting Logic Apps. Additional plans may be added when the growing number of hosted Logic Apps exhausts available capacity. Do not assume this is a Linux plan. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverFarms/asp-az01-stg-cloudwiz-msp-web-01` | Shared **Linux** App Service Plan hosting App Service applications. Additional plans may be added when the growing number of hosted applications exhausts available capacity. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/sites/logic-az01-stg-cloudwiz-msp-comm-01` | Shared Logic App responsible for email delivery. Reuse it when a mail relay is required; this catalog does not change AzBrief's existing direct Graph transport default. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsp01` | Shared Storage Account available to applications hosted in this subscription. Separate Blob containers, File shares, and other storage namespaces per application, and include the application name in each namespace to prevent workloads from mixing. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01` | Shared runtime Storage Account for Logic Apps hosted in this subscription, not general Web/API application data. Separate Blob containers, File shares, and other storage namespaces per application, and include the application name in each namespace to prevent workloads from mixing. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-ai-01/providers/Microsoft.CognitiveServices/accounts/aif-az01-stg-cloudwiz-msp-01` | Shared Microsoft Foundry available to applications hosted in this subscription. Create and use a separate Project for each application, and include the application name in the Project name. AzBrief uses `proj-az01-stg-cloudwiz-msp-azbrief-01`. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-ai-01/providers/Microsoft.Search/searchServices/ais-az01-stg-cloudwiz-msp-01` | Shared Azure AI Search service for Foundry IQ knowledge bases, available to applications hosted in this subscription. Multiple applications may share a Knowledge Base and its knowledge sources. |
+| `/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-ai-01/providers/Microsoft.CognitiveServices/accounts/oai-az01-stg-cloudwiz-msp-01` | Shared Azure OpenAI available to applications hosted in this subscription. Create separate Model Deployments for each application, and include the application name in each Model Deployment name to distinguish workloads. This shared resource does not introduce a direct Azure OpenAI fallback into AzBrief's Foundry runtime. |
+
+## Deployment & Operations Troubleshooting Logs
+
+- Major logs needed to troubleshoot application deployment and operations **must be collected
+  and stored in the shared Log Analytics workspace `law-az01-stg-cloudwiz-msp`**.
+- If a Data Collection Rule (DCR) is required, create it in the application's **dedicated
+  resource group**, targeting the shared workspace. **Never create a DCR in a shared resource
+  group**, including `rg-az01-og084902-stg-cloudwiz-msp-common-01`.
 
 ## Non-Negotiable KT Contract
 

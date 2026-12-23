@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "12705951456964987855"
+      "templateHash": "8581841777424595327"
     }
   },
   "parameters": {
@@ -18,7 +18,7 @@
     },
     "logicAppName": {
       "type": "string",
-      "defaultValue": "logic-az01-stg-cloudwiz-msp-mail-01",
+      "defaultValue": "logic-az01-stg-cloudwiz-msp-sendbot-01",
       "minLength": 3,
       "maxLength": 56,
       "metadata": {
@@ -27,7 +27,7 @@
     },
     "workflowPlanName": {
       "type": "string",
-      "defaultValue": "wsp-az01-stg-cloudwiz-msp-mail-01",
+      "defaultValue": "asp-az01-stg-cloudwiz-msp-logic-01",
       "metadata": {
         "description": "Name of the Workflow Standard (WS1) plan created when existingWorkflowPlanId is empty."
       }
@@ -60,7 +60,7 @@
     },
     "managedIdentityName": {
       "type": "string",
-      "defaultValue": "umi-az01-stg-cloudwiz-msp-mail-01",
+      "defaultValue": "umi-az01-stg-cloudwiz-msp-sendbot-01",
       "metadata": {
         "description": "Dedicated User-Assigned Managed Identity name for the shared mail relay."
       }
@@ -154,9 +154,9 @@
     },
     "mailAllowedSenders": {
       "type": "string",
-      "defaultValue": "",
+      "defaultValue": "*",
       "metadata": {
-        "description": "Comma-separated allow-listed sender mailbox addresses (fail-closed when empty)."
+        "description": "Comma-separated allow-listed sender mailbox addresses (or \"*\" / \"\" to allow any mailbox permitted on the Managed Identity)."
       }
     },
     "mailDefaultSender": {
@@ -236,7 +236,7 @@
     "effectiveIdentityId": "[if(variables('createIdentity'), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('managedIdentityName')), extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')))]",
     "effectiveIdentityName": "[if(variables('createIdentity'), parameters('managedIdentityName'), variables('existingMiName'))]",
     "restrictInboundIps": "[or(equals(parameters('logicAppPublicNetworkAccess'), 'Disabled'), not(empty(parameters('allowedIpCidrs'))))]",
-    "createPe": "[and(and(parameters('enableLogicAppPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), equals(parameters('logicAppPublicNetworkAccess'), 'Disabled'))]",
+    "createPe": "[and(parameters('enableLogicAppPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId'))))]",
     "effectivePeRg": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), resourceGroup().name)]",
     "uniqueSuffix": "[uniqueString(subscription().subscriptionId, resourceGroup().id, parameters('logicAppName'))]"
   },
@@ -288,6 +288,7 @@
         "vnetRouteAllEnabled": "[and(not(empty(parameters('vnetIntegrationSubnetId'))), parameters('vnetRouteAllEnabled'))]",
         "siteConfig": {
           "netFrameworkVersion": "v6.0",
+          "alwaysOn": "[if(or(variables('createPlan'), parameters('isWorkflowStandardPlan')), null(), true())]",
           "functionsRuntimeScaleMonitoringEnabled": "[or(variables('createPlan'), parameters('isWorkflowStandardPlan'))]",
           "http20Enabled": true,
           "ftpsState": "Disabled",

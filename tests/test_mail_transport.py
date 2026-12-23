@@ -396,3 +396,115 @@ class TestSharedMailWorkflowContract:
         assert "AzureWebJobsStorage__clientId" not in by_name
 
 
+class TestOffice365SharedMailWorkflowContract:
+    @staticmethod
+    def _workflow() -> dict:
+        repo_root = Path(__file__).resolve().parent.parent
+        return json.loads(
+            (repo_root / "logicapp" / "send-mail-office365" / "workflow.json").read_text("utf-8")
+        )
+
+    def test_maps_to_and_cc_to_one_outlook_submission_with_escaped_text_fallback(self):
+        workflow = self._workflow()
+        validate = workflow["definition"]["actions"]["Validate_configuration"]["actions"][
+            "Validate_request"
+        ]
+        actions = validate["actions"]
+        send = actions["Send_mail"]
+
+        assert actions["Select_to_addresses"]["inputs"] == {
+            "from": "@triggerBody()?['recipients']?['to']",
+            "select": "@item()?['address']",
+        }
+        assert actions["Select_cc_addresses"]["inputs"] == {
+            "from": "@coalesce(triggerBody()?['recipients']?['cc'], json('[]'))",
+            "select": "@item()?['address']",
+        }
+        assert send["inputs"]["host"]["connection"] == {"referenceName": "office365"}
+        assert send["inputs"]["path"] == "/v2/Mail"
+        assert send["inputs"]["body"]["To"] == "@join(body('Select_to_addresses'), ';')"
+        assert send["inputs"]["body"]["Cc"] == "@join(body('Select_cc_addresses'), ';')"
+        assert send["runAfter"] == {
+            "Select_to_addresses": ["Succeeded"],
+            "Select_cc_addresses": ["Succeeded"],
+        }
+        body = send["inputs"]["body"]["Body"]
+        assert "replace(replace(replace(" in body
+        assert body.index("'&', '&amp;'") < body.index("'<'") < body.index("'>'")
+        assert "triggerBody()?['content']?['html']" in body
+
+    def test_rejects_recipient_list_injection_and_sender_overrides_without_pinning_callers(self):
+        import re
+
+        workflow = self._workflow()
+        schema = workflow["definition"]["triggers"]["manual"]["inputs"]["schema"]
+        recipients = schema["properties"]["recipients"]["properties"]
+        for key in ("to", "cc"):
+            pattern = recipients[key]["items"]["properties"]["address"]["pattern"]
+            assert re.search(pattern, "operator@example.com")
+            for invalid in (
+                "",
+                "operator@example.com;other@example.com",
+                "a@b,c@d",
+                " a@b",
+                "a@b\n",
+                "a@b\r\n",
+            ):
+                assert re.search(pattern, invalid) is None
+        assert recipients["to"]["minItems"] == 1
+
+        validate = workflow["definition"]["actions"]["Validate_configuration"]["actions"][
+            "Validate_request"
+        ]
+        conditions = validate["expression"]["and"]
+        assert conditions[0]["lessOrEquals"] == [
+            "@add(length(triggerBody()?['recipients']?['to']), "
+            "length(coalesce(triggerBody()?['recipients']?['cc'], json('[]'))))",
+            50,
+        ]
+        sender_rule = conditions[3]["or"]
+        assert sender_rule[1]["equals"] == [
+            "@toLower(trim(coalesce(triggerBody()?['senderAddress'], '')))",
+            "@toLower(trim(appsetting('MAIL_DEFAULT_SENDER')))",
+        ]
+        assert validate["actions"]["Send_mail"]["inputs"]["body"]["From"] == (
+            "@trim(appsetting('MAIL_DEFAULT_SENDER'))"
+        )
+        caller_rules = conditions[4]["or"]
+        assert caller_rules[0]["equals"][1] == ""
+        assert caller_rules[1]["equals"][1] == "*"
+        assert "MAIL_ALLOWED_CALLERS" in caller_rules[2]["contains"][0]
+
+    def test_failure_paths_never_report_acceptance_or_expose_message_content(self):
+        workflow = self._workflow()
+        definition = workflow["definition"]
+        config = definition["actions"]["Validate_configuration"]
+        validate = config["actions"]["Validate_request"]
+        actions = validate["actions"]
+        assert actions["Send_mail"]["inputs"]["retryPolicy"] == {"type": "none"}
+        assert actions["Accepted_response"]["runAfter"] == {"Send_mail": ["Succeeded"]}
+        assert actions["Failed_response"]["runAfter"] == {
+            "Send_mail": ["Failed", "TimedOut", "Skipped"]
+        }
+        responses = [
+            (actions["Accepted_response"], 202),
+            (actions["Failed_response"], 502),
+            (validate["else"]["actions"]["Rejected_response"], 400),
+            (config["else"]["actions"]["Configuration_error_response"], 503),
+        ]
+        for response, status_code in responses:
+            assert response["inputs"]["statusCode"] == status_code
+            assert response["inputs"]["body"]["messageId"] == (
+                "@outputs('Request_context')?['messageId']"
+            )
+            assert not {"recipients", "content", "senderAddress"} & set(response["inputs"]["body"])
+        for operation in (
+            definition["triggers"]["manual"],
+            actions["Select_to_addresses"],
+            actions["Select_cc_addresses"],
+            actions["Send_mail"],
+        ):
+            assert operation["runtimeConfiguration"]["secureData"]["properties"] == [
+                "inputs",
+                "outputs",
+            ]
