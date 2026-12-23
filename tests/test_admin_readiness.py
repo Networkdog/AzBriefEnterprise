@@ -2,8 +2,14 @@
 
 import pytest
 
-from src.admin.readiness import AdminReadinessCollector
+from src.admin.readiness import AdminReadinessCollector, safe_url, secret_state, url_host
 from src.config import Settings
+
+KV_REFERENCE = "@Microsoft.KeyVault(SecretUri=https://kv.vault.azure.net/secrets/api-key)"
+LOGIC_APP_URL = (
+    "https://la-mail.azurewebsites.net/api/send-mail/triggers/manual/invoke"
+    "?api-version=2022-05-01&sp=%2Ftriggers&sv=1.0&sig=SECRETSIG"
+)
 
 
 def _settings(**overrides) -> Settings:
@@ -123,4 +129,57 @@ async def test_password_mode_treats_unset_api_key_as_optional_while_failing_unre
     }
     assert checks_unresolved["api_key"].ok is False
     assert "unresolved" in checks_unresolved["api_key"].detail.lower()
+
+
+def test_value_helpers_never_echo_credentials():
+    assert safe_url("https://user:pw@acct.blob.core.windows.net:8443/c/b.json?sv=1&sig=X#f") == (
+        "https://acct.blob.core.windows.net:8443/c/b.json"
+    )
+    assert safe_url("relative/path?sig=X") == "relative/path"
+    assert safe_url(KV_REFERENCE) == "Key Vault reference (unresolved)"
+    assert safe_url(None) == ""
+    assert url_host(LOGIC_APP_URL) == "la-mail.azurewebsites.net"
+    assert url_host(KV_REFERENCE) == "Key Vault reference (unresolved)"
+    assert secret_state("") == "Not set"
+    assert secret_state(KV_REFERENCE) == "Key Vault reference unresolved"
+    assert secret_state("super-secret") == "Configured (secret hidden)"
+
+
+@pytest.mark.asyncio
+async def test_each_check_shows_its_configured_value_without_secrets():
+    report = await AdminReadinessCollector(
+        settings=_settings(
+            checkpoint_blob_url=(
+                "https://acct.blob.core.windows.net/azbrief/state/checkpoint.json?sv=1&sig=CKSIG"
+            ),
+            mail_logic_app_url=LOGIC_APP_URL,
+            mail_logic_app_audience="api://relay",
+            email_recipient_address="",
+            api_key="super-secret-api-key",
+        ),
+        configuration=Configuration(),
+        runtime_ready=lambda: True,
+    ).collect()
+    checks = {check.id: check for section in report.sections for check in section.checks}
+
+    assert checks["foundry_endpoint"].value == (
+        "https://account.services.ai.azure.com/api/projects/project"
+    )
+    assert checks["hosted_agent"].value.startswith("hosted · active version · timeout ")
+    assert checks["azure_identity"].value == (
+        "tenant tenant · subscription subscription · managed identity identity"
+    )
+    assert checks["checkpoint_store"].value == (
+        "Blob https://acct.blob.core.windows.net/azbrief/state/checkpoint.json"
+    )
+    assert checks["archive_store"].value == "File archive · UI enabled"
+    assert checks["email_delivery"].value == (
+        "MAIL_ENABLED=true · Logic App relay la-mail.azurewebsites.net · "
+        "audience api://relay · 1 subscribers"
+    )
+    assert checks["api_key"].value == "API_KEY Configured (secret hidden)"
+    assert all(check.value for check in checks.values())
+    dumped = report.model_dump_json()
+    for secret in ("SECRETSIG", "CKSIG", "sig=", "/api/send-mail", "super-secret-api-key"):
+        assert secret not in dumped
 

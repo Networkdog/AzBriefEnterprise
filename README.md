@@ -883,7 +883,8 @@ scrolling through secondary fields.
 | Path | Description |
 |------|------|
 | `GET /admin` | Admin console (server-rendered, no external resources, nonce-based CSP) |
-| `GET /api/admin/status` | Effective configuration summary without secrets |
+| `GET /api/admin/status` | Effective configuration summary with safe values, without secrets |
+| `POST /api/admin/diagnostics` | Live connectivity probes for identity, Foundry, Storage, Key Vault, mail, and outbound network |
 | `GET /api/admin/subscribers` · `POST /api/admin/subscribers` | List or add subscribers |
 | `PUT /api/admin/subscribers/{email}` · `DELETE /api/admin/subscribers/{email}` | Edit or remove a console-managed subscriber |
 | `GET /api/admin/schedules` | Protected deployment cron plus Admin-managed daily UTC times |
@@ -906,10 +907,48 @@ sent to `/.auth/login/aad` and an unauthenticated XHR is redirected rather than 
 With Easy Auth enabled, a disabled surface returns 404, an unauthenticated browser request returns
 302, an unauthenticated API-key request returns 401, and a principal outside the allow-list receives
 403. The Admin header shows the `/archive` link only when the Archive UI is enabled. The status API
-reports Archive backend/UI configuration state but never returns the Blob URL or a secret.
+reports the Archive backend location without query strings or SAS tokens and never returns a secret.
 
 `ADMIN_REQUIRE_AUTH=false` is for local development only. Disabling it on a site without Easy Auth
 permits header spoofing.
+
+### Configuration Status and live diagnostics
+
+Each **Configuration Status** row shows the effective configured value next to its state: the
+Hosted Agent name, version, and timeout; tenant, subscription, and managed-identity client ID; the
+checkpoint, Admin configuration, and Archive locations; the mail transport and subscriber count;
+and whether `API_KEY` is set. URLs drop user info, query strings, and SAS tokens. Secrets appear
+only as `Configured (secret hidden)`, `Not set`, or `Key Vault reference unresolved`. The Admin
+configuration row shows the location the store actually uses. When `ADMIN_CONFIG_BLOB_URL` is
+empty, that is `state/admin-config.json` next to the checkpoint blob, or
+`state/automatic-run-state.json` in environment-only mode.
+
+These rows prove only that the settings are present. A deployment can show every row as ready
+while a manual run still fails on RBAC, networking, or a Key Vault reference. **Run diagnostics**
+(`POST /api/admin/diagnostics`) calls each dependency with the web app's own managed identity, the
+same path a manual run uses. It returns one result per probe with the HTTP status, error code,
+request ID, elapsed time, and a remediation hint.
+
+| Group | Probes | What a failure points to |
+|---|---|---|
+| Managed identity | Credential construction; one token per configured audience (Foundry, Storage, Key Vault, Graph, ARM, Logic App) | `AZURE_CLIENT_ID` is not a user-assigned identity attached to the site, or the tenant is wrong |
+| Microsoft Foundry | Hosted Agent definition and version; specialist Prompt Agents when the web app names them; Responses round trip | Missing `Foundry User`/`Azure AI User` (403), wrong Agent name, disabled or inactive version, Hosted container or roster startup failure |
+| Storage Account | Checkpoint and Admin configuration blob reads; write to `state/diagnostics-probe.json`; Archive container listing | Missing Blob data role vs. storage firewall (`AuthorizationFailure`/`AuthorizationSourceIPMismatch`), missing container, private DNS failure |
+| Key Vault references | Every unresolved `@Microsoft.KeyVault(...)` app setting: the secret's version list (never its value) plus the App Service reference status | Missing `Key Vault Secrets User`, vault firewall, missing secret, stale cached reference |
+| Mail delivery | Logic App relay call or the Graph `Mail.Send` role in the token | Invalid or expired SAS signature (401/404), missing `Mail.Send` |
+| Outbound network | Azure Update RSS feed | Egress blocked through VNet integration |
+
+The probes are safe to run in production:
+
+- **Round trip:** sends a deliberately invalid contract request with `store=false`. A `failed`
+  reply with trace ID `invalid-request` proves that the Hosted container started and parsed the
+  contract without making a model call.
+- **Logic App:** posts only `callerApp` and `messageId`, so the workflow schema rejects it with
+  400 and sends no mail. A 2xx means the schema accepted an incomplete payload and is reported as a
+  warning.
+- **Storage write:** overwrites a single fixed blob.
+- **Limits:** each probe times out after 20 seconds (150 seconds for the round trip). Only one
+  diagnostic run executes at a time; a concurrent request gets 409.
 
 <p align="right">(<a href="#azbrief-enterprise">back to top</a>)</p>
 
@@ -1354,6 +1393,7 @@ their purpose is documented only here.
 | Web app startup fails with Hosted Agent configuration error | `FOUNDRY_HOSTED_AGENT_NAME` or project endpoint is missing | Deploy the Hosted Agent, then set both exact values; there is no local analyzer fallback |
 | Hosted Agent returns no completed response | Agent version, dedicated identity RBAC, network, or specialist Prompt Agent dependency failed | Run the roster `--check`, inspect `azd ai agent show`/monitor, and grant the Hosted identity the required roles |
 | `azd ai agent eval generate` returns `Data generation is not supported in this region` | Foundry evaluation data generation is unavailable in Korea Central | Use a supported evaluation region or register an existing dataset; the Hosted runtime is unaffected |
+| Manual runs fail although every Configuration Status row is ready | Configuration Status checks only that settings are present; RBAC, network, or Key Vault references fail at call time | Select **Run diagnostics** under Admin > Overview and follow the hint on each failed probe |
 | Resource Graph specialist is unavailable | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME` points to a missing Agent/version | Fix and provision that Agent; Hosted analysis fails closed instead of routing KQL to a general-purpose fallback |
 | Billing evidence returns 403 or no visible accounts | Hosted Agent identity lacks billing-scope access, or the account type does not expose the requested profile operation | Grant Billing Reader at the relevant billing account and preserve unsupported account types as explicit gaps |
 | The scheduled digest never starts | The WebJob is missing, Always On is off, or `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` is set | Check the Admin readiness checklist, then redeploy the package; the WebJob ships inside the same zip as the web app |

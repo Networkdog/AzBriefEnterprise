@@ -867,7 +867,8 @@ Admin과 Archive는 밝은 운영 화면, 일정한 높이의 입력란, 반응�
 | 경로 | 설명 |
 |------|------|
 | `GET /admin` | 관리자 콘솔(server-rendered, 원격 스크립트 없음, 고정 글꼴, nonce 기반 CSP) |
-| `GET /api/admin/status` | Secret을 제외한 유효 구성 요약 |
+| `GET /api/admin/status` | Secret을 제외하고 안전한 설정 값을 포함한 유효 구성 요약 |
+| `POST /api/admin/diagnostics` | Identity, Foundry, Storage, Key Vault, 메일, outbound 네트워크 실연결 진단 |
 | `GET /api/admin/subscribers` · `POST /api/admin/subscribers` | 구독자 조회 또는 추가 |
 | `PUT /api/admin/subscribers/{email}` · `DELETE /api/admin/subscribers/{email}` | 관리형 구독자 수정 또는 삭제 |
 | `GET /api/admin/schedules` | 보호된 배포 cron과 Admin이 추가한 매일 UTC 시각 |
@@ -890,6 +891,41 @@ redirect됩니다.
 
 `ADMIN_REQUIRE_AUTH=false`는 로컬 개발 전용입니다. Easy Auth가 없는 사이트에서 이 값을
 끄면 header spoofing이 가능해집니다.
+
+### 구성 상태와 실연결 진단
+
+**Configuration Status**의 각 행은 상태 옆에 실제 적용된 설정 값을 보여 줍니다. Hosted Agent
+이름·버전·timeout, tenant·subscription·managed identity client ID, checkpoint·Admin 구성·Archive
+위치, 메일 전송 방식과 구독자 수, `API_KEY` 설정 여부가 여기에 해당합니다. URL에서는 user info,
+query string, SAS token을 지웁니다. Secret 값은 표시하지 않고 `Configured (secret hidden)`,
+`Not set`, `Key Vault reference unresolved` 중 하나로만 알립니다. Admin 구성 행에는 store가 실제로
+쓰는 위치가 나옵니다. `ADMIN_CONFIG_BLOB_URL`이 비어 있으면 checkpoint blob 옆의
+`state/admin-config.json`, 환경 전용 mode에서는 `state/automatic-run-state.json`입니다.
+
+이 행들은 설정이 존재하는지만 확인합니다. 그래서 모든 행이 준비 완료여도 RBAC, 네트워크, Key Vault
+참조 문제로 수동 실행이 실패할 수 있습니다. **Run diagnostics**(`POST /api/admin/diagnostics`)는
+수동 실행과 같은 경로로, 웹앱의 managed identity를 사용해 각 의존 서비스를 실제로 호출합니다. 결과는
+probe마다 HTTP 상태, 오류 코드, request ID, 소요 시간, 조치 방법을 담습니다.
+
+| 그룹 | Probe | 실패가 가리키는 원인 |
+|---|---|---|
+| Managed identity | Credential 생성, 설정된 audience(Foundry, Storage, Key Vault, Graph, ARM, Logic App)별 token 발급 | `AZURE_CLIENT_ID`가 사이트에 연결된 user-assigned identity가 아니거나 tenant가 다름 |
+| Microsoft Foundry | Hosted Agent 정의와 버전, 웹앱에 이름이 설정된 specialist Prompt Agent, Responses 왕복 호출 | `Foundry User`/`Azure AI User` 누락(403), 잘못된 Agent 이름, 비활성 버전, Hosted container 또는 roster 시작 실패 |
+| Storage Account | Checkpoint·Admin 구성 blob 읽기, `state/diagnostics-probe.json` 쓰기, Archive container 목록 조회 | Blob data role 누락과 storage firewall(`AuthorizationFailure`/`AuthorizationSourceIPMismatch`) 구분, container 없음, private DNS 실패 |
+| Key Vault 참조 | 해석되지 않은 모든 `@Microsoft.KeyVault(...)` app setting의 secret 버전 목록(값은 읽지 않음)과 App Service 참조 상태 | `Key Vault Secrets User` 누락, vault firewall, secret 없음, 캐시된 참조 미갱신 |
+| 메일 발송 | Logic App relay 호출 또는 Graph token의 `Mail.Send` role | SAS 서명 오류·만료(401/404), `Mail.Send` 누락 |
+| Outbound 네트워크 | Azure Update RSS feed | VNet integration 경로의 egress 차단 |
+
+운영 환경에서 실행해도 안전합니다.
+
+- **왕복 호출:** 계약에 맞지 않는 요청을 `store=false`로 일부러 보냅니다. Trace ID가
+  `invalid-request`인 `failed` 응답이 오면 Hosted container가 시작되어 계약을 해석했다는 뜻입니다.
+  Model은 호출하지 않습니다.
+- **Logic App:** `callerApp`과 `messageId`만 보내므로 workflow schema가 400으로 거부하고 메일은
+  나가지 않습니다. 2xx가 오면 schema가 불완전한 payload를 받아들인 것이므로 경고로 표시합니다.
+- **Storage 쓰기:** 고정된 blob 하나만 덮어씁니다.
+- **제한:** Probe마다 20초(왕복 호출은 150초) 뒤에 timeout됩니다. 진단은 한 번에 하나만 실행하며,
+  실행 중에 들어온 요청은 409를 받습니다.
 
 <p align="right">(<a href="#azbrief-enterprise">맨 위로</a>)</p>
 
@@ -1380,6 +1416,7 @@ README를 추가하면 현재 `.gitignore` 정책에 따라 추적되지 않거�
 | 웹앱 시작 시 Hosted Agent 구성 오류 | `FOUNDRY_HOSTED_AGENT_NAME` 또는 project endpoint 누락 | Hosted Agent를 배포하고 두 값을 정확히 설정. 로컬 analyzer fallback은 없음 |
 | Hosted Agent가 completed response를 반환하지 않음 | Agent version, 전용 identity RBAC, network 또는 specialist Prompt Agent dependency 실패 | Roster `--check` 실행, `azd ai agent show`/monitor 확인, Hosted identity에 필요한 역할 부여 |
 | `azd ai agent eval generate`가 `Data generation is not supported in this region` 반환 | Korea Central에서 Foundry 평가 데이터 생성을 지원하지 않음 | 지원하는 평가 region을 사용하거나 기존 dataset 등록. Hosted runtime에는 영향 없음 |
+| Configuration Status는 모두 준비 완료인데 수동 실행이 실패 | Configuration Status는 설정이 있는지만 확인하고, RBAC·네트워크·Key Vault 참조 오류는 실제 호출 시점에 드러남 | Admin > Overview에서 **Run diagnostics**를 실행하고 실패한 probe의 조치 방법을 따름 |
 | Resource Graph specialist 사용 불가 | `FOUNDRY_RESOURCE_GRAPH_AGENT_NAME`이 없는 Agent/version을 가리킴 | 해당 Agent를 수정해 provisioning. Hosted 분석은 KQL을 범용 fallback으로 보내지 않고 fail closed함 |
 | Billing 근거가 403을 반환하거나 account가 보이지 않음 | Hosted Agent identity에 billing 범위 접근 권한이 없거나 account 유형에서 해당 profile 작업을 제공하지 않음 | 관련 billing account에 Billing Reader를 부여하고 지원하지 않는 account 유형은 명시적인 gap으로 유지 |
 | 예약 digest가 시작되지 않음 | WebJob이 없거나 Always On이 꺼짐, 또는 `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` 설정 | Admin readiness를 확인하고 패키지를 다시 배포. WebJob은 웹앱과 같은 zip에 포함됨 |

@@ -79,6 +79,78 @@ def _matches(document: ArchiveDocumentV1, query: ArchiveQuery) -> bool:
     return not (query.analyzed_before and document.analyzed_at > query.analyzed_before)
 
 
+def _synthetic_diagnostics() -> dict:
+    """Return a mixed live-diagnostics report so every result state renders."""
+    from src.admin.diagnostics import (
+        GROUP_TITLES,
+        HINT_FOUNDRY_RBAC,
+        HINT_STORAGE_NETWORK,
+        DiagnosticGroup,
+        DiagnosticResult,
+        DiagnosticsReport,
+        worst_status,
+    )
+
+    foundry = "contoso-ai.services.ai.azure.com"
+    blob = "stazbrief.blob.core.windows.net"
+    rows = [
+        ("identity", "identity_foundry", "Token for Microsoft Foundry", "ok", "",
+         "Token acquired for user-assigned 3f2a…9c1d.", "", None, "", "", 412),
+        ("identity", "identity_storage", "Token for Azure Storage", "ok", "",
+         "Token acquired for user-assigned 3f2a…9c1d.", "", None, "", "", 38),
+        ("foundry", "foundry_agent", "Hosted Agent definition", "failed", foundry,
+         "Foundry denied access to agent 'azbrief-analysis-hosted'.", HINT_FOUNDRY_RBAC,
+         403, "PermissionDenied", "6b1f0c2e-8d4a-4b7e-9f3c-1a2b3c4d5e6f", 286),
+        ("foundry", "foundry_roundtrip", "Hosted Agent round trip", "skipped", foundry,
+         "Skipped because the Hosted Agent definition could not be read.", "", None, "",
+         "", None),
+        ("storage", "storage_checkpoint", "Digest checkpoint blob", "ok", blob,
+         "Reachable; the blob is created after the first scheduled digest.", "", 404,
+         "BlobNotFound", "", 74),
+        ("storage", "storage_archive", "Archive container", "failed", blob,
+         "The storage account rejected the request.", HINT_STORAGE_NETWORK, 403,
+         "AuthorizationFailure", "a1b2c3d4-0000-4000-8000-000000000001", 61),
+        ("key_vault", "key_vault_references", "Key Vault references", "ok", "",
+         "All Key Vault references resolved.", "", None, "", "", None),
+        ("mail", "mail_logic_app", "Logic App mail relay", "warning",
+         "contoso-mail.azurewebsites.net",
+         "The relay accepted a schema-invalid probe; check the trigger schema.",
+         "Restore the relay's request schema so malformed requests are rejected.", 202, "",
+         "", 512),
+        ("network", "network_rss", "Azure Update RSS feed", "ok", "www.microsoft.com",
+         "Feed reachable.", "", 200, "", "", 233),
+    ]
+    results = [
+        DiagnosticResult(
+            group=group, id=probe_id, name=name, status=status, target=target,
+            message=message, hint=hint, status_code=code, error_code=error_code,
+            request_id=request_id, latency_ms=latency,
+        )
+        for (group, probe_id, name, status, target, message, hint, code, error_code,
+             request_id, latency) in rows
+    ]
+    groups = [
+        DiagnosticGroup(
+            id=group_id,
+            title=title,
+            status=worst_status(result.status for result in members),
+            results=members,
+        )
+        for group_id, title in GROUP_TITLES.items()
+        if (members := [result for result in results if result.group == group_id])
+    ]
+    counts = {status: 0 for status in ("ok", "warning", "failed", "skipped")}
+    for result in results:
+        counts[result.status] += 1
+    return DiagnosticsReport(
+        ok=counts["failed"] == 0,
+        checked_at=_NOW,
+        duration_ms=4218,
+        counts=counts,
+        groups=groups,
+    ).model_dump(mode="json")
+
+
 def create_app() -> FastAPI:
     """Create a disposable preview with schema-validated reports and in-memory edits."""
     app = FastAPI(title="AzBrief synthetic web preview", docs_url=None, redoc_url=None)
@@ -258,10 +330,28 @@ def create_app() -> FastAPI:
     async def admin_data(area: str):
         if area == "status":
             groups = {
-                "Runtime": ["Hosted analysis", "Specialist roster", "Model deployment"],
-                "Access & evidence": ["Entra identity", "Resource Graph", "Azure API"],
-                "Delivery & storage": ["Email transport", "Archive storage", "Checkpoint"],
-                "Scheduling": ["Dispatcher", "Daily schedule", "Subscriber configuration"],
+                "Runtime": {
+                    "Hosted analysis": "https://contoso-ai.services.ai.azure.com/api/projects/"
+                    "azbrief · agent azbrief-analysis-hosted",
+                    "Specialist roster": "5 distinct agents (in Hosted Agent sandbox)",
+                    "Model deployment": "gpt-5.4",
+                },
+                "Access & evidence": {
+                    "Entra identity": "user-assigned 3f2a…9c1d",
+                    "Resource Graph": "tenant scope",
+                    "Azure API": "Hosted Agent identity",
+                },
+                "Delivery & storage": {
+                    "Email transport": "Logic App relay contoso-mail.azurewebsites.net",
+                    "Archive storage": "https://stazbrief.blob.core.windows.net/azbrief",
+                    "Checkpoint": "https://stazbrief.blob.core.windows.net/azbrief/"
+                    "state/checkpoint.json",
+                },
+                "Scheduling": {
+                    "Dispatcher": "enabled · 0 */5 * * * *",
+                    "Daily schedule": "0 23 * * * (UTC)",
+                    "Subscriber configuration": "3 subscribers",
+                },
             }
             return {
                 "ok": True,
@@ -276,8 +366,9 @@ def create_app() -> FastAPI:
                                 "ok": True,
                                 "detail": "Configured (synthetic)",
                                 "action": "",
+                                "value": value,
                             }
-                            for name in names
+                            for name, value in names.items()
                         ],
                     }
                     for title, names in groups.items()
@@ -300,6 +391,10 @@ def create_app() -> FastAPI:
         if result is None:
             raise HTTPException(404)
         return result
+
+    @app.post("/api/admin/diagnostics")
+    async def diagnostics_preview():
+        return _synthetic_diagnostics()
 
     @app.api_route("/api/admin/{area}", methods=["POST"])
     @app.api_route("/api/admin/{area}/{identifier:path}", methods=["PUT", "DELETE"])

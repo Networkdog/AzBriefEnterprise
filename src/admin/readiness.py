@@ -3,18 +3,27 @@
 Evaluates control-plane settings, durable Blob storage, Foundry Hosted Agent
 configuration, email delivery, and schedules without requiring management-plane
 ARM ``Reader`` permissions or Base64 inventory environment variables.
+
+Every check also reports the *effective configured value* so an operator can
+compare it with the intended deployment. Values never include secrets: URL
+query strings and fragments (SAS signatures) are removed, the Logic App relay
+is reduced to its host, and secret settings are shown only as their state.
+Configuration presence is not connectivity; ``src.admin.diagnostics`` performs
+the live probes.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Callable, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
 from src.admin.configuration import AdminConfigurationManager, get_admin_configuration
 from src.config import Settings, get_settings
 from src.orchestrator import services_ready
+from src.services.admin_config import resolve_admin_config_location
 from src.ui.auth import is_unresolved_keyvault_reference
 
 
@@ -26,6 +35,7 @@ class ReadinessCheck(BaseModel):
     ok: bool
     detail: str
     action: str = ""
+    value: str = ""
 
 
 class ReadinessSection(BaseModel):
@@ -53,6 +63,7 @@ def _check(
     ok: bool,
     detail: str,
     action: str = "",
+    value: str = "",
 ) -> ReadinessCheck:
     return ReadinessCheck(
         id=check_id,
@@ -60,7 +71,54 @@ def _check(
         ok=ok,
         detail=detail,
         action="" if ok else action,
+        value=value,
     )
+
+
+def safe_url(raw: Optional[str]) -> str:
+    """Return a URL without credentials, query string, or fragment.
+
+    Args:
+        raw: Configured URL, possibly carrying a SAS signature or user info.
+
+    Returns:
+        The scheme, host, and path only; unresolved Key Vault references are
+        reported as such and never echoed.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if is_unresolved_keyvault_reference(value):
+        return "Key Vault reference (unresolved)"
+    parts = urlsplit(value)
+    if not parts.scheme or not parts.hostname:
+        return value.split("?", 1)[0].split("#", 1)[0]
+    netloc = parts.hostname + (f":{parts.port}" if parts.port else "")
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def url_host(raw: Optional[str]) -> str:
+    """Return only the host of a URL whose path or query may be secret."""
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if is_unresolved_keyvault_reference(value):
+        return "Key Vault reference (unresolved)"
+    return urlsplit(value).hostname or ""
+
+
+def secret_state(raw: Optional[str]) -> str:
+    """Describe a secret setting without revealing any part of it."""
+    value = (raw or "").strip()
+    if not value:
+        return "Not set"
+    if is_unresolved_keyvault_reference(value):
+        return "Key Vault reference unresolved"
+    return "Configured (secret hidden)"
+
+
+def _join(*parts: str) -> str:
+    return " · ".join(part for part in parts if part)
 
 
 def _section(section_id: str, title: str, checks: list[ReadinessCheck]) -> ReadinessSection:
@@ -97,7 +155,7 @@ class AdminReadinessCollector:
             return False, 0, f"Read failed ({type(exc).__name__})"
 
     async def collect(self) -> ReadinessReport:
-        """Collect all readiness checks without external ARM calls."""
+        """Collect all readiness checks and their safe values without external ARM calls."""
         settings = self.settings
         admin_config_ok, subscriber_count, admin_config_detail = (
             await self._load_admin_configuration()
@@ -140,6 +198,90 @@ class AdminReadinessCollector:
         )
         api_key_ok = (bool(api_key_raw) and not api_key_unresolved) or api_key_optional
 
+        hosted_value = _join(
+            settings.foundry_hosted_agent_name or "",
+            (
+                f"version {settings.foundry_hosted_agent_version}"
+                if settings.foundry_hosted_agent_version
+                else ("active version" if settings.foundry_hosted_agent_name else "")
+            ),
+            (
+                f"timeout {settings.foundry_hosted_agent_timeout_s:g}s"
+                if settings.foundry_hosted_agent_name
+                else ""
+            ),
+        )
+        identity_value = _join(
+            f"tenant {settings.azure_tenant_id}" if settings.azure_tenant_id else "",
+            (
+                f"subscription {settings.azure_subscription_id}"
+                if settings.azure_subscription_id
+                else ""
+            ),
+            (
+                f"managed identity {settings.effective_managed_identity_client_id}"
+                if settings.effective_managed_identity_client_id
+                else "credential: DefaultAzureCredential"
+            ),
+        )
+        if settings.checkpoint_blob_url:
+            checkpoint_value = f"Blob {safe_url(settings.checkpoint_blob_url)}"
+        elif settings.checkpoint_file_path:
+            checkpoint_value = f"File {settings.checkpoint_file_path}"
+        else:
+            checkpoint_value = ""
+        try:
+            admin_config_kind, admin_config_location = resolve_admin_config_location(settings)
+        except ValueError:
+            admin_config_kind, admin_config_location = "invalid", ""
+        if admin_config_kind == "blob":
+            admin_config_store_value = f"Blob {safe_url(admin_config_location)}"
+        elif admin_config_kind == "file":
+            admin_config_store_value = f"File {admin_config_location}"
+        elif admin_config_kind == "invalid":
+            admin_config_store_value = "Invalid Blob URL"
+        else:
+            admin_config_store_value = "No durable backend"
+        if self.configuration.environment_only:
+            admin_config_value = _join(
+                "Environment (SUBSCRIBERS)", f"scheduler state {admin_config_store_value}"
+            )
+        else:
+            admin_config_value = admin_config_store_value
+        if settings.archive_blob_container_url:
+            archive_backend = f"Blob container {safe_url(settings.archive_blob_container_url)}"
+        elif settings.archive_file_path:
+            archive_backend = f"File {settings.archive_file_path}"
+        else:
+            archive_backend = "No backend"
+        archive_value = _join(
+            archive_backend,
+            f"UI {'enabled' if settings.archive_ui_enabled else 'disabled'}",
+        )
+        if logic_app_url:
+            transport_value = _join(
+                f"Logic App relay {url_host(logic_app_url)}",
+                (
+                    f"audience {settings.mail_logic_app_audience}"
+                    if settings.mail_logic_app_audience
+                    else "SAS only"
+                ),
+            )
+        elif sender_configured:
+            transport_value = f"Graph sendMail as {settings.email_sender_address}"
+        else:
+            transport_value = "No transport"
+        email_value = _join(
+            f"MAIL_ENABLED={'true' if settings.mail_enabled else 'false'}",
+            transport_value,
+            f"{subscriber_count} subscribers",
+            (
+                "default recipient set"
+                if (settings.email_recipient_address or "").strip()
+                else ""
+            ),
+        )
+
         sections = [
             _section(
                 "foundry",
@@ -151,6 +293,7 @@ class AdminReadinessCollector:
                         bool(settings.foundry_project_endpoint),
                         "Configured" if settings.foundry_project_endpoint else "Not configured",
                         "Set FOUNDRY_PROJECT_ENDPOINT.",
+                        safe_url(settings.foundry_project_endpoint),
                     ),
                     _check(
                         "hosted_agent",
@@ -158,6 +301,7 @@ class AdminReadinessCollector:
                         bool(settings.use_hosted_agent),
                         settings.foundry_hosted_agent_name or "Not configured",
                         "Set FOUNDRY_HOSTED_AGENT_NAME to the deployed Hosted Agent name.",
+                        hosted_value,
                     ),
                     _check(
                         "orchestrator_runtime",
@@ -169,6 +313,7 @@ class AdminReadinessCollector:
                             else "Services not initialized"
                         ),
                         "Check the web app startup log stream and Hosted Agent settings.",
+                        "HostedAgentAnalyzer (no local fallback)",
                     ),
                 ],
             ),
@@ -186,6 +331,7 @@ class AdminReadinessCollector:
                             else f"Missing: {', '.join(identity_missing)}"
                         ),
                         "Set AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID.",
+                        identity_value,
                     ),
                     _check(
                         "checkpoint_store",
@@ -197,6 +343,7 @@ class AdminReadinessCollector:
                             else "Durable backend not configured"
                         ),
                         "Set CHECKPOINT_BLOB_URL and verify Storage Blob permissions.",
+                        checkpoint_value,
                     ),
                     _check(
                         "admin_configuration",
@@ -208,6 +355,7 @@ class AdminReadinessCollector:
                             if self.configuration.environment_only
                             else "Set ADMIN_CONFIG_BLOB_URL and verify Storage Blob permissions."
                         ),
+                        admin_config_value,
                     ),
                     _check(
                         "archive_store",
@@ -219,6 +367,7 @@ class AdminReadinessCollector:
                             else "Archive storage or UI is not configured"
                         ),
                         "Check ARCHIVE_BLOB_CONTAINER_URL and ARCHIVE_UI_ENABLED.",
+                        archive_value,
                     ),
                     _check(
                         "email_delivery",
@@ -229,6 +378,7 @@ class AdminReadinessCollector:
                             "Set MAIL_ENABLED=true, configure MAIL_LOGIC_APP_URL (shared Logic App) "
                             "or EMAIL_SENDER_ADDRESS (Graph Mail.Send), and add a subscriber."
                         ),
+                        email_value,
                     ),
                     _check(
                         "api_key",
@@ -248,6 +398,7 @@ class AdminReadinessCollector:
                             )
                         ),
                         "Grant Key Vault Secrets User on the API_KEY secret and restart the app.",
+                        f"API_KEY {secret_state(settings.api_key)}",
                     ),
                 ],
             ),

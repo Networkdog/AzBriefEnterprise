@@ -25,6 +25,7 @@ from src.admin.configuration import (
     AdminConfigurationProtectedEntryError,
     get_admin_configuration,
 )
+from src.admin.diagnostics import diagnostics_running, run_admin_diagnostics
 from src.admin.page import render_admin_page
 from src.admin.readiness import collect_admin_readiness
 from src.agent.scope import AnalysisScope
@@ -319,6 +320,23 @@ async def admin_page(request: Request):
 async def admin_status(_: AdminPrincipal = Depends(require_admin)) -> dict:
     """Report actionable live readiness without exposing secrets."""
     report = await collect_admin_readiness()
+    return report.model_dump(mode="json")
+
+
+@router.post("/api/admin/diagnostics")
+async def admin_diagnostics(principal: AdminPrincipal = Depends(require_admin)) -> dict:
+    """Run live connectivity probes against every dependency a run needs."""
+    if diagnostics_running():
+        raise HTTPException(status_code=409, detail="Diagnostics are already running.")
+    logger.info("admin_diagnostics_started", principal=principal.display)
+    report = await run_admin_diagnostics()
+    logger.info(
+        "admin_diagnostics_reported",
+        principal=principal.display,
+        ok=report.ok,
+        failed=report.counts.get("failed", 0),
+        warning=report.counts.get("warning", 0),
+    )
     return report.model_dump(mode="json")
 
 

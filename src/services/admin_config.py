@@ -140,22 +140,42 @@ class BlobAdminConfigStore(AdminConfigStore):
         return response.headers.get("ETag", "")
 
 
-def build_admin_config_store() -> AdminConfigStore:
-    """Select legacy settings or runtime-only storage beside the digest checkpoint."""
-    from src.config import get_settings
+def resolve_admin_config_location(settings: Any) -> tuple[str, str]:
+    """Resolve where the Admin configuration (or scheduler state) document is stored.
 
-    settings = get_settings()
+    Args:
+        settings: Application settings.
+
+    Returns:
+        A ``(kind, location)`` pair where ``kind`` is ``"blob"``, ``"file"`` or ``""`` when no
+        durable backend is configured.
+
+    Raises:
+        ValueError: The configured or derived Blob URL is not a valid Azure Blob object URL.
+    """
     environment_only = settings.admin_configuration_source == "environment"
     blob_name = AUTOMATIC_RUN_STATE_BLOB_NAME if environment_only else ADMIN_CONFIG_BLOB_NAME
     configured_url = (settings.admin_config_blob_url or "").strip()
     if configured_url and not environment_only:
-        return BlobAdminConfigStore(_validate_blob_url(configured_url))
+        return "blob", _validate_blob_url(configured_url)
     checkpoint_url = (settings.checkpoint_blob_url or "").strip()
     if checkpoint_url:
-        return BlobAdminConfigStore(_blob_url_from_checkpoint(checkpoint_url, blob_name))
+        return "blob", _blob_url_from_checkpoint(checkpoint_url, blob_name)
     checkpoint_path = (settings.checkpoint_file_path or "").strip()
     if checkpoint_path:
-        return FileAdminConfigStore(str(Path(checkpoint_path).with_name(blob_name)))
+        return "file", str(Path(checkpoint_path).with_name(blob_name))
+    return "", ""
+
+
+def build_admin_config_store() -> AdminConfigStore:
+    """Select legacy settings or runtime-only storage beside the digest checkpoint."""
+    from src.config import get_settings
+
+    kind, location = resolve_admin_config_location(get_settings())
+    if kind == "blob":
+        return BlobAdminConfigStore(location)
+    if kind == "file":
+        return FileAdminConfigStore(location)
     return AdminConfigStore()
 
 

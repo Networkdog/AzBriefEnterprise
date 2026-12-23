@@ -13,9 +13,10 @@ Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
 |---|---|
 | [`auth.py`](auth.py) | EasyAuth header parsing, principal/group 식별, allow-list 인가 |
 | [`configuration.py`](configuration.py) | Subscriber/admin/매일 UTC 일정과 실행 lease를 ETag 보호 저장소에서 관리 |
+| [`diagnostics.py`](diagnostics.py) | Managed identity token, Foundry, Storage, Key Vault 참조, 메일, RSS egress를 실제로 호출하는 on-demand 진단 |
 | [`page.py`](page.py) | 외부 dependency 없는 HTML/CSS/JavaScript shell 렌더링 |
-| [`readiness.py`](readiness.py) | ARM/Foundry evidence를 섹션별 녹색/빨간 운영 체크로 판정 |
-| [`router.py`](router.py) | status, subscriber, schedule, update, run 조회와 제한된 mutation route |
+| [`readiness.py`](readiness.py) | ARM/Foundry evidence를 섹션별 녹색/빨간 운영 체크로 판정하고 각 체크에 안전한 설정 값(`value`)을 붙임 |
+| [`router.py`](router.py) | status, diagnostics, subscriber, schedule, update, run 조회와 제한된 mutation route |
 
 ## 요청 흐름
 
@@ -32,6 +33,12 @@ Archive와 Feedback UI가 활성화되면 공통 header에서 각 화면으로
   문구로 변환합니다. 하나의 provider 오류가 `/api/admin/status` 전체를 실패시키지 않습니다.
 8. Agent check는 latest version이 존재하는 것만으로 통과하지 않습니다. Hosted는
   `HostedAgentDefinition`/`ACTIVE`, 6개 specialist는 `PromptAgentDefinition`/`ACTIVE`여야 합니다.
+9. 설정 값 체크는 존재 여부만 확인하므로 모두 녹색이어도 실행이 실패할 수 있습니다.
+  `POST /api/admin/diagnostics`는 `AdminDiagnostics.run()`으로 웹앱 managed identity token을
+  audience별로 발급한 뒤 identity, Foundry, Storage, Key Vault, 메일, network 그룹의 probe를
+  병렬 실행합니다. Credential 생성이 실패하면 의존 probe를 모두 `skipped`로, 특정 audience
+  token만 실패하면 그 audience의 probe만 `skipped`로 표시합니다. `failed`가 하나도 없을 때만
+  `ok=true`입니다.
 
 Easy Auth는 browser session cookie로 인증한 상태 변경 요청(`POST`/`PUT`/`DELETE`)에 CSRF 검사를
 적용합니다. Enterprise
@@ -47,14 +54,14 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
 | `302` | 로그인하지 않은 browser를 `/.auth/login/aad`로 이동 |
 | `401` | Admin API 호출에 인증 principal이 없음 |
 | `403` | 인증됐지만 object ID/UPN/group이 allow-list에 없음 |
-| `409` | 이미 digest run이 진행 중이라 새 run을 시작할 수 없음 |
+| `409` | 이미 digest run 또는 진단이 진행 중이라 새 요청을 시작할 수 없음 |
 
 ## 사용 예시
 
 인증 상태와 nonce CSP 및 run API는 mock request로 검증합니다.
 
 ```powershell
-& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_admin.py -o "addopts=" -q
+& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_admin.py tests\test_admin_readiness.py tests\test_admin_diagnostics.py -o "addopts=" -q
 ```
 
 로컬 개발에서만 `ADMIN_REQUIRE_AUTH=false`를 사용할 수 있습니다. 이 경우에도
@@ -63,8 +70,18 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
 ## 불변식
 
 - 빈 `ADMIN_ALLOWED_PRINCIPALS`는 allow-all이 아니라 deny-all입니다.
-- status response에는 secret 값이나 connection string을 포함하지 않고 설정 여부/이름만
-  반환합니다.
+- status response의 `value`는 이름, 버전, ID, 경로와 `safe_url()`로 user info·query·fragment를
+  제거한 URL만 담습니다. Logic App callback URL은 host만, secret은 `secret_state()`의 상태
+  문구만 표시하며 secret 값이나 connection string은 반환하지 않습니다.
+- Admin 구성 체크와 진단은 `resolve_admin_config_location()`이 계산한 실제 저장 위치를 사용합니다.
+  `ADMIN_CONFIG_BLOB_URL`이 비어 있으면 checkpoint 옆 blob(환경 전용 mode에서는
+  `automatic-run-state.json`)이며, 잘못된 명시 URL은 사라지지 않고 실패로 표시됩니다.
+- 진단은 운영 데이터를 바꾸지 않습니다. Hosted 왕복 호출은 계약 위반 요청을 `store=false`로
+  보내 `trace_id="invalid-request"` 응답만 확인하고 model을 호출하지 않습니다. Logic App
+  probe는 schema가 400으로 거부하는 payload만 보내므로 메일이 나가지 않고, Storage 쓰기는
+  `state/diagnostics-probe.json` 하나만 덮어씁니다. Key Vault probe는 secret 값이 아니라 버전
+  목록만 조회합니다. 결과 메시지는 `safe_text()`로 마스킹하고 길이를 제한합니다.
+- 진단 결과는 `renderDiagnostics()`가 DOM API와 `textContent`로만 렌더링합니다.
 - 사용자 입력을 inline script/style에 삽입하지 않으며 CSP nonce와 `frame-ancestors 'none'`을
   유지합니다.
 - Main content는 `width: 100%`와 `max-width`를 함께 사용하고 넓은 viewport에서 좌우 중앙에 둡니다.
@@ -91,7 +108,8 @@ allow-list와 입력 검증은 그 뒤에도 그대로 적용됩니다.
   없습니다. 이메일 변경은 모든 배포/관리 구독자와 중복되지 않아야 합니다.
 - 배포 cron은 보호된 기본 일정이고 Admin 일정은 추가 항목입니다. 같은 일정 occurrence는
   `automatic_run_active` lease와 마지막 occurrence 기록으로 한 번만 선점합니다.
-- Archive 상태 카드는 backend/UI 설정 여부만 보여 주며 Blob URL이나 credential은 노출하지 않습니다.
+- Archive 상태 카드는 backend 위치(query와 SAS를 제거한 container URL 또는 파일 경로)와 UI 설정
+  여부만 보여 주며 credential은 노출하지 않습니다.
 - readiness response는 safe projection만 반환하며 raw ARM/Agent 객체, token, secret, resource ID를
   노출하지 않습니다. Enterprise Bicep의 `ADMIN_READINESS_*` 값이 expected topology의 원본입니다.
 - 복합 `ADMIN_READINESS_*` 값은 JSON 또는 Base64 JSON을 허용합니다. Bicep과 CLI deployment는

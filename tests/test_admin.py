@@ -287,7 +287,7 @@ class TestAdminPage:
         assert "setPanelCaption('administrator'" in html
         assert "'schedule'," in html
         assert "setPanelCaption('updates'" in html
-        assert html.count('action-surface"') == 4
+        assert html.count('action-surface"') == 5
         assert html.count('action-table"') == 5
         assert ".action-table th:first-child, .action-table td:first-child" in html
         assert "<thead><tr><th>Details</th><th>Run ID</th>" in html

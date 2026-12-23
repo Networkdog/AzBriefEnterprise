@@ -81,6 +81,7 @@ available capacity before deployment. This catalog is not a live Azure validatio
    It blocks missing `Microsoft.Web/serverFarms` delegation on the integration subnet, missing `Microsoft.Web` service endpoints on `allowedSubnetResourceIds`, `0.0.0.0/0` rules in `SelectedNetworks`, Windows/Free/Shared App Service Plans, region mismatches, and non-RBAC Key Vaults.
 2. **Async Zip Deploy Tracking**: Always pass `--async true --track-status false` to `az webapp deploy` and poll ARM `/deployments?api-version=2023-12-01` (`status == 4` Succeeded, `3` Failed) so CLI tracking never hangs on SCM front-end timeouts.
 3. **Key Vault / Storage 403 despite RBAC**: Verify `vnetRouteAllEnabled: true`, confirm the VNet links `privatelink.blob.core.windows.net` and `privatelink.vaultcore.azure.net` without duplicate overlapping zones, and check `customDnsServers` if the VNet uses a custom DNS proxy.
+4. **Manual run fails while Configuration Status is all green**: readiness rows only prove settings are present. Open Admin > Overview and select **Run diagnostics** (`POST /api/admin/diagnostics`); it probes the UAMI token, Foundry Agent/version and a no-model Responses round trip, Blob read/write, Key Vault references, the mail relay or Graph `Mail.Send`, and RSS egress from inside the site, then reports HTTP status, error code, request ID, and a remediation hint per failure. Probes never call a model or send mail.
 
 ## Validation Checklist
 

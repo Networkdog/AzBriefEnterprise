@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 const text = (v) => (v === null || v === undefined || v === '') ? '—' : String(v);
 let timeBasis = 'local';
 let activeRunDetail = null;
+let lastDiagnostics = null;
 
 async function api(path, options) {
   const res = await fetch(path, Object.assign({credentials: 'same-origin'}, options || {}));
@@ -307,6 +308,7 @@ function setTimeBasis(value, reload) {
   updateSinceConversion(); updateScheduleConversion();
   if (reload === false) return;
   if (activeRunDetail && !$('run-detail').hidden) renderRunDetail(activeRunDetail);
+  if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
   Promise.allSettled([loadRuns(), loadSchedules(), loadUpdates()]);
 }
 
@@ -520,6 +522,13 @@ async function loadStatus() {
         const detail = document.createElement('div'); detail.className = 'check-detail';
         detail.textContent = checkData.detail;
         head.append(name, state); check.append(head, detail);
+        if (checkData.value) {
+          const value = document.createElement('div'); value.className = 'check-value';
+          const label = document.createElement('span'); label.className = 'check-value-label';
+          label.textContent = 'Value';
+          const content = document.createElement('code'); content.textContent = checkData.value;
+          value.append(label, content); check.appendChild(value);
+        }
         if (!checkData.ok && checkData.action) {
           const action = document.createElement('div'); action.className = 'check-action';
           action.textContent = 'Action: ' + checkData.action; check.appendChild(action);
@@ -536,6 +545,88 @@ $('status-refresh').addEventListener('click', async () => {
     $('status-summary').className = 'readiness-summary bad';
     $('status-summary').textContent = 'Could not load status: ' + e.message;
   }
+});
+
+const DIAGNOSTIC_STATES = {ok: 'OK', warning: 'Warning', failed: 'Failed', skipped: 'Skipped'};
+
+function diagnosticBadge(status) {
+  const badge = document.createElement('span');
+  badge.className = 'diag-badge diag-' + (DIAGNOSTIC_STATES[status] ? status : 'skipped');
+  badge.textContent = DIAGNOSTIC_STATES[status] || String(status || 'Unknown');
+  return badge;
+}
+
+function renderDiagnosticResult(result) {
+  const item = document.createElement('li');
+  item.className = 'diag-result diag-result-' + result.status;
+  const head = document.createElement('div'); head.className = 'diag-result-head';
+  const name = document.createElement('span'); name.className = 'diag-result-name';
+  name.textContent = result.name;
+  head.append(diagnosticBadge(result.status), name);
+  item.appendChild(head);
+  if (result.message) {
+    const message = document.createElement('p'); message.className = 'diag-result-message';
+    message.textContent = result.message; item.appendChild(message);
+  }
+  if (result.hint) {
+    const hint = document.createElement('p'); hint.className = 'diag-result-hint';
+    hint.textContent = 'Fix: ' + result.hint; item.appendChild(hint);
+  }
+  const meta = document.createElement('dl'); meta.className = 'run-issue-meta diag-result-meta';
+  [
+    ['Target', result.target], ['HTTP status', result.status_code], ['Error code', result.error_code],
+    ['Request ID', result.request_id],
+    ['Latency', result.latency_ms === null || result.latency_ms === undefined ? '' : result.latency_ms + ' ms']
+  ].forEach(([label, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    const term = document.createElement('dt'); term.textContent = label;
+    const description = document.createElement('dd'); description.textContent = String(value);
+    meta.append(term, description);
+  });
+  if (meta.childElementCount) item.appendChild(meta);
+  return item;
+}
+
+function renderDiagnostics(report) {
+  lastDiagnostics = report;
+  const counts = report.counts || {};
+  const summary = $('diagnostics-summary'); summary.replaceChildren();
+  summary.className = 'readiness-summary ' + (report.ok ? (counts.warning ? 'warn' : 'ok') : 'bad');
+  const count = document.createElement('div'); count.className = 'summary-count';
+  count.textContent = (counts.failed || 0) + ' failed';
+  const copy = document.createElement('div'); copy.className = 'summary-copy';
+  copy.textContent = [
+    (counts.ok || 0) + ' OK', (counts.warning || 0) + ' warning', (counts.skipped || 0) + ' skipped'
+  ].join(' · ') + (report.ok ? '' : ' · Fix the failed checks below before the next run.');
+  summary.append(count, copy);
+  $('diagnostics-meta').textContent = 'Checked ' + displayedDateTime(report.checked_at)
+    + ' · ' + (Math.round((report.duration_ms || 0) / 100) / 10) + ' s';
+  const groups = $('diagnostics-groups'); groups.replaceChildren();
+  (report.groups || []).forEach((group) => {
+    const section = document.createElement('section');
+    section.className = 'diag-group diag-group-' + group.status;
+    const heading = document.createElement('h4'); heading.className = 'diag-group-head';
+    const title = document.createElement('span'); title.textContent = group.title;
+    heading.append(title, diagnosticBadge(group.status));
+    const list = document.createElement('ul'); list.className = 'diag-result-list';
+    (group.results || []).forEach((result) => list.appendChild(renderDiagnosticResult(result)));
+    section.append(heading, list); groups.appendChild(section);
+  });
+  $('diagnostics-results').hidden = false;
+}
+
+$('status-diagnose').addEventListener('click', async () => {
+  const button = $('status-diagnose'); const message = $('diagnostics-msg');
+  button.disabled = true;
+  message.textContent = 'Running live diagnostics… this can take up to two minutes.';
+  try {
+    const report = await api('/api/admin/diagnostics', {method: 'POST'});
+    renderDiagnostics(report);
+    message.textContent = report.ok ? 'Diagnostics finished. No blocking failure found.'
+      : 'Diagnostics found ' + ((report.counts || {}).failed || 0) + ' failure(s).';
+  } catch (e) {
+    message.textContent = 'Diagnostics could not run: ' + e.message;
+  } finally { button.disabled = false; }
 });
 
 async function loadRuns() {

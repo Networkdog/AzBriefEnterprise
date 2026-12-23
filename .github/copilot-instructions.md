@@ -280,6 +280,17 @@ status, trace/request ID), which redacts and bounds each field and caps the list
 content, or raw tenant evidence into an issue; label recipients `the default recipient` or
 `recipient #N`. Console-managed subscribers may be updated with ETag protection, while
 deployment subscribers remain immutable and cannot be shadowed.
+Admin **Configuration Status** checks (`src/admin/readiness.py`) prove presence only; each carries
+a safe `value` (names, versions, IDs, `safe_url()` without user info/query/SAS, Logic App host
+only, `secret_state()` for secrets). Live verification is `POST /api/admin/diagnostics`
+(`src/admin/diagnostics.py`): per-audience managed-identity tokens, Foundry Agent/version/
+contract round trip, Storage read/write/list, Key Vault reference versions, Logic App/Graph mail,
+and RSS egress, each with an HTTP status, error code, request ID, and fix hint. Probes must stay
+side-effect free: the round trip sends an invalid contract with `store=false` and expects
+`trace_id="invalid-request"` (no model call), the Logic App probe sends a schema-rejected payload
+(no mail), writes touch only `state/diagnostics-probe.json`, and Key Vault probes never read a
+secret value. One diagnostics run at a time (409). Both readiness and diagnostics resolve the
+Admin configuration store through `resolve_admin_config_location()`, never the raw setting.
 
 **Mail.** `EmailService` supports two enterprise transports (`src/email/transport.py`):
 (1) `LogicAppMailTransport` (`MAIL_LOGIC_APP_URL` resolved from Key Vault `shared-mail-relay-callback-url`)
@@ -971,6 +982,17 @@ Past mistakes and workarounds discovered during development.
     while the container keeps running. Analyses on a slow model (`gpt-4o`) take 250-350 s, so the
     Hosted client's retry is what completes them; give the model enough TPM (a 50K TPM deployment
     produced 429 backoffs that pushed every run past the limit) and warm the Azure MCP web app first.
+- **A presence check is not a health check (2026-11).** After a deployment, manual runs failed
+  while every Admin Configuration Status row was green: each check only tested that a setting was
+  non-empty, so a UAMI without `Azure AI User`, a storage firewall, an unresolved Key Vault
+  reference, or an expired Logic App SAS all looked ready. The fix kept readiness cheap and added
+  an explicit on-demand probe that calls every dependency with the app's own identity and returns
+  the HTTP status, error code, request ID, and a remediation hint. Writing it nearly added a second
+  false signal: with `ADMIN_CONFIG_BLOB_URL` empty (the normal deployment) the store derives its
+  blob from the checkpoint URL, so the first draft of the status value and the storage probe, which
+  read the raw setting, reported 'No durable backend' and skipped the probe. Any status surface must
+  resolve the same effective location as the code it describes; `resolve_admin_config_location()`
+  is now that single source.
 
 | Problem | Cause | Fix |
 |---------|-------|-----|
@@ -988,6 +1010,7 @@ Past mistakes and workarounds discovered during development.
 | WebJob/app gets 403 from Blob or Key Vault though the roles exist | The shared Storage/Key Vault have public access disabled by policy | Integrate the site with a VNet and add private endpoints + private DNS (`virtualNetworkSubnetResourceId`) |
 | WebJob never starts | `run.sh` lost its execute bit/LF endings, Always On off, or `WEBJOBS_STOPPED`/`WEBJOBS_DISABLE_SCHEDULE` set | Build the package with `scripts/package_appservice.py`; check `/api/triggeredwebjobs` in Kudu |
 | `/api/*` call redirected to a sign-in page | Route missing from Easy Auth `excludedPaths` | Add it in `main.bicep` and redeploy |
+| Manual run fails while every Configuration Status row is green | Readiness checks presence only | Run Admin > Overview > **Run diagnostics** and follow the failed probe's hint |
 
 ---
 

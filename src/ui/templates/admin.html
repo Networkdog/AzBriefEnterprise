@@ -53,6 +53,19 @@ __WEB_ICONS__
         <div class="empty">Loading…</div>
       </div>
       <div id="status-sections"></div>
+      <div class="diagnostics-surface action-surface" aria-labelledby="diagnostics-title">
+        <div class="subsection-heading"><h3 id="diagnostics-title">Live connectivity diagnostics</h3></div>
+        <p class="diagnostics-note">Configuration status checks that values are present. Diagnostics call Foundry, Storage, Key Vault, the mail relay, and the Azure Updates feed with the app's managed identity and report the exact failure. A run takes up to about two minutes. The Hosted Agent round trip starts billed Foundry compute but makes no model call, and no email is sent.</p>
+        <div class="action-row">
+          <span id="diagnostics-msg" class="msg" role="status"></span>
+          <button id="status-diagnose" type="button">Run diagnostics</button>
+        </div>
+      </div>
+      <div id="diagnostics-results" class="diagnostics-results" hidden>
+        <div class="subsection-heading"><h3>Diagnostic results</h3><span id="diagnostics-meta" class="source"></span></div>
+        <div class="readiness-summary" id="diagnostics-summary" aria-live="polite"></div>
+        <div id="diagnostics-groups" class="diagnostics-groups"></div>
+      </div>
     </div>
   </section>
 
