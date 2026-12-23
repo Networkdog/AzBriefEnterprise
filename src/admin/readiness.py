@@ -135,7 +135,10 @@ class AdminReadinessCollector:
 
         api_key_raw = (settings.api_key or "").strip()
         api_key_unresolved = is_unresolved_keyvault_reference(api_key_raw)
-        api_key_ok = bool(api_key_raw) and not api_key_unresolved
+        api_key_optional = (
+            getattr(settings, "auth_provider", "entra") == "password" and not api_key_raw
+        )
+        api_key_ok = (bool(api_key_raw) and not api_key_unresolved) or api_key_optional
 
         sections = [
             _section(
@@ -234,7 +237,15 @@ class AdminReadinessCollector:
                         (
                             "Key Vault reference unresolved"
                             if api_key_unresolved
-                            else ("Configured" if api_key_ok else "Not configured")
+                            else (
+                                "Configured"
+                                if api_key_raw
+                                else (
+                                    "Optional (password mode)"
+                                    if api_key_optional
+                                    else "Not configured"
+                                )
+                            )
                         ),
                         "Grant Key Vault Secrets User on the API_KEY secret and restart the app.",
                     ),

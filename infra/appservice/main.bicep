@@ -3,8 +3,10 @@
 // Supports two operational modes in one declarative template:
 //   1. KT Shared MSP Infrastructure (recommended):
 //      Connects to existing shared Linux App Service Plan (`asp-az01-stg-cloudwiz-msp-web-01`),
-//      Storage Account (`staz01stgcloudwizmsp01`), Key Vault (`kv-az01-stg-cloudwiz-msp`),
+//      Storage Account (`staz01stgcloudwizmsp01`), Microsoft Foundry (`aif-az01-stg-cloudwiz-msp-01`),
 //      Log Analytics (`law-az01-stg-cloudwiz-msp`), and VNet/PE subnet (`sbn-*-pe`).
+//      When Key Vault secrets are required, provisions or connects to a dedicated per-app RBAC Key Vault
+//      in the dedicated app Resource Group (never the shared hosting Key Vault).
 //      Performs ZERO Role Assignments (`assignDataPlaneRbac = false`) and ZERO deployer Storage
 //      writes (`provisionStorageResources = false`).
 //   2. Standalone Provisioning:
@@ -38,6 +40,8 @@ param managedIdentityName string = ''
 param existingManagedIdentityId string = ''
 param existingStorageAccountId string = ''
 param existingKeyVaultId string = ''
+@description('Optional explicit name for a dedicated Key Vault provisioned in the app Resource Group when secrets are needed.')
+param dedicatedKeyVaultName string = ''
 param existingLogAnalyticsWorkspaceId string = ''
 param skipDiagnosticSettings bool = false
 param storageNamespaceOverride string = ''
@@ -81,9 +85,9 @@ param authProvider string = 'password'
 param useKeyVaultSecret bool = false
 param adminUsername string = 'admin'
 
-@description('Salted OWASP scrypt verifier (scrypt:N:r:p:salt:digest) for built-in password mode when adminPassword is unset.')
+@description('Salted PBKDF2-SHA256 / OWASP scrypt verifier for built-in password mode when adminPassword is unset (default initial credentials: admin / password).')
 #disable-next-line secure-secrets-in-params
-param adminPasswordHash string = 'scrypt:32768:8:3:6BICPs0umHl3OTzNk91yeg:QPce6VZ1MXMvPuUwoP1-pvUYUIfcuwNmvLevjSBd6h8'
+param adminPasswordHash string = 'pbkdf2_sha256:600000:0505ade079a8a3dabbe87ed5811e57b0:d722e986d4b1494fe3a52cac14a785a4d705238437d31cb462eb8f357b57e475'
 
 @secure()
 param adminPassword string = ''
@@ -112,7 +116,7 @@ param webJobIdleTimeoutSeconds int = 7200
 param enableMail bool = false
 param emailSenderAddress string = ''
 param emailRecipientAddress string = ''
-param mailLogicAppSecretName string = 'shared-mail-relay-callback-url'
+param mailLogicAppSecretName string = ''
 param mailLogicAppAudience string = ''
 param subscribers string = ''
 
@@ -125,13 +129,25 @@ var uniqueSuffix = uniqueString(subscription().subscriptionId, resourceGroup().i
 var createPlan = empty(existingAppServicePlanId)
 var createManagedIdentity = empty(existingManagedIdentityId)
 var createStorage = empty(existingStorageAccountId)
-var createKeyVault = useKeyVaultSecret && empty(existingKeyVaultId)
+var needsKeyVault = contains(
+  [
+    useKeyVaultSecret
+    !empty(existingKeyVaultId)
+    !empty(dedicatedKeyVaultName)
+    !empty(adminPassword)
+    !empty(apiKey)
+    authProvider == 'entra' && (!empty(entraClientId) || !empty(entraClientSecret))
+    enableMail && !empty(mailLogicAppSecretName)
+  ],
+  true
+)
+var createKeyVault = needsKeyVault && empty(existingKeyVaultId)
 var hasKeyVault = createKeyVault || !empty(existingKeyVaultId)
 
 var defaultIdentityName = take(
   startsWith(toLower(webAppName), 'app-')
-    ? 'id-${substring(webAppName, 4)}'
-    : (startsWith(toLower(webAppName), 'as-') ? 'id-${substring(webAppName, 3)}' : 'id-${webAppName}'),
+    ? 'umi-${substring(webAppName, 4)}'
+    : (startsWith(toLower(webAppName), 'as-') ? 'umi-${substring(webAppName, 3)}' : 'umi-${webAppName}'),
   128
 )
 var effectiveIdentityName = !empty(managedIdentityName) ? managedIdentityName : defaultIdentityName
@@ -163,7 +179,9 @@ var effectiveApiKeySecretName = !empty(apiKeySecretName) ? apiKeySecretName : '$
 var entraSecretName = '${webAppName}-entra-client-secret'
 
 var generatedStorageName = take('st${take(cleanAlphaNum, 10)}${uniqueSuffix}', 24)
-var generatedKeyVaultName = take('kv-${take(namespace, 12)}-${take(uniqueSuffix, 6)}', 24)
+var defaultDedicatedKvName = take('kv-${take(cleanAlphaNum, 13)}-${take(uniqueSuffix, 6)}', 24)
+var generatedKeyVaultName = !empty(dedicatedKeyVaultName) ? dedicatedKeyVaultName : defaultDedicatedKvName
+var kvResourceTags = contains(tags, 'Name') ? union(tags, { Name: generatedKeyVaultName }) : tags
 
 var storageParts = split(existingStorageAccountId, '/')
 var storageSubId = createStorage ? subscription().subscriptionId : storageParts[2]
@@ -246,7 +264,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-06-01' = if (createStor
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = if (createKeyVault) {
   name: generatedKeyVaultName
   location: location
-  tags: tags
+  tags: kvResourceTags
   properties: {
     tenantId: tenant().tenantId
     sku: {
@@ -481,9 +499,9 @@ resource webAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-pre
 }
 
 var hasPeSubnet = !empty(effectivePeSubnetId)
-var shouldCreateWebAppPe = enableWebAppPrivateEndpoint && hasPeSubnet && webAppPublicNetworkAccess == 'Disabled'
+var shouldCreateWebAppPe = enableWebAppPrivateEndpoint && hasPeSubnet
 var shouldCreateSharedStoragePes = !createStorage && !empty(storagePrivateEndpointGroups) && hasPeSubnet
-var shouldCreateSharedKvPe = !createKeyVault && hasKeyVault && createKeyVaultPrivateEndpoint && hasPeSubnet
+var shouldCreateKvPe = hasKeyVault && (createKeyVault || createKeyVaultPrivateEndpoint) && hasPeSubnet
 var sharedStoragePeRgName = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : storageRgName
 var sharedKvPeRgName = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : kvRgName
 
@@ -517,7 +535,7 @@ module sharedStoragePrivateEndpoints './shared-private-endpoints.bicep' = if (sh
   }
 }
 
-module sharedKvPrivateEndpoint './shared-private-endpoints.bicep' = if (shouldCreateSharedKvPe) {
+module sharedKvPrivateEndpoint './shared-private-endpoints.bicep' = if (shouldCreateKvPe) {
   name: 'app-kv-pe-${uniqueSuffix}'
   scope: resourceGroup(kvSubId, sharedKvPeRgName)
   params: {
@@ -525,7 +543,7 @@ module sharedKvPrivateEndpoint './shared-private-endpoints.bicep' = if (shouldCr
     tags: tags
     privateEndpointSubnetId: effectivePeSubnetId
     createKeyVaultPrivateEndpoint: true
-    keyVaultId: existingKeyVaultId
+    keyVaultId: createKeyVault ? keyVault!.id : existingKeyVaultId
     keyVaultName: effectiveKeyVaultName
     vaultPrivateDnsZoneId: vaultPrivateDnsZoneId
   }

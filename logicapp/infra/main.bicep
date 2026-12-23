@@ -3,8 +3,8 @@
 // Follows all 6 KT Cloud MSP Governance Principles (kt-appservice-deploy-kit v1.3.0):
 //   1. Shared Resources First: Reuses existing `asp-az01-stg-cloudwiz-msp-logic-01` (when compatible)
 //      and dedicated Logic App host runtime Storage `staz01stgcloudwizmsprt01` (never `staz01stgcloudwizmsp01`),
-//      shared Key Vault `kv-az01-stg-cloudwiz-msp`, Log Analytics `law-az01-stg-cloudwiz-msp`, and `sbn-*-pe`.
-//   2. Dedicated RG Isolation: Deploys `logic-az01-stg-cloudwiz-msp-mail-01`, UAMI `id-az01-stg-cloudwiz-msp-mail-01`,
+//      Log Analytics `law-az01-stg-cloudwiz-msp`, and `sbn-*-pe` (never the shared hosting Key Vault).
+//   2. Dedicated RG Isolation: Deploys `logic-az01-stg-cloudwiz-msp-mail-01`, UAMI `umi-az01-stg-cloudwiz-msp-mail-01`,
 //      and inbound `pe-sites-*` into dedicated `rg-az01-og084902-stg-cloudwiz-msp-mail-01` (never `*-common-01`).
 //   3. Zero VMs, Zero Container PaaS/Docker, Zero Databases.
 //   4. User-Assigned Managed Identity ONLY (`identity.type: 'UserAssigned'`) + zero Role Assignments (`assignDataPlaneRbac = false`).
@@ -39,7 +39,7 @@ param existingWorkflowPlanId string = ''
 param isWorkflowStandardPlan bool = true
 
 @description('Dedicated User-Assigned Managed Identity name for the shared mail relay.')
-param managedIdentityName string = 'id-az01-stg-cloudwiz-msp-mail-01'
+param managedIdentityName string = 'umi-az01-stg-cloudwiz-msp-mail-01'
 
 @description('Optional existing User-Assigned Managed Identity ARM ID.')
 param existingManagedIdentityId string = ''

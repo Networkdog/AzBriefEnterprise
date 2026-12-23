@@ -6,6 +6,6 @@
     "MAIL_ALLOWED_SENDERS": "cloudwiz-noreply@kt.com",
     "MAIL_DEFAULT_SENDER": "cloudwiz-noreply@kt.com",
     "MAIL_ALLOWED_CALLERS": "",
-    "MAIL_MANAGED_IDENTITY_RESOURCE_ID": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-az01-stg-cloudwiz-msp-mail-01"
+    "MAIL_MANAGED_IDENTITY_RESOURCE_ID": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-mail-01/providers/Microsoft.ManagedIdentity/userAssignedIdentities/umi-az01-stg-cloudwiz-msp-mail-01"
   }
 }

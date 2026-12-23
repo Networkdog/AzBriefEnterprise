@@ -34,6 +34,8 @@ SESSION_COOKIE_SECURE = "__Host-azbrief-session"
 SESSION_COOKIE_PLAIN = "azbrief-session"
 _SCRYPT_PARAMS = (32768, 8, 3)  # OWASP memory-hard profile (~32 MiB, p=3)
 _SCRYPT_MAX_N, _SCRYPT_MAX_R, _SCRYPT_MAX_P = 131072, 16, 8
+_PBKDF2_DEFAULT_ITERATIONS = 600_000
+_PBKDF2_MIN_ITERATIONS, _PBKDF2_MAX_ITERATIONS = 100_000, 2_000_000
 _IDLE_TIMEOUT_SECONDS = 1800
 _MAX_ACTIVE_SESSIONS = 32
 _MAX_LOGIN_FAILURES = 5
@@ -120,6 +122,72 @@ def verify_password_scrypt(password: str, encoded_hash: str) -> bool:
     return hmac.compare_digest(candidate_digest, expected_digest)
 
 
+def hash_password_pbkdf2(password: str, iterations: int = _PBKDF2_DEFAULT_ITERATIONS) -> str:
+    """Create a salted ``pbkdf2_sha256:iterations:salt_hex:dk_hex`` verifier."""
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters.")
+    if not (_PBKDF2_MIN_ITERATIONS <= iterations <= _PBKDF2_MAX_ITERATIONS):
+        raise ValueError("PBKDF2 iterations out of allowed bounds.")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, dklen=32)
+    return f"pbkdf2_sha256:{iterations}:{salt.hex()}:{dk.hex()}"
+
+
+def _parse_pbkdf2_hash(encoded: str) -> tuple[int, bytes, bytes]:
+    parts = encoded.strip().split(":")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        raise ValueError("Invalid PBKDF2 password verifier format.")
+    iterations = int(parts[1])
+    try:
+        salt = binascii.unhexlify(parts[2])
+        digest = binascii.unhexlify(parts[3])
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Invalid PBKDF2 hex encoding.") from exc
+    if (
+        not (_PBKDF2_MIN_ITERATIONS <= iterations <= _PBKDF2_MAX_ITERATIONS)
+        or len(salt) < 16
+        or len(digest) < 32
+    ):
+        raise ValueError("PBKDF2 parameters out of allowed bounds.")
+    return iterations, salt, digest
+
+
+def is_password_hash(value: str) -> bool:
+    """Return True when ``value`` is a supported ``scrypt:`` or ``pbkdf2_sha256:`` verifier."""
+    normalized = value.strip()
+    return normalized.startswith("scrypt:") or normalized.startswith("pbkdf2_sha256:")
+
+
+def validate_password_hash(encoded_hash: str) -> None:
+    """Validate that ``encoded_hash`` is a well-formed ``scrypt`` or ``pbkdf2_sha256`` verifier."""
+    normalized = encoded_hash.strip()
+    if normalized.startswith("scrypt:"):
+        _parse_scrypt_hash(normalized)
+        return
+    if normalized.startswith("pbkdf2_sha256:"):
+        _parse_pbkdf2_hash(normalized)
+        return
+    raise ValueError("Unsupported password verifier format.")
+
+
+def verify_password_hash(password: str, encoded_hash: str) -> bool:
+    """Verify ``password`` against either a ``pbkdf2_sha256`` or ``scrypt`` verifier."""
+    normalized = encoded_hash.strip()
+    if normalized.startswith("scrypt:"):
+        return verify_password_scrypt(password, normalized)
+    if normalized.startswith("pbkdf2_sha256:"):
+        iterations, salt, expected_digest = _parse_pbkdf2_hash(normalized)
+        candidate_digest = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt,
+            iterations,
+            dklen=len(expected_digest),
+        )
+        return hmac.compare_digest(candidate_digest, expected_digest)
+    raise ValueError("Unsupported password verifier format.")
+
+
 @dataclass
 class EasyAuthPrincipal:
     """Authenticated caller resolved from App Service Easy Auth or built-in session."""
@@ -186,16 +254,25 @@ class PasswordSessionManager:
                 ),
             )
         if raw_pw:
+            if is_password_hash(raw_pw):
+                try:
+                    validate_password_hash(raw_pw)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="ADMIN_PASSWORD 해시 설정 형식이 올바르지 않습니다.",
+                    ) from exc
+                return username, "hash", raw_pw
             return username, "plain", raw_pw
         if raw_hash:
             try:
-                _parse_scrypt_hash(raw_hash)
+                validate_password_hash(raw_hash)
             except ValueError as exc:
                 raise HTTPException(
                     status_code=503,
                     detail="ADMIN_PASSWORD_HASH 설정 형식이 올바르지 않습니다.",
                 ) from exc
-            return username, "scrypt", raw_hash
+            return username, "hash", raw_hash
         raise HTTPException(
             status_code=503,
             detail="관리자 비밀번호(ADMIN_PASSWORD 또는 ADMIN_PASSWORD_HASH)가 구성되지 않았습니다.",
@@ -244,7 +321,7 @@ class PasswordSessionManager:
                     hashlib.sha256(verifier.encode("utf-8")).digest(),
                 )
             else:
-                pw_ok = verify_password_scrypt(password, verifier)
+                pw_ok = verify_password_hash(password, verifier)
 
             now = self._clock()
             with self._lock:

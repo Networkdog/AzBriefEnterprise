@@ -18,9 +18,9 @@ param(
   [string]$WorkflowPlanName = 'wsp-az01-stg-cloudwiz-msp-mail-01',
   [ValidateSet('WS1', 'WS2', 'WS3')][string]$WorkflowPlanSku = 'WS1',
   [string]$ExistingWorkflowPlanId = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverfarms/asp-az01-stg-cloudwiz-msp-logic-01',
-  [string]$ManagedIdentityName = 'id-az01-stg-cloudwiz-msp-mail-01',
+  [string]$ManagedIdentityName = 'umi-az01-stg-cloudwiz-msp-mail-01',
   [string]$StorageAccount = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01',
-  [string]$KeyVault = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.KeyVault/vaults/kv-az01-stg-cloudwiz-msp',
+  [string]$KeyVault = '',
   [string]$CallbackUrlKeyVaultSecretName = 'shared-mail-relay-callback-url',
   [string]$LogAnalyticsWorkspace = '/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.OperationalInsights/workspaces/law-az01-stg-cloudwiz-msp',
   [ValidateSet('Disabled', 'Enabled')][string]$LogicAppPublicNetworkAccess = 'Disabled',
@@ -163,6 +163,9 @@ try {
   }
   if ($StorageAccount -match '/staz01stgcloudwizmsp01$') {
     throw "staz01stgcloudwizmsp01 is reserved for general Web/Agent app data. Use Logic App runtime Storage Account 'staz01stgcloudwizmsprt01' instead."
+  }
+  if ($KeyVault -and ($KeyVault -match '(^|/)kv-az01-stg-cloudwiz-msp$' -or $KeyVault -match '/resourceGroups/[^/]*-(common|network|ai)-\d+/providers/Microsoft\.KeyVault/vaults/')) {
+    throw "Shared hosting Key Vault ('kv-az01-stg-cloudwiz-msp') must NOT be used. Specify the consumer app's dedicated Key Vault ARM ID (or leave 'keyVault' empty)."
   }
   $hasAllowedIps = (@($AllowedIpCidrs | Where-Object { $_ }).Count -gt 0)
   if (($hasAllowedIps -or $LogicAppPublicNetworkAccess -ne 'Disabled') -and (-not $allowAppServiceIpRules)) {

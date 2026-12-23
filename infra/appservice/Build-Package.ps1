@@ -86,6 +86,7 @@ if ($IncludeDeployKit) {
 
   foreach ($kitFile in @(
     'Deploy-AppService.ps1',
+    'Recreate-KtFoundry.ps1',
     'deploy-appservice.sh',
     'deploy.config.example.json',
     'azuredeploy.json',

@@ -9,7 +9,7 @@ cd /home/site/wwwroot
 # Dependencies are vendored into the package (scripts/package_appservice.py); there is no Oryx build.
 # Vendored site-packages MUST precede platform PYTHONPATH so pre-installed Oryx packages never shadow
 # vendored wheels.
-export PYTHONPATH="/home/site/wwwroot:/home/site/wwwroot/.python_packages/lib/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="/home/site/wwwroot/.python_packages/lib/site-packages:/home/site/wwwroot${PYTHONPATH:+:$PYTHONPATH}"
 
 export AZBRIEF_RUNTIME="scheduler-webjob"
 

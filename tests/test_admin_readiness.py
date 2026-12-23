@@ -96,3 +96,31 @@ async def test_configuration_read_errors_do_not_abort_the_report():
     assert report.ok is False
     assert checks["admin_configuration"].ok is False
     assert "RuntimeError" in checks["admin_configuration"].detail
+
+
+@pytest.mark.asyncio
+async def test_password_mode_treats_unset_api_key_as_optional_while_failing_unresolved_kv():
+    report = await AdminReadinessCollector(
+        settings=_settings(auth_provider="password", api_key=""),
+        configuration=Configuration(),
+        runtime_ready=lambda: True,
+    ).collect()
+    checks = {check.id: check for section in report.sections for check in section.checks}
+    assert checks["api_key"].ok is True
+    assert checks["api_key"].detail == "Optional (password mode)"
+    assert report.ok is True
+
+    report_unresolved = await AdminReadinessCollector(
+        settings=_settings(
+            auth_provider="password",
+            api_key="@Microsoft.KeyVault(SecretUri=https://kv.vault.azure.net/secrets/api-key)",
+        ),
+        configuration=Configuration(),
+        runtime_ready=lambda: True,
+    ).collect()
+    checks_unresolved = {
+        check.id: check for section in report_unresolved.sections for check in section.checks
+    }
+    assert checks_unresolved["api_key"].ok is False
+    assert "unresolved" in checks_unresolved["api_key"].detail.lower()
+

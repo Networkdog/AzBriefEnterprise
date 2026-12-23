@@ -16,9 +16,9 @@ LOGIC_APP_NAME="logic-az01-stg-cloudwiz-msp-mail-01"
 WORKFLOW_PLAN_NAME="wsp-az01-stg-cloudwiz-msp-mail-01"
 WORKFLOW_PLAN_SKU="WS1"
 EXISTING_PLAN_ID="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Web/serverfarms/asp-az01-stg-cloudwiz-msp-logic-01"
-MANAGED_IDENTITY_NAME="id-az01-stg-cloudwiz-msp-mail-01"
+MANAGED_IDENTITY_NAME="umi-az01-stg-cloudwiz-msp-mail-01"
 STORAGE_ACCOUNT="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.Storage/storageAccounts/staz01stgcloudwizmsprt01"
-KEY_VAULT="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.KeyVault/vaults/kv-az01-stg-cloudwiz-msp"
+KEY_VAULT=""
 SECRET_NAME="shared-mail-relay-callback-url"
 LAW_ID="/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-common-01/providers/Microsoft.OperationalInsights/workspaces/law-az01-stg-cloudwiz-msp"
 PUBLIC_ACCESS="Disabled"
@@ -118,6 +118,10 @@ if [[ "${RESOURCE_GROUP,,}" =~ -(common|network|ai)-[0-9]+$ ]]; then
 fi
 if [[ "${STORAGE_ACCOUNT,,}" == *"/staz01stgcloudwizmsp01" ]]; then
   echo "[ERROR] staz01stgcloudwizmsp01 is reserved for general app data; use Logic App runtime storage 'staz01stgcloudwizmsprt01'." >&2
+  exit 1
+fi
+if [ -n "$KEY_VAULT" ] && { [[ "${KEY_VAULT,,}" =~ (^|/)kv-az01-stg-cloudwiz-msp$ ]] || [[ "${KEY_VAULT,,}" =~ /resourcegroups/[^/]*-(common|network|ai)-[0-9]+/providers/microsoft\.keyvault/vaults/ ]]; }; then
+  echo "[ERROR] Shared hosting Key Vault ('kv-az01-stg-cloudwiz-msp') must NOT be used. Specify a dedicated Key Vault ARM ID or leave keyVault empty." >&2
   exit 1
 fi
 if [ "$PUBLIC_ACCESS" != "Disabled" ] && [ "$ALLOW_IP_RULES" -eq 0 ]; then

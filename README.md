@@ -498,7 +498,8 @@ or directly from the web app / WebJob Managed Identity through **Microsoft Graph
 Nothing in this topology uses Container Apps, a container registry, or Azure Communication Services.
 
 For **KT shared MSP customer deployments** (`Contributor`-only, zero Storage writes, built-in
-`admin` operator sign-in, and pre-compiled offline `azuredeploy.json`), build the customer kits with
+`admin` / `password` operator sign-in, shared Storage & Foundry with dedicated per-app Key Vault
+only when needed, and pre-compiled offline `azuredeploy.json`), build the customer kits with
 [`infra/appservice/Build-Package.ps1`](infra/appservice/Build-Package.ps1) (`-IncludeDeployKit`) and
 follow [`infra/appservice/CUSTOMER_DEPLOY_KO.md`](infra/appservice/CUSTOMER_DEPLOY_KO.md).
 
@@ -649,9 +650,7 @@ enterprise transports:
    shared Logic App's User-Assigned Managed Identity needs Microsoft Graph `Mail.Send` (scoped via
    Exchange Online Application RBAC), while consumer apps read the trigger callback URL from Key
    Vault (`shared-mail-relay-callback-url`).
-2. **Direct Microsoft Graph (`GraphMailTransport`)** — When `MAIL_LOGIC_APP_URL` is unset, the web
-   app and WebJob call `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` directly
-   using their User-Assigned Managed Identity (`Mail.Send`).
+2. **Direct Microsoft Graph (`GraphMailTransport`)** — Default in the KT deployment kit (`enableMail: true`, `mailLogicAppSecretName: ""`, zero Key Vault required) while the shared Logic App is not yet provisioned. When `MAIL_LOGIC_APP_URL` is unset, the web app and WebJob call `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` directly using their User-Assigned Managed Identity (`Mail.Send`, optionally scoped to the E5 sender mailbox via Exchange Online Application RBAC).
 
 Until mail is enabled, `enableMail=false` (`MAIL_ENABLED=false`) and reports print to the console log.
 

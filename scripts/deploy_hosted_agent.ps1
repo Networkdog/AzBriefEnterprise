@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -27,7 +27,7 @@ param(
     [string]$SmokeUpdateUrl = ""
 )
 
-Set-StrictMode -Version Latest
+Set-StrictMode -Off
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -309,8 +309,8 @@ try {
     if ($env:AZURE_AI_PROJECT_ENDPOINT) { $env:FOUNDRY_PROJECT_ENDPOINT = $env:AZURE_AI_PROJECT_ENDPOINT }
 
     if (-not $FromPackage) {
-        $dirtyRuntimePaths = Get-DirtyRuntimePaths
-        if ($dirtyRuntimePaths.Count -gt 0 -and -not $AllowDirtyRuntime) {
+        $dirtyRuntimePaths = @(Get-DirtyRuntimePaths | Where-Object { $null -ne $_ })
+        if (@($dirtyRuntimePaths).Count -gt 0 -and -not $AllowDirtyRuntime) {
             $renderedPaths = $dirtyRuntimePaths -join "`n  - "
             throw (
                 "Refusing to package dirty Hosted runtime inputs. " +

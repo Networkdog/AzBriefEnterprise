@@ -80,6 +80,43 @@ class TestGraphMailTransport:
         }
 
     @pytest.mark.asyncio
+    async def test_posts_graph_sendmail_with_cc_recipients_and_enforces_combined_limit(
+        self, monkeypatch
+    ):
+        seen = {}
+        cred = _credential("token-cc")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(202)
+
+        _patch_client(monkeypatch, handler)
+        transport = GraphMailTransport(SENDER, credential_factory=lambda: cred)
+
+        msg_with_cc = {
+            **MESSAGE,
+            "recipients": {
+                "to": [{"address": "admin@contoso.com"}],
+                "cc": [{"address": "lead@contoso.com"}],
+            },
+        }
+        await transport.send(msg_with_cc)
+        assert seen["body"]["message"]["ccRecipients"] == [
+            {"emailAddress": {"address": "lead@contoso.com"}}
+        ]
+
+        too_many = {
+            **MESSAGE,
+            "recipients": {
+                "to": [{"address": f"u{i}@contoso.com"} for i in range(30)],
+                "cc": [{"address": f"c{i}@contoso.com"} for i in range(21)],
+            },
+        }
+        with pytest.raises(MailTransportError) as err:
+            await transport.send(too_many)
+        assert err.value.status_code == 400
+
+    @pytest.mark.asyncio
     async def test_rejects_mismatched_sender_or_invalid_recipient_bounds(self):
         cred = _credential()
         transport = GraphMailTransport(SENDER, credential_factory=lambda: cred)

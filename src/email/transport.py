@@ -196,12 +196,19 @@ class GraphMailTransport:
             raise MailTransportError("Sender address does not match configured sender", 400)
 
         raw_to = (message.get("recipients") or {}).get("to") or []
-        recipients = [
+        raw_cc = (message.get("recipients") or {}).get("cc") or []
+        to_recipients = [
             {"emailAddress": {"address": str(entry.get("address", "")).strip()}}
             for entry in raw_to
             if isinstance(entry, dict) and str(entry.get("address", "")).strip()
         ]
-        if not (1 <= len(recipients) <= MAX_RECIPIENTS):
+        cc_recipients = [
+            {"emailAddress": {"address": str(entry.get("address", "")).strip()}}
+            for entry in raw_cc
+            if isinstance(entry, dict) and str(entry.get("address", "")).strip()
+        ]
+        total_recipients = len(to_recipients) + len(cc_recipients)
+        if not to_recipients or total_recipients > MAX_RECIPIENTS:
             raise MailTransportError(
                 f"Recipient count must be between 1 and {MAX_RECIPIENTS}",
                 400,
@@ -214,15 +221,19 @@ class GraphMailTransport:
         if not subject or (not html_body.strip() and not plain_body.strip()):
             raise MailTransportError("Mail subject and body must be non-empty", 400)
 
-        return {
-            "message": {
-                "subject": subject,
-                "body": {
-                    "contentType": "HTML" if html_body.strip() else "Text",
-                    "content": html_body if html_body.strip() else plain_body,
-                },
-                "toRecipients": recipients,
+        msg_obj: dict[str, Any] = {
+            "subject": subject,
+            "body": {
+                "contentType": "HTML" if html_body.strip() else "Text",
+                "content": html_body if html_body.strip() else plain_body,
             },
+            "toRecipients": to_recipients,
+        }
+        if cc_recipients:
+            msg_obj["ccRecipients"] = cc_recipients
+
+        return {
+            "message": msg_obj,
             "saveToSentItems": False,
         }
 

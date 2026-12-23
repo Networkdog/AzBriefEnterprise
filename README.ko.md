@@ -524,8 +524,9 @@ AzBrief Enterprise는 **Azure App Service**에서 동작합니다. Linux Python 
 또는 웹앱/WebJob의 Managed Identity를 통한 **Microsoft Graph `sendMail`**로 발송합니다. 이
 topology는 Container Apps, 컨테이너 레지스트리, Azure Communication Services를 사용하지 않습니다.
 
-**KT 공용 MSP 환경 배포**(`Contributor` 전용, 배포자 Storage 쓰기 없음, 내장 `admin` 로그인, 오프라인
-컴파일 `azuredeploy.json` 포함 단일 아카이브 키트)는 [`infra/appservice/Build-Package.ps1`](infra/appservice/Build-Package.ps1)
+**KT 공용 MSP 환경 배포**(`Contributor` 전용, 배포자 Storage 쓰기 없음, 내장 `admin` / `password` 초기
+로그인, 공용 Storage·Foundry 재사용 및 필요 시에만 전용 Key Vault 자동 구성, 오프라인 컴파일
+`azuredeploy.json` 포함 단일 아카이브 키트)는 [`infra/appservice/Build-Package.ps1`](infra/appservice/Build-Package.ps1)
 (`-IncludeDeployKit`)으로 빌드하고 [`infra/appservice/CUSTOMER_DEPLOY_KO.md`](infra/appservice/CUSTOMER_DEPLOY_KO.md)를
 따릅니다.
 
@@ -672,9 +673,11 @@ Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/e
    재사용). 공용 Logic App의 단일 User-Assigned Managed Identity에만 Microsoft Graph `Mail.Send`(Exchange
    Online Application RBAC로 발신 사서함 제한)를 부여하고, 각 도구는 공용 Key Vault의
    `shared-mail-relay-callback-url` Secret을 참조해 발송합니다.
-2. **Microsoft Graph 직접 호출(`GraphMailTransport`)** — `MAIL_LOGIC_APP_URL`이 비어 있으면 웹앱과
-   WebJob이 공유 User-Assigned Managed Identity로 `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`을
-   직접 호출합니다.
+2. **Microsoft Graph 직접 호출(`GraphMailTransport`)** — 공용 메일 Logic App이 아직 준비되지 않은 KT
+   환경의 기본 배포 모드(`enableMail: true`, `mailLogicAppSecretName: ""`, Key Vault 불필요)입니다.
+   `MAIL_LOGIC_APP_URL`이 비어 있으면 웹앱과 WebJob이 공유 User-Assigned Managed Identity로
+   `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`을 직접 호출합니다(M365 E5 사서함 기준
+   `Mail.Send` 앱 권한 부여 및 선택적 Exchange Online Application RBAC 범위 제한 지원).
 
 메일을 활성화하기 전에는 `enableMail=false`(`MAIL_ENABLED=false`)이며 보고서는 console 로그에 출력됩니다.
 

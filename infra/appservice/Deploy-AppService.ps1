@@ -35,7 +35,7 @@ param(
   [bool]$EnableMail = $false,
   [string]$EmailSenderAddress = '',
   [string]$EmailRecipientAddress = '',
-  [string]$MailLogicAppSecretName = 'shared-mail-relay-callback-url',
+  [string]$MailLogicAppSecretName = '',
   [string]$VnetIntegrationSubnetId,
   [string]$VnetIntegrationSubnetName = '',
   [string]$VnetIntegrationSubnetPrefix = '',
@@ -49,7 +49,7 @@ param(
   [ValidateSet('password', 'entra')][string]$AuthProvider = 'password',
   [bool]$UseKeyVaultSecret = $false,
   [string]$AdminUsername = 'admin',
-  [string]$AdminPasswordHash = 'scrypt:32768:8:3:6BICPs0umHl3OTzNk91yeg:QPce6VZ1MXMvPuUwoP1-pvUYUIfcuwNmvLevjSBd6h8',
+  [string]$AdminPasswordHash = 'pbkdf2_sha256:600000:0505ade079a8a3dabbe87ed5811e57b0:d722e986d4b1494fe3a52cac14a785a4d705238437d31cb462eb8f357b57e475',
   [securestring]$AdminPassword,
   [switch]$RotateAdminPassword,
   [string]$EntraTenantId,
@@ -63,6 +63,7 @@ param(
   [switch]$SkipBuild,
   [switch]$AssignRoleAssignments,
   [switch]$SkipRoleAssignments,
+  [switch]$AllowLabSimulation,
   [hashtable]$Tags = @{}
 )
 
@@ -78,6 +79,89 @@ $repoRoot = if ($candidateRoot -and (Test-Path $candidateRoot) -and ((Test-Path 
 $tempFiles = New-Object System.Collections.Generic.List[string]
 
 function Write-Step([string]$Message) { Write-Host "`n==> $Message" -ForegroundColor Cyan }
+
+function ConvertTo-Ipv4Int64([string]$Ip) {
+  $o = $Ip.Trim().Split('.')
+  return ([int64][int]$o[0] -shl 24) -bor ([int64][int]$o[1] -shl 16) -bor ([int64][int]$o[2] -shl 8) -bor ([int64][int]$o[3])
+}
+
+function ConvertFrom-Ipv4Int64([int64]$Val) {
+  return "$(($Val -shr 24) -band 255).$(($Val -shr 16) -band 255).$(($Val -shr 8) -band 255).$($Val -band 255)"
+}
+
+function Get-CidrRangeInt64([string]$Cidr) {
+  if ([string]::IsNullOrWhiteSpace($Cidr) -or $Cidr -notmatch '^(\d+\.\d+\.\d+\.\d+)/(\d+)$') { return $null }
+  $ipVal = ConvertTo-Ipv4Int64 $Matches[1]
+  $pfx = [int]$Matches[2]
+  if ($pfx -lt 8 -or $pfx -gt 32) { return $null }
+  $size = [int64]1 -shl (32 - $pfx)
+  $start = $ipVal -band (-bnot ($size - 1))
+  return @{ Start = $start; End = ($start + $size - 1); Prefix = $pfx }
+}
+
+function Find-NextFree27Cidr([object]$VnetObj) {
+  $usedRanges = @()
+  foreach ($s in @($VnetObj.subnets)) {
+    $pfxs = @()
+    if ($s.addressPrefix) { $pfxs += [string]$s.addressPrefix }
+    if ($s.addressPrefixes) { $pfxs += @($s.addressPrefixes | ForEach-Object { [string]$_ }) }
+    foreach ($p in $pfxs) {
+      $r = Get-CidrRangeInt64 $p
+      if ($r) { $usedRanges += $r }
+    }
+  }
+  foreach ($space in @($VnetObj.addressSpace.addressPrefixes | ForEach-Object { [string]$_ })) {
+    $spRange = Get-CidrRangeInt64 $space
+    if (-not $spRange -or $spRange.Prefix -gt 27) { continue }
+    for ($cand = $spRange.Start; ($cand + 31) -le $spRange.End; $cand += 32) {
+      $candEnd = $cand + 31
+      $overlaps = $false
+      foreach ($u in $usedRanges) {
+        if (($cand -le $u.End) -and ($candEnd -ge $u.Start)) { $overlaps = $true; break }
+      }
+      if (-not $overlaps) { return "$(ConvertFrom-Ipv4Int64 $cand)/27" }
+    }
+  }
+  return ''
+}
+
+function Get-NextVnetIntegrationSubnetName([object]$VnetObj) {
+  $existingNames = @($VnetObj.subnets | ForEach-Object { [string]$_.name })
+  $stem = 'sbn-az01-og084902-cloudwiz-msp-app'
+  $maxIdx = 0
+  foreach ($s in @($VnetObj.subnets)) {
+    $hasWebDel = @($s.delegations | Where-Object { $_.serviceName -eq 'Microsoft.Web/serverFarms' }).Count -gt 0
+    if ($hasWebDel -and $s.name -notmatch 'logic' -and $s.name -match '^(.*)-(\d{2})$') {
+      $stem = $Matches[1]
+      $idxVal = [int]$Matches[2]
+      if ($idxVal -gt $maxIdx) { $idxVal = $idxVal }
+    }
+  }
+  if ($VnetObj.name -notlike '*cloudwiz-msp*' -and $stem -eq 'sbn-az01-og084902-cloudwiz-msp-app') {
+    $stem = "sbn-$($VnetObj.name -replace '^vnet-','')-app"
+  }
+  for ($n = [math]::Max(1, $maxIdx + 1); $n -le 99; $n++) {
+    $candName = '{0}-{1:D2}' -f $stem, $n
+    if ($existingNames -notcontains $candName) { return $candName }
+  }
+  return "$stem-$(Get-Random -Minimum 100 -Maximum 999)"
+}
+
+function Test-PasswordHashFormat([string]$Value) {
+  if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+  $trimmed = $Value.Trim()
+  return ($trimmed -match '^pbkdf2_sha256:\d+:[0-9a-fA-F]{32,}:[0-9a-fA-F]{64,}$') -or ($trimmed -match '^scrypt:\d+:\d+:\d+:[A-Za-z0-9_-]{20,}:[A-Za-z0-9_-]{40,}$')
+}
+
+function New-Pbkdf2PasswordHash([string]$Plaintext, [int]$Iterations = 600000) {
+  $salt = New-Object byte[] 16
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($salt)
+  $pbkdf2 = New-Object Security.Cryptography.Rfc2898DeriveBytes($Plaintext, $salt, $Iterations, [Security.Cryptography.HashAlgorithmName]::SHA256)
+  $dk = $pbkdf2.GetBytes(32)
+  $saltHex = ([BitConverter]::ToString($salt) -replace '-', '').ToLowerInvariant()
+  $dkHex = ([BitConverter]::ToString($dk) -replace '-', '').ToLowerInvariant()
+  return "pbkdf2_sha256:${Iterations}:${saltHex}:${dkHex}"
+}
 
 function New-TempFile([string]$Content) {
   $path = [IO.Path]::GetTempFileName()
@@ -164,10 +248,22 @@ function Get-ConfigProp($Obj, [string]$PropName) {
   return $prop.Value
 }
 
+$restorePostChangeAccessPending = $false
+$tempScmOpened = $false
+$webAppId = ''
+$permanentMainRules = @()
+$permanentScmRules = @()
+
 try {
   if (-not $ConfigFile) {
     $defaultCfg = Join-Path $PSScriptRoot 'deploy.config.json'
-    if (Test-Path $defaultCfg) { $ConfigFile = $defaultCfg }
+    $exampleCfg = Join-Path $PSScriptRoot 'deploy.config.example.json'
+    if (Test-Path $defaultCfg) {
+      $ConfigFile = $defaultCfg
+    } elseif ((Test-Path $exampleCfg) -and (-not $Name -or -not $ResourceGroup)) {
+      $ConfigFile = $exampleCfg
+      Write-Host "    deploy.config.json not found; loading pre-filled defaults from deploy.config.example.json" -ForegroundColor Yellow
+    }
   }
   if ($ConfigFile) {
     if (-not (Test-Path $ConfigFile)) { throw "Config file not found: $ConfigFile" }
@@ -217,7 +313,7 @@ try {
       if ($kvVal) { $KeyVaultName = [string]$kvVal }
     }
     if (-not $PSBoundParameters.ContainsKey('KeyVaultResourceGroup')) {
-      $kvRgVal = Get-ConfigProp $cfg 'keyVaultResourceGroup'; if (-not $kvRgVal) { $kvRgVal = $sharedRgCfg }
+      $kvRgVal = Get-ConfigProp $cfg 'keyVaultResourceGroup'
       if ($kvRgVal) { $KeyVaultResourceGroup = [string]$kvRgVal }
     }
     if (-not $PSBoundParameters.ContainsKey('LogAnalyticsWorkspace')) {
@@ -268,6 +364,21 @@ try {
     }
   }
 
+  $isInteractivePrompt = [Environment]::UserInteractive -and (-not $env:CI) -and (-not $env:GITHUB_ACTIONS)
+  if ([string]::IsNullOrWhiteSpace($ResourceGroup) -and $isInteractivePrompt) {
+    $ResourceGroup = (Read-Host 'Enter target per-app Resource Group name (resourceGroup)').Trim()
+  }
+  if ([string]::IsNullOrWhiteSpace($Name) -and $isInteractivePrompt) {
+    $Name = (Read-Host 'Enter target Linux App Service name (webAppName)').Trim()
+  }
+  if ($AuthProvider -eq 'entra' -and [string]::IsNullOrWhiteSpace($EntraClientId) -and $isInteractivePrompt) {
+    $EntraClientId = (Read-Host 'Enter Entra App Registration Client ID (entraClientId)').Trim()
+  }
+  if ($EnableMail -and [string]::IsNullOrWhiteSpace($MailLogicAppSecretName) -and [string]::IsNullOrWhiteSpace($EmailSenderAddress) -and $isInteractivePrompt -and (-not $WhatIfPreview)) {
+    $enteredSender = (Read-Host 'Enter KT M365 E5 sender email address for Microsoft Graph sendMail (emailSenderAddress, or press Enter to configure later)').Trim()
+    if ($enteredSender) { $EmailSenderAddress = $enteredSender }
+  }
+
   if ([string]::IsNullOrWhiteSpace($Name) -or $Name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{1,54}[a-zA-Z0-9]$') {
     throw 'Specify a valid Web App name (-Name or webAppName in deploy.config.json, 3-56 alphanumeric/hyphen chars).'
   }
@@ -278,6 +389,12 @@ try {
     throw '-EntraClientId is required when -AuthProvider is entra.'
   }
 
+  if ($VnetIntegrationSubnetId -and ($VnetIntegrationSubnetId.Trim() -notmatch '^/')) {
+    if (-not $VnetIntegrationSubnetName) { $VnetIntegrationSubnetName = $VnetIntegrationSubnetId.Trim() }
+    $VnetIntegrationSubnetId = ''
+  }
+  $hasExplicitVnetSubnet = [bool]($VnetIntegrationSubnetId -or $VnetIntegrationSubnetName)
+
   Write-Step 'Checking Azure CLI context'
   if (-not (Get-Command az -ErrorAction SilentlyContinue)) { throw 'Azure CLI (az) was not found.' }
   if ($SubscriptionId) { Invoke-Az account set --subscription $SubscriptionId | Out-Null }
@@ -286,6 +403,7 @@ try {
   $subscription = $account.id
   $ktTenantId = 'e6c9ec09-8430-4a99-bf15-242bc089b409'
   $ktStgCloudwizSubId = '85917d52-02ad-493b-a2f7-d6180b0750aa'
+  $ktRequiredIpCidrs = @('211.47.20.25/32', '211.47.20.26/32')
   Write-Host "    Subscription: $($account.name) ($subscription)"
 
   if ($ResourceGroup -match '-(common|network|ai)-\d+$') {
@@ -297,11 +415,15 @@ try {
   if ($AppServicePlan -match '(^|/)asp-az01-stg-cloudwiz-msp-logic-01$') {
     throw "App Service Plan 'asp-az01-stg-cloudwiz-msp-logic-01' is reserved for Logic App Standard workflows. Use 'asp-az01-stg-cloudwiz-msp-web-01' for Web/API apps."
   }
+  if ($KeyVaultName -match '(^|/)kv-az01-stg-cloudwiz-msp$' -or $KeyVaultName -match '/resourceGroups/[^/]*-(common|network|ai)-\d+/providers/Microsoft\.KeyVault/vaults/' -or ($KeyVaultResourceGroup -and $KeyVaultResourceGroup -match '-(common|network|ai)-\d+$')) {
+    throw "Shared hosting Key Vault ('kv-az01-stg-cloudwiz-msp') must NOT be used. Leave 'keyVault' empty ('') so a dedicated Key Vault is auto-provisioned in '$ResourceGroup' when needed, or specify a dedicated Key Vault in '$ResourceGroup'."
+  }
+
   $hasAllowedIps = (@($AllowedIpCidrs | Where-Object { $_ }).Count -gt 0)
   $isKtTenant = ($account.tenantId -and $account.tenantId.ToLowerInvariant() -eq $ktTenantId)
   $isKtStgCloudwiz = ($subscription.ToLowerInvariant() -eq $ktStgCloudwizSubId)
   $isDevCiRbacMode = ([bool]$AssignRoleAssignments -and (-not $SkipRoleAssignments))
-  $allowAppServiceIpRules = $isKtStgCloudwiz -or (-not $isKtTenant)
+  $allowAppServiceIpRules = $isKtStgCloudwiz -or (-not $isKtTenant) -or [bool]$AllowLabSimulation
   if ($hasAllowedIps -and (-not $allowAppServiceIpRules)) {
     throw "Adding allowed IPs (allowedIpCidrs) to App Service is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId). Keep webAppPublicNetworkAccess='Disabled' and allowedIpCidrs=[] in subscription '$subscription'."
   }
@@ -311,36 +433,102 @@ try {
 
   $existingPlanId = Resolve-ResourceId $AppServicePlan 'Microsoft.Web/serverfarms' $AppServicePlanResourceGroup
   $existingMiId = Resolve-ResourceId $ExistingManagedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities' $ManagedIdentityResourceGroup
-  $existingKvId = Resolve-ResourceId $KeyVaultName 'Microsoft.KeyVault/vaults' $KeyVaultResourceGroup
   $existingStId = Resolve-ResourceId $StorageAccountName 'Microsoft.Storage/storageAccounts' $StorageAccountResourceGroup
   $existingLawId = Resolve-ResourceId $LogAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces' $LogAnalyticsWorkspaceResourceGroup
+
+  $rgExists = ((Invoke-Az group exists -n $ResourceGroup).Trim() -eq 'true')
+  $existingKvId = ''
+  $dedicatedKvName = ''
+  if (-not [string]::IsNullOrWhiteSpace($KeyVaultName)) {
+    if ($KeyVaultName -like '/subscriptions/*') {
+      $existingKvId = $KeyVaultName.Trim()
+    } else {
+      $targetKvRg = if ($KeyVaultResourceGroup) { $KeyVaultResourceGroup } else { $ResourceGroup }
+      if ($rgExists -or $KeyVaultResourceGroup) {
+        $probeKvId = Invoke-Az resource show -g $targetKvRg -n $KeyVaultName --resource-type 'Microsoft.KeyVault/vaults' --api-version '2023-07-01' --query id -o tsv -AllowFailure
+        if ($probeKvId) { $existingKvId = $probeKvId.Trim() }
+      }
+      if (-not $existingKvId) {
+        $foundVaults = @(Invoke-AzJson resource list --name $KeyVaultName --resource-type 'Microsoft.KeyVault/vaults' | Where-Object { $_.name -eq $KeyVaultName })
+        if ($foundVaults.Count -eq 1) {
+          if ($foundVaults[0].resourceGroup -match '-(common|network|ai)-\d+$') {
+            throw "Key Vault '$KeyVaultName' belongs to shared RG '$($foundVaults[0].resourceGroup)'. Use a dedicated Key Vault in '$ResourceGroup' instead."
+          }
+          $existingKvId = [string]$foundVaults[0].id
+        } elseif ($foundVaults.Count -eq 0) {
+          $dedicatedKvName = $KeyVaultName.Trim()
+        } else {
+          throw "Key Vault '$KeyVaultName' exists in multiple resource groups. Specify its full ARM ID."
+        }
+      }
+    }
+  } elseif ($rgExists) {
+    $rgVaults = @(Invoke-AzJson resource list -g $ResourceGroup --resource-type 'Microsoft.KeyVault/vaults' -AllowFailure)
+    if ($rgVaults.Count -eq 1) {
+      $existingKvId = [string]$rgVaults[0].id
+      Write-Host "    Reusing existing dedicated Key Vault in '$ResourceGroup': $($rgVaults[0].name)"
+    }
+  }
 
   Wait-ActiveGroupDeployments $ResourceGroup "$appSlug-appservice-"
   if ($existingStId) { Wait-ActiveGroupDeployments (($existingStId -split '/')[4]) 'app-' }
   if ($existingKvId) { Wait-ActiveGroupDeployments (($existingKvId -split '/')[4]) 'app-' }
 
   $webAppId = "/subscriptions/$subscription/resourceGroups/$ResourceGroup/providers/Microsoft.Web/sites/$Name"
-  $rgExists = ((Invoke-Az group exists -n $ResourceGroup).Trim() -eq 'true')
   $existingSite = if ($rgExists) { Invoke-AzJson resource show --ids $webAppId --api-version 2023-12-01 -AllowFailure } else { $null }
+  $existingMainVnetRules = @()
+  $existingScmVnetRules = @()
   if ($existingSite) {
     Write-Host "    Existing Web App '$Name' detected (state=$($existingSite.properties.state)); resuming idempotently."
     if (-not $existingPlanId -and $existingSite.properties.serverFarmId) {
       $existingPlanId = [string]$existingSite.properties.serverFarmId
       Write-Host "    Reusing existing App Service Plan on '$Name': $existingPlanId"
     }
-    if (-not $VnetIntegrationSubnetId -and $existingSite.properties.virtualNetworkSubnetId) {
+    if (-not $hasExplicitVnetSubnet -and -not $VnetIntegrationSubnetId -and $existingSite.properties.virtualNetworkSubnetId) {
       $VnetIntegrationSubnetId = [string]$existingSite.properties.virtualNetworkSubnetId
       Write-Host "    Reusing existing VNet integration subnet on '$Name': $VnetIntegrationSubnetId"
     }
-    if ($WebAppPublicNetworkAccess -eq 'Enabled' -and (-not $AllowedIpCidrs -or $AllowedIpCidrs.Count -eq 0)) {
-      $existingWebCfg = Invoke-AzJson rest --method get --url "https://management.azure.com$webAppId/config/web?api-version=2023-12-01" -AllowFailure
-      if ($existingWebCfg -and $existingWebCfg.properties -and $existingWebCfg.properties.ipSecurityRestrictions) {
-        $preservedIps = @($existingWebCfg.properties.ipSecurityRestrictions | Where-Object {
-          $_.action -eq 'Allow' -and $_.ipAddress -and $_.ipAddress -ne 'Any' -and $_.ipAddress -notlike '*:*'
-        } | ForEach-Object { [string]$_.ipAddress })
-        if ($preservedIps.Count -gt 0) { $AllowedIpCidrs = $preservedIps }
-      }
+    $existingWebCfg = Invoke-AzJson rest --method get --url "https://management.azure.com$webAppId/config/web?api-version=2023-12-01" -AllowFailure
+    if ($existingWebCfg -and $existingWebCfg.properties) {
+      $existingMainAllowIps = @($existingWebCfg.properties.ipSecurityRestrictions | Where-Object {
+        $_.action -eq 'Allow' -and $_.ipAddress -and $_.ipAddress -notin @('Any', '0.0.0.0/0', '::/0') -and $_.ipAddress -notlike '*:*' -and $_.name -ne 'temp-deployer-scm'
+      } | ForEach-Object { [string]$_.ipAddress })
+      $existingScmAllowIps = @($existingWebCfg.properties.scmIpSecurityRestrictions | Where-Object {
+        $_.action -eq 'Allow' -and $_.ipAddress -and $_.ipAddress -notin @('Any', '0.0.0.0/0', '::/0') -and $_.ipAddress -notlike '*:*' -and $_.name -ne 'temp-deployer-scm'
+      } | ForEach-Object { [string]$_.ipAddress })
+      $preservedIps = @($existingMainAllowIps + $existingScmAllowIps | Where-Object { $_ })
+      if ($preservedIps.Count -gt 0) { $AllowedIpCidrs = @($AllowedIpCidrs) + $preservedIps }
+      $existingMainVnetRules = @($existingWebCfg.properties.ipSecurityRestrictions | Where-Object {
+        $_.action -eq 'Allow' -and $_.vnetSubnetResourceId
+      } | ForEach-Object {
+        @{ name = $(if ($_.name) { [string]$_.name } else { 'allow-vnet' }); vnetSubnetResourceId = [string]$_.vnetSubnetResourceId; action = 'Allow'; priority = $(if ($_.priority) { [int]$_.priority } else { 300 }) }
+      })
+      $existingScmVnetRules = @($existingWebCfg.properties.scmIpSecurityRestrictions | Where-Object {
+        $_.action -eq 'Allow' -and $_.vnetSubnetResourceId
+      } | ForEach-Object {
+        @{ name = $(if ($_.name) { [string]$_.name } else { 'allow-vnet-scm' }); vnetSubnetResourceId = [string]$_.vnetSubnetResourceId; action = 'Allow'; priority = $(if ($_.priority) { [int]$_.priority } else { 300 }) }
+      })
     }
+  }
+
+  if ($isKtStgCloudwiz) {
+    if (-not ($PSBoundParameters.ContainsKey('WebAppPublicNetworkAccess') -and $WebAppPublicNetworkAccess -eq 'Disabled')) {
+      $WebAppPublicNetworkAccess = 'Enabled'
+    }
+    $AllowedIpCidrs = @($ktRequiredIpCidrs) + @($AllowedIpCidrs)
+  }
+
+  $dedupAllowedCidrs = New-Object System.Collections.Generic.List[string]
+  $seenCidrs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($rawCidr in @($AllowedIpCidrs | Where-Object { $_ })) {
+    $trimmedCidr = ([string]$rawCidr).Trim()
+    if (-not $trimmedCidr) { continue }
+    $normCidr = if ($trimmedCidr -match '/') { $trimmedCidr } else { "$trimmedCidr/32" }
+    if ($seenCidrs.Add($normCidr)) { $dedupAllowedCidrs.Add($normCidr) }
+  }
+  $AllowedIpCidrs = @($dedupAllowedCidrs)
+  if ($AllowedIpCidrs.Count -gt 0 -and -not $PSBoundParameters.ContainsKey('WebAppPublicNetworkAccess') -and $WebAppPublicNetworkAccess -eq 'Disabled') {
+    $WebAppPublicNetworkAccess = 'Enabled'
   }
 
   $enableAlwaysOn = $true
@@ -354,7 +542,7 @@ try {
     }
     if ($plan.sku -and $plan.sku.tier -in @('Free', 'Shared')) { $enableAlwaysOn = $false }
     Write-Host "    Shared App Service Plan: $($plan.name) ($($plan.sku.name), $($plan.location))"
-    if (-not $VnetIntegrationSubnetId) {
+    if (-not $hasExplicitVnetSubnet -and -not $VnetIntegrationSubnetId) {
       $rawConns = Invoke-AzJson rest --method get --url "https://management.azure.com$existingPlanId/virtualNetworkConnections?api-version=2023-12-01" -AllowFailure
       $planVnetConns = if ($rawConns -and $rawConns.PSObject.Properties['value']) { @($rawConns.value) } else { @($rawConns) }
       $validPlanConns = @($planVnetConns | Where-Object { $_ -and $_.properties -and $_.properties.vnetResourceId })
@@ -366,25 +554,62 @@ try {
   }
   if (-not $Location) { $Location = 'koreacentral' }
 
-  if (-not $VnetIntegrationSubnetId -and $PrivateEndpointSubnetId) {
-    $peVnetId = ($PrivateEndpointSubnetId -split '/subnets/')[0]
-    $peVnetObj = Invoke-AzJson network vnet show --ids $peVnetId -AllowFailure
+  $needsVnetIntegration = [bool]($hasExplicitVnetSubnet -or $VnetIntegrationSubnetId -or $existingStId -or $existingKvId -or $dedicatedKvName -or $UseKeyVaultSecret -or $EnableMail -or $FoundryEndpoint -or ($existingSite -and $existingSite.properties.virtualNetworkSubnetId))
+  $defaultKtSharedVnetId = "/subscriptions/$ktStgCloudwizSubId/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-network-01/providers/Microsoft.Network/virtualNetworks/vnet-az01-og084902-cloudwiz-msp-01"
+  $defaultKtPeSubnetId = "$defaultKtSharedVnetId/subnets/sbn-az01-og084902-cloudwiz-msp-pe"
+  if ($isKtStgCloudwiz -and (-not $PrivateEndpointSubnetId) -and ($EnableWebAppPrivateEndpoint -or $CreateMissingSharedPrivateEndpoints)) {
+    $PrivateEndpointSubnetId = $defaultKtPeSubnetId
+  }
+
+  if (-not $VnetIntegrationSubnetId -and $needsVnetIntegration) {
+    $peVnetId = if ($PrivateEndpointSubnetId) { ($PrivateEndpointSubnetId -split '/subnets/')[0] } elseif ($isKtStgCloudwiz) { $defaultKtSharedVnetId } else { '' }
+    $peVnetObj = if ($peVnetId) { Invoke-AzJson network vnet show --ids $peVnetId -AllowFailure } else { $null }
     if ($peVnetObj) {
       $delegatedSubs = @($peVnetObj.subnets | Where-Object { $_.delegations | Where-Object { $_.serviceName -eq 'Microsoft.Web/serverFarms' } })
-      $preferred = @($delegatedSubs | Where-Object { $_.name -notmatch 'logic' })
-      if ($VnetIntegrationSubnetName -and $VnetIntegrationSubnetPrefix) {
-        $existingNamedSub = @($peVnetObj.subnets | Where-Object { $_.name -eq $VnetIntegrationSubnetName }) | Select-Object -First 1
+      $unusedDelegated = @($delegatedSubs | Where-Object {
+        (@($_.serviceAssociationLinks).Count -eq 0) -and (@($_.ipConfigurations).Count -eq 0) -and (@($_.privateEndpoints).Count -eq 0)
+      } | Sort-Object name)
+      $preferredUnused = @($unusedDelegated | Where-Object { $_.name -notmatch 'logic' })
+
+      if ($VnetIntegrationSubnetName) {
+        $existingNamedSub = @($peVnetObj.subnets | Where-Object { $_.name -ieq $VnetIntegrationSubnetName }) | Select-Object -First 1
         if ($existingNamedSub) {
           $VnetIntegrationSubnetId = [string]$existingNamedSub.id
+          Write-Host "    Using specified VNet Integration subnet: $($existingNamedSub.name)"
         } else {
+          $newCidr = if ($VnetIntegrationSubnetPrefix) { $VnetIntegrationSubnetPrefix } else { Find-NextFree27Cidr $peVnetObj }
+          if (-not $newCidr) { throw "No remaining /27 address space available in '$($peVnetObj.name)' to create '$VnetIntegrationSubnetName'." }
+          $sibling = @($delegatedSubs | Where-Object { $_.name -notmatch 'logic' }) | Select-Object -First 1
+          if (-not $sibling -and $delegatedSubs.Count -gt 0) { $sibling = $delegatedSubs[0] }
           $vnetPartsArr = $peVnetId -split '/'
-          $createdSub = Invoke-AzJson network vnet subnet create -g $vnetPartsArr[4] --vnet-name $vnetPartsArr[8] -n $VnetIntegrationSubnetName --address-prefixes $VnetIntegrationSubnetPrefix --delegations 'Microsoft.Web/serverFarms'
+          $createArgs = @('network', 'vnet', 'subnet', 'create', '-g', $vnetPartsArr[4], '--vnet-name', $vnetPartsArr[8], '-n', $VnetIntegrationSubnetName, '--address-prefixes', $newCidr, '--delegations', 'Microsoft.Web/serverFarms')
+          if ($sibling -and $sibling.routeTable -and $sibling.routeTable.id) { $createArgs += @('--route-table', [string]$sibling.routeTable.id) }
+          if ($sibling -and $sibling.networkSecurityGroup -and $sibling.networkSecurityGroup.id) { $createArgs += @('--network-security-group', [string]$sibling.networkSecurityGroup.id) }
+          Write-Step "Creating /27 VNet Integration subnet '$VnetIntegrationSubnetName' ($newCidr) in $($peVnetObj.name)"
+          $createdSub = Invoke-AzJson @createArgs
           $VnetIntegrationSubnetId = [string]$createdSub.id
         }
-      } elseif ($preferred.Count -ge 1) {
-        $VnetIntegrationSubnetId = [string]$preferred[0].id
-      } elseif ($delegatedSubs.Count -ge 1) {
-        $VnetIntegrationSubnetId = [string]$delegatedSubs[0].id
+      } elseif ($preferredUnused.Count -ge 1) {
+        $VnetIntegrationSubnetId = [string]$preferredUnused[0].id
+        Write-Host "    Selected unused /27 VNet Integration subnet in $($peVnetObj.name): $($preferredUnused[0].name)"
+      } elseif ($unusedDelegated.Count -ge 1) {
+        $VnetIntegrationSubnetId = [string]$unusedDelegated[0].id
+        Write-Host "    Selected unused VNet Integration subnet in $($peVnetObj.name): $($unusedDelegated[0].name)"
+      } else {
+        $autoCidr = Find-NextFree27Cidr $peVnetObj
+        if (-not $autoCidr) {
+          throw "All existing VNet Integration subnets in '$($peVnetObj.name)' are in use and no free /27 block remains in $($peVnetObj.addressSpace.addressPrefixes -join ', ')."
+        }
+        $autoSubName = Get-NextVnetIntegrationSubnetName $peVnetObj
+        $sibling = @($delegatedSubs | Where-Object { $_.name -notmatch 'logic' }) | Select-Object -First 1
+        if (-not $sibling -and $delegatedSubs.Count -gt 0) { $sibling = $delegatedSubs[0] }
+        $vnetPartsArr = $peVnetId -split '/'
+        $createArgs = @('network', 'vnet', 'subnet', 'create', '-g', $vnetPartsArr[4], '--vnet-name', $vnetPartsArr[8], '-n', $autoSubName, '--address-prefixes', $autoCidr, '--delegations', 'Microsoft.Web/serverFarms')
+        if ($sibling -and $sibling.routeTable -and $sibling.routeTable.id) { $createArgs += @('--route-table', [string]$sibling.routeTable.id) }
+        if ($sibling -and $sibling.networkSecurityGroup -and $sibling.networkSecurityGroup.id) { $createArgs += @('--network-security-group', [string]$sibling.networkSecurityGroup.id) }
+        Write-Step "All existing /27 VNet Integration subnets in $($peVnetObj.name) are in use; creating '$autoSubName' ($autoCidr)"
+        $createdSub = Invoke-AzJson @createArgs
+        $VnetIntegrationSubnetId = [string]$createdSub.id
       }
     }
   }
@@ -409,6 +634,60 @@ try {
     $peSubId = ($PrivateEndpointSubnetId -split '/')[2]
     if ($peSubId.ToLowerInvariant() -ne $subscription.ToLowerInvariant()) {
       throw "Private Endpoint subnet '$PrivateEndpointSubnetId' is in subscription '$peSubId', violating Cross-Subscription Private Endpoint Deny policies."
+    }
+  }
+
+  $foundryAccountResourceId = ''
+  $foundryProjectNameResolved = ''
+  if ($FoundryEndpoint -match '^https://([^./]+)\.services\.ai\.azure\.com/api/projects/([^/?#]+)') {
+    $fdAccountName = $Matches[1]
+    $fdProjectName = $Matches[2]
+    $foundryProjectNameResolved = $fdProjectName
+    $fdAccounts = @(Invoke-AzJson resource list --resource-type 'Microsoft.CognitiveServices/accounts' -AllowFailure | Where-Object { $_.name -ieq $fdAccountName })
+    if ($fdAccounts.Count -ge 1) {
+      $fdAccount = $fdAccounts[0]
+      $foundryAccountResourceId = [string]$fdAccount.id
+      $fdProjUrl = "https://management.azure.com$foundryAccountResourceId/projects/$fdProjectName`?api-version=2025-04-01-preview"
+      $existingFdProj = Invoke-AzJson rest --method get --url $fdProjUrl -AllowFailure
+      if ($existingFdProj -and $existingFdProj.id) {
+        Write-Host "    Shared Foundry '$($fdAccount.name)': project '$fdProjectName' exists."
+      } elseif ($WhatIfPreview) {
+        Write-Host "    [What-If] Foundry project '$fdProjectName' does not exist yet under '$($fdAccount.name)'; will create on deployment."
+      } else {
+        Write-Step "Creating AzBrief Foundry project '$fdProjectName' under shared Foundry '$($fdAccount.name)'"
+        $aiRgObj = Invoke-AzJson group show -n $fdAccount.resourceGroup -AllowFailure
+        $projTags = @{}
+        if ($aiRgObj -and $aiRgObj.tags) {
+          foreach ($tp in $aiRgObj.tags.PSObject.Properties) {
+            if (-not $tp.Name.StartsWith('hidden-', [System.StringComparison]::OrdinalIgnoreCase)) {
+              $projTags[$tp.Name] = [string]$tp.Value
+            }
+          }
+        }
+        foreach ($tk in $Tags.Keys) {
+          if (-not $tk.StartsWith('hidden-', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $projTags[$tk] = [string]$Tags[$tk]
+          }
+        }
+        $projTags['Application'] = $appSlug
+        if ($projTags.ContainsKey('Name')) { $projTags['Name'] = $fdProjectName }
+        $projBodyFile = New-TempFile (@{
+          kind       = 'AIServices'
+          location   = [string]$fdAccount.location
+          tags       = $projTags
+          identity   = @{ type = 'SystemAssigned' }
+          properties = @{
+            displayName = 'AzBrief Enterprise'
+            description = 'Azure Update Intelligence Agent project on shared Foundry'
+          }
+        } | ConvertTo-Json -Depth 6 -Compress)
+        $createdProj = Invoke-AzJson rest --method put --url $fdProjUrl --body "@$projBodyFile" -AllowFailure
+        if ($createdProj -and $createdProj.id) {
+          Write-Host "    Created Foundry project '$fdProjectName' ($($createdProj.id))."
+        } else {
+          Write-Warning "Could not create Foundry project '$fdProjectName' under '$($fdAccount.name)' with current permissions. Run '.\scripts\deploy_kt_foundry.ps1' (or ask the AI RG owner to create '$fdProjectName')."
+        }
+      }
     }
   }
 
@@ -533,21 +812,85 @@ try {
   $generatedBicepPw = $false
   $bicepPw = ''
   if ($AuthProvider -eq 'password') {
-    if ($AdminPassword) {
-      $bicepPw = [Net.NetworkCredential]::new('', $AdminPassword).Password
-    } elseif ($UseKeyVaultSecret) {
-      $existingSecretFound = $false
-      if (-not $RotateAdminPassword) {
-        if ($existingKvId -and ($null -ne (Invoke-Az rest --method get --url "https://management.azure.com$existingKvId/secrets/$Name-admin-password?api-version=2023-07-01" -o none -AllowFailure))) {
-          $existingSecretFound = $true
+    if ($UseKeyVaultSecret) {
+      if ($AdminPassword) {
+        $bicepPw = [Net.NetworkCredential]::new('', $AdminPassword).Password
+      } else {
+        $existingSecretFound = $false
+        if (-not $RotateAdminPassword) {
+          if ($existingKvId -and ($null -ne (Invoke-Az rest --method get --url "https://management.azure.com$existingKvId/secrets/$Name-admin-password?api-version=2023-07-01" -o none -AllowFailure))) {
+            $existingSecretFound = $true
+          }
+          if (-not $existingSecretFound -and $existingSite) {
+            $curAppSettings = Invoke-AzJson rest --method post --url "https://management.azure.com$webAppId/config/appsettings/list?api-version=2023-12-01" -AllowFailure
+            if ($curAppSettings -and $curAppSettings.properties -and $curAppSettings.properties.PSObject.Properties['ADMIN_PASSWORD']) {
+              if (([string]$curAppSettings.properties.ADMIN_PASSWORD) -like "@Microsoft.KeyVault(*$Name-admin-password*") { $existingSecretFound = $true }
+            }
+          }
+        }
+        if (-not $existingSecretFound) {
+          $bicepPw = 'password'
+          if ($RotateAdminPassword) {
+            $bytes = New-Object byte[] 24
+            [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+            $bicepPw = -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
+            $generatedBicepPw = $true
+          }
         }
       }
-      if (-not $existingSecretFound) {
-        $bytes = New-Object byte[] 24
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        $alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-        $bicepPw = -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
-        $generatedBicepPw = $true
+    } else {
+      if ($AdminPassword) {
+        $AdminPasswordHash = New-Pbkdf2PasswordHash ([Net.NetworkCredential]::new('', $AdminPassword).Password)
+      } elseif (-not [string]::IsNullOrWhiteSpace($AdminPasswordHash)) {
+        if (-not (Test-PasswordHashFormat $AdminPasswordHash)) {
+          throw "Invalid adminPasswordHash format. Provide 'pbkdf2_sha256:<iterations>:<salt_hex>:<dk_hex>' or 'scrypt:N:r:p:salt:digest'."
+        }
+        $AdminPasswordHash = $AdminPasswordHash.Trim()
+      } else {
+        $AdminPasswordHash = New-Pbkdf2PasswordHash 'password'
+      }
+    }
+  }
+
+  $inboundRulesForRestore = @()
+  $idxRule = 0
+  foreach ($cidrItem in @($AllowedIpCidrs | Where-Object { $_ })) {
+    $idxRule++
+    $normCidr = if ($cidrItem -match '/') { [string]$cidrItem } else { "$cidrItem/32" }
+    $inboundRulesForRestore += @{ name = "allow-client-$idxRule"; ipAddress = $normCidr; action = 'Allow'; priority = (100 + (($idxRule - 1) * 10)) }
+  }
+  $permanentMainRules = @($inboundRulesForRestore) + @($existingMainVnetRules)
+  $permanentScmRules = @($inboundRulesForRestore) + @($existingScmVnetRules)
+
+  # KT Azure Policy compliance: all App Service configuration changes must run with Public Network Access = 'Disabled',
+  # then switch back to 'Select Virtual Network and IP Addresses' (Enabled + DefaultAction=Deny + KT Cloud outbound IPs).
+  $useDisabledSandwich = ($WebAppPublicNetworkAccess -eq 'Enabled') -and ($isKtStgCloudwiz -or $permanentMainRules.Count -gt 0 -or $permanentScmRules.Count -gt 0)
+  $armWebAppPublicNetworkAccess = if ($useDisabledSandwich) { 'Disabled' } else { $WebAppPublicNetworkAccess }
+
+  function Set-WebAppSelectVnetAndIps([switch]$AllowFailureSwitch) {
+    $patchBody = New-TempFile (@{
+      location   = $Location
+      properties = @{
+        publicNetworkAccess = 'Enabled'
+        siteConfig          = @{
+          publicNetworkAccess                    = 'Enabled'
+          ipSecurityRestrictions                 = $permanentMainRules
+          ipSecurityRestrictionsDefaultAction    = 'Deny'
+          scmIpSecurityRestrictions              = $permanentScmRules
+          scmIpSecurityRestrictionsDefaultAction = 'Deny'
+          scmIpSecurityRestrictionsUseMain       = $false
+        }
+      }
+    } | ConvertTo-Json -Depth 8 -Compress)
+    if ($AllowFailureSwitch) {
+      Invoke-Az rest --method patch --url "https://management.azure.com$webAppId`?api-version=2023-12-01" --body "@$patchBody" -o none -AllowFailure | Out-Null
+    } else {
+      Invoke-Az rest --method patch --url "https://management.azure.com$webAppId`?api-version=2023-12-01" --body "@$patchBody" -o none | Out-Null
+      for ($pnaWait = 1; $pnaWait -le 8; $pnaWait++) {
+        $curSitePna = Invoke-AzJson resource show --ids $webAppId --api-version 2023-12-01 -AllowFailure
+        if ($curSitePna -and $curSitePna.properties -and $curSitePna.properties.publicNetworkAccess -eq 'Enabled') { break }
+        Start-Sleep -Seconds 3
       }
     }
   }
@@ -576,10 +919,11 @@ try {
       existingManagedIdentityId       = @{ value = $existingMiId }
       existingStorageAccountId        = @{ value = $existingStId }
       existingKeyVaultId              = @{ value = $existingKvId }
+      dedicatedKeyVaultName           = @{ value = $dedicatedKvName }
       existingLogAnalyticsWorkspaceId = @{ value = $existingLawId }
       skipDiagnosticSettings          = @{ value = $skipDiagSettings }
       storageNamespaceOverride        = @{ value = $(if ($StorageNamespace) { $StorageNamespace } else { '' }) }
-      webAppPublicNetworkAccess       = @{ value = $WebAppPublicNetworkAccess }
+      webAppPublicNetworkAccess       = @{ value = $armWebAppPublicNetworkAccess }
       allowedIpCidrs                  = @{ value = @($AllowedIpCidrs | Where-Object { $_ }) }
       useOryxBuild                    = @{ value = [bool]$OryxBuild }
       enablePrivateNetworking         = @{ value = (-not $DisablePrivateNetworking) }
@@ -623,7 +967,34 @@ try {
   Write-Host (Invoke-Az deployment group what-if -g $ResourceGroup --name "$appSlug-appservice-preview" --template-file $templateFile --parameters "@$paramFile")
   if ($WhatIfPreview) { return }
 
-  Write-Step 'Deploying App Service ARM template'
+  if ($useDisabledSandwich) {
+    $restorePostChangeAccessPending = $true
+    if ($existingSite -and $existingSite.properties -and $existingSite.properties.publicNetworkAccess -ne 'Disabled') {
+      Write-Step "Switching App Service Public Network Access to 'Disabled' before configuration changes (Azure Policy compliance)"
+      $disablePatchBody = New-TempFile (@{
+        location   = $Location
+        properties = @{
+          publicNetworkAccess = 'Disabled'
+          siteConfig          = @{
+            publicNetworkAccess                    = 'Disabled'
+            ipSecurityRestrictions                 = $permanentMainRules
+            ipSecurityRestrictionsDefaultAction    = 'Deny'
+            scmIpSecurityRestrictions              = $permanentScmRules
+            scmIpSecurityRestrictionsDefaultAction = 'Deny'
+            scmIpSecurityRestrictionsUseMain       = $false
+          }
+        }
+      } | ConvertTo-Json -Depth 8 -Compress)
+      Invoke-Az rest --method patch --url "https://management.azure.com$webAppId`?api-version=2023-12-01" --body "@$disablePatchBody" -o none | Out-Null
+      for ($disWait = 1; $disWait -le 8; $disWait++) {
+        $curDisPna = Invoke-AzJson resource show --ids $webAppId --api-version 2023-12-01 -AllowFailure
+        if ($curDisPna -and $curDisPna.properties -and $curDisPna.properties.publicNetworkAccess -eq 'Disabled') { break }
+        Start-Sleep -Seconds 3
+      }
+    }
+  }
+
+  Write-Step 'Deploying App Service ARM template (with Public Network Access = Disabled)'
   $deployName = "$appSlug-appservice-$(Get-Date -Format 'yyyyMMddHHmmss')"
   $deployOutputs = Invoke-AzJson deployment group create -g $ResourceGroup --name $deployName --template-file $templateFile --parameters "@$paramFile" --query properties.outputs
   $principalId = $deployOutputs.principalId.value
@@ -636,8 +1007,10 @@ try {
   $secretName = $deployOutputs.keyVaultEntryName.value
   $webAppPeId = if ($deployOutputs.PSObject.Properties['webAppPrivateEndpointId'] -and $deployOutputs.webAppPrivateEndpointId.value) { $deployOutputs.webAppPrivateEndpointId.value } else { $preExistingWebAppPeId }
 
+  Invoke-Az rest --method post --url "https://management.azure.com/subscriptions/$subscription/resourceGroups/$ResourceGroup/providers/Microsoft.Web/sites/$Name/config/configreferences/appsettings/refresh?api-version=2023-12-01" -o none -AllowFailure | Out-Null
+
   if ($generatedBicepPw) {
-    Write-Host "    Generated admin password (stored in Key Vault '$KeyVaultName', shown once): $bicepPw" -ForegroundColor Yellow
+    Write-Host "    Generated admin password (stored in dedicated Key Vault '$KeyVaultName', shown once): $bicepPw" -ForegroundColor Yellow
   }
 
   if (-not $PackageUri) {
@@ -682,8 +1055,15 @@ try {
   $deployMode = 'arm_onedeploy'
   $useCurlResolve = $false
 
+  if (-not $PackageUri -and $useDisabledSandwich) {
+    Write-Step "Restoring App Service Public Network Access to 'Select Virtual Network and IP Addresses' ($($AllowedIpCidrs -join ', ')) after configuration changes"
+    Set-WebAppSelectVnetAndIps
+    $restorePostChangeAccessPending = $false
+  }
+
   if (-not $PackageUri -and $curlCmd) {
-    for ($pAttempt = 1; $pAttempt -le 4; $pAttempt++) {
+    $maxProbes = if ($WebAppPublicNetworkAccess -eq 'Enabled' -or $isKtStgCloudwiz) { 8 } else { 4 }
+    for ($pAttempt = 1; $pAttempt -le $maxProbes; $pAttempt++) {
       $probeToken = (Invoke-Az account get-access-token --resource https://management.azure.com --query accessToken -o tsv).Trim()
       $directHttpCode = ((& $curlCmd -sS -o $nullDevice -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $probeToken" "https://$Name.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
       if ($directHttpCode -eq '200') { $deployMode = 'kudu_direct'; break }
@@ -692,18 +1072,9 @@ try {
         $resolveHttpCode = ((& $curlCmd -sS -o $nullDevice -w '%{http_code}' --connect-timeout 4 --max-time 15 --resolve "$Name.scm.azurewebsites.net:443:$webAppPeIp" -H "Authorization: Bearer $probeToken" "https://$Name.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
         if ($resolveHttpCode -eq '200') { $deployMode = 'kudu_resolve'; $useCurlResolve = $true; break }
       }
-      if ($WebAppPublicNetworkAccess -eq 'Disabled' -and $directHttpCode -eq '403' -and ($resolveHttpCode -in @('', '000'))) { break }
+      if ($WebAppPublicNetworkAccess -eq 'Disabled' -and (-not $isKtStgCloudwiz) -and $directHttpCode -eq '403' -and ($resolveHttpCode -in @('', '000'))) { break }
       Start-Sleep -Seconds 6
     }
-  }
-
-  $tempScmOpened = $false
-  $inboundRulesForRestore = @()
-  $idxRule = 0
-  foreach ($cidrItem in @($AllowedIpCidrs | Where-Object { $_ })) {
-    $idxRule++
-    $normCidr = if ($cidrItem -match '/') { [string]$cidrItem } else { "$cidrItem/32" }
-    $inboundRulesForRestore += @{ name = "allow-client-$idxRule"; ipAddress = $normCidr; action = 'Allow'; priority = (100 + (($idxRule - 1) * 10)) }
   }
 
   try {
@@ -712,22 +1083,32 @@ try {
         $peHint = if ($webAppPeIp) { " ($webAppPeIp)" } else { '' }
         throw "Cannot reach Kudu Private Endpoint$peHint for '$Name' from this network. Temporary SCM IP allowlisting is ONLY permitted in sub-az01-og084902-stg-cloudwiz ($ktStgCloudwizSubId); run Deploy-AppService.ps1 from an internal VNet/Jumpbox."
       }
-      $callerPublicIp = ''
-      foreach ($ipSvc in @('https://api.ipify.org', 'https://ifconfig.me/ip')) {
+      $callerPublicIps = [System.Collections.Generic.List[string]]::new()
+      $seenCallerIps = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+      foreach ($ipSvc in @('https://api.ipify.org', 'https://ifconfig.me/ip', 'https://checkip.amazonaws.com')) {
         $candidateIp = ((& $curlCmd -4 -fsS --connect-timeout 4 --max-time 8 $ipSvc 2>$null) -join '').Trim()
-        if ($candidateIp -match '^\d{1,3}(\.\d{1,3}){3}$') { $callerPublicIp = $candidateIp; break }
+        if ($candidateIp -match '^\d{1,3}(\.\d{1,3}){3}$' -and $seenCallerIps.Add($candidateIp)) {
+          $callerPublicIps.Add($candidateIp)
+        }
       }
-      if (-not $callerPublicIp) { throw "Cannot reach Kudu SCM for '$Name' and could not detect caller IPv4." }
+      if ($callerPublicIps.Count -eq 0) { throw "Cannot reach Kudu SCM for '$Name' and could not detect caller IPv4." }
+      $callerIpSummary = ($callerPublicIps | ForEach-Object { "$_/32" }) -join ', '
 
-      Write-Step "Temporarily allowing deployer IP ($callerPublicIp/32) on Kudu SCM only (DefaultAction=Deny)"
-      $scmTempRules = @(@{ name = 'temp-deployer-scm'; ipAddress = "$callerPublicIp/32"; action = 'Allow'; priority = 90 }) + $inboundRulesForRestore
+      Write-Step "Temporarily allowing deployer IP ($callerIpSummary) on Kudu SCM alongside permanent IP allowlist (DefaultAction=Deny)"
+      $scmTempRules = @()
+      $tempIdx = 0
+      foreach ($cip in $callerPublicIps) {
+        $scmTempRules += @{ name = "temp-deployer-scm-$($tempIdx + 1)"; ipAddress = "$cip/32"; action = 'Allow'; priority = (80 + $tempIdx) }
+        $tempIdx++
+      }
+      $scmTempRules += $permanentScmRules
       $openScmBody = New-TempFile (@{
         location   = $Location
         properties = @{
           publicNetworkAccess = 'Enabled'
           siteConfig          = @{
             publicNetworkAccess                    = 'Enabled'
-            ipSecurityRestrictions                 = $inboundRulesForRestore
+            ipSecurityRestrictions                 = $permanentMainRules
             ipSecurityRestrictionsDefaultAction    = 'Deny'
             scmIpSecurityRestrictions              = $scmTempRules
             scmIpSecurityRestrictionsDefaultAction = 'Deny'
@@ -745,7 +1126,7 @@ try {
         if ($c -eq '200') { $scmReady = $true; break }
         Start-Sleep -Seconds 6
       }
-      if (-not $scmReady) { throw "Kudu SCM did not become reachable for $callerPublicIp/32 within 90 seconds." }
+      if (-not $scmReady) { throw "Kudu SCM did not become reachable for $callerIpSummary within 90 seconds." }
       $deployMode = 'kudu_temp_scm_ip'
     }
 
@@ -771,7 +1152,7 @@ try {
     $uploadStartUtc = [DateTime]::UtcNow.AddSeconds(-5)
 
     Write-Step "Deploying the ZIP directly to App Service Kudu ($deployMode — zero Storage Account access)"
-    $publishUrl = "https://$Name.scm.azurewebsites.net/api/publish?type=zip&clean=true&restart=true&async=true"
+    $publishUrl = "https://$Name.scm.azurewebsites.net/api/publish?type=zip&clean=false&restart=true&async=true"
     $uploaded = $false
     for ($attempt = 1; $attempt -le 5 -and -not $uploaded; $attempt++) {
       $deployToken = (Invoke-Az account get-access-token --resource https://management.azure.com --query accessToken -o tsv).Trim()
@@ -788,7 +1169,7 @@ try {
 
     Write-Step 'Waiting for Kudu extraction to finish'
     $deployed = $false
-    for ($i = 1; $i -le 60 -and -not $deployed; $i++) {
+    for ($i = 1; $i -le 120 -and -not $deployed; $i++) {
       Start-Sleep -Seconds 8
       $items = Get-KuduDeployments
       if ($beforeDeployIds.Count -gt 0) {
@@ -802,20 +1183,20 @@ try {
         $deployed = $true
       }
     }
-    if (-not $deployed) { throw 'The ZIP deployment did not finish within 8 minutes.' }
+    if (-not $deployed) { throw 'The ZIP deployment did not finish within 16 minutes.' }
   } finally {
     if ($tempScmOpened) {
-      Write-Step "Restoring Web App & SCM network lockdown (publicNetworkAccess=$WebAppPublicNetworkAccess)"
-      $defaultAct = if ($WebAppPublicNetworkAccess -eq 'Disabled' -or $inboundRulesForRestore.Count -gt 0) { 'Deny' } else { 'Allow' }
+      Write-Step "Removing temporary caller SCM rule while preserving configured access (publicNetworkAccess=$WebAppPublicNetworkAccess)"
+      $defaultAct = if ($WebAppPublicNetworkAccess -eq 'Disabled' -or $permanentMainRules.Count -gt 0 -or $permanentScmRules.Count -gt 0) { 'Deny' } else { 'Allow' }
       $closeScmBody = New-TempFile (@{
         location   = $Location
         properties = @{
           publicNetworkAccess = $WebAppPublicNetworkAccess
           siteConfig          = @{
             publicNetworkAccess                    = $WebAppPublicNetworkAccess
-            ipSecurityRestrictions                 = $inboundRulesForRestore
+            ipSecurityRestrictions                 = $permanentMainRules
             ipSecurityRestrictionsDefaultAction    = $defaultAct
-            scmIpSecurityRestrictions              = $inboundRulesForRestore
+            scmIpSecurityRestrictions              = $permanentScmRules
             scmIpSecurityRestrictionsDefaultAction = $defaultAct
             scmIpSecurityRestrictionsUseMain       = $false
           }
@@ -825,9 +1206,13 @@ try {
     }
   }
 
-  Write-Step 'Restarting Web App and refreshing Key Vault secret references'
+  Write-Step 'Restarting Web App to load fresh bundle'
   Invoke-Az webapp restart -g $ResourceGroup -n $Name -o none | Out-Null
-  Invoke-Az rest --method post --url "https://management.azure.com/subscriptions/$subscription/resourceGroups/$ResourceGroup/providers/Microsoft.Web/sites/$Name/config/configreferences/appsettings/refresh?api-version=2023-12-01" -o none -AllowFailure | Out-Null
+  if ($PackageUri -and $useDisabledSandwich) {
+    Write-Step "Restoring App Service Public Network Access to 'Select Virtual Network and IP Addresses' ($($AllowedIpCidrs -join ', ')) after configuration changes"
+    Set-WebAppSelectVnetAndIps
+    $restorePostChangeAccessPending = $false
+  }
 
   Write-Host "`nDeployment succeeded." -ForegroundColor Green
   Write-Host "  URL:             https://$hostName"
@@ -837,13 +1222,32 @@ try {
   Write-Host "  Identity Type:   UserAssigned (SystemAssigned=Disabled)"
   Write-Host "  Managed ID:      $miNameOut (principalId=$principalId, clientId=$miClientIdOut)"
   Write-Host "  Storage:         $StorageAccountName (container=$storageContainerName)"
+  if ($EnableMail -and [string]::IsNullOrWhiteSpace($MailLogicAppSecretName)) {
+    Write-Host "  Mail Transport:  Microsoft Graph sendMail (sender=$(if ($EmailSenderAddress) { $EmailSenderAddress } else { '<set EMAIL_SENDER_ADDRESS>' }))"
+  } elseif ($EnableMail) {
+    Write-Host "  Mail Transport:  Shared Logic App Relay (secret=$MailLogicAppSecretName)"
+  } else {
+    Write-Host "  Mail Transport:  Disabled (MAIL_ENABLED=false)"
+  }
+  if ($KeyVaultName) { Write-Host "  Dedicated KV:    $KeyVaultName" }
   if (-not $doRoleAssignments) {
-    Write-Host "`n[Next Step for RBAC Administrator] Grant roles to User-Assigned Managed Identity '$miNameOut' (principalId=$principalId, clientId=$miClientIdOut) then restart '$Name':" -ForegroundColor Yellow
-    Write-Host "  1. Storage '$StorageAccountName': Storage Blob Data Contributor"
-    if ($KeyVaultName) { Write-Host "  2. Key Vault '$KeyVaultName': Key Vault Secrets User (for '$MailLogicAppSecretName' / '$secretName')" }
-    Write-Host "  3. Microsoft Foundry Account: Azure AI User (Foundry User)"
-    Write-Host "  4. Restart after RBAC propagation: az webapp restart -g $ResourceGroup -n $Name"
+    $stepNo = 1
+    Write-Host "`n[Next Step for RBAC & M365 Administrator] Grant permissions to User-Assigned Managed Identity '$miNameOut' (principalId=$principalId, clientId=$miClientIdOut) then restart '$Name':" -ForegroundColor Yellow
+    Write-Host "  $stepNo. Storage '$StorageAccountName' (container '$storageContainerName'): Storage Blob Data Contributor"; $stepNo++
+    Write-Host "  $stepNo. Shared Microsoft Foundry Account$(if ($foundryAccountResourceId) { " ('$(($foundryAccountResourceId -split '/')[-1])')" } else { '' }): Azure AI User (Foundry User, 53ca6127-db72-4b80-b1b0-d745d6d5456d)"; $stepNo++
+    if ($EnableMail -and [string]::IsNullOrWhiteSpace($MailLogicAppSecretName)) {
+      Write-Host "  $stepNo. Microsoft Graph (00000003-0000-0000-c000-000000000000): Application permission Mail.Send (b633e1c5-b582-4048-a93e-9f11b44c7e96) on principalId '$principalId' (optionally scoped to E5 mailbox '$EmailSenderAddress' via Exchange Online Application RBAC)"; $stepNo++
+    }
+    if ($KeyVaultName) { Write-Host "  $stepNo. Dedicated Key Vault '$KeyVaultName': Key Vault Secrets User"; $stepNo++ }
+    if ($foundryProjectNameResolved) {
+      Write-Host "  $stepNo. Foundry Agents ('$foundryProjectNameResolved'): run .\scripts\deploy_kt_foundry.ps1 from a Private-Link-connected host to provision 5 Prompt Agents + '$FoundryAgentName', then grant Azure AI User + Subscription Reader to the Hosted Agent instance identity"; $stepNo++
+    }
+    Write-Host "  $stepNo. Restart after RBAC propagation: az webapp restart -g $ResourceGroup -n $Name"
   }
 } finally {
+  if (($restorePostChangeAccessPending -and $existingSite -and $webAppId) -and (-not $tempScmOpened)) {
+    Write-Step "Restoring App Service Public Network Access to 'Select Virtual Network and IP Addresses' after interrupted change"
+    Set-WebAppSelectVnetAndIps -AllowFailureSwitch
+  }
   foreach ($file in $tempFiles) { Remove-Item $file -ErrorAction SilentlyContinue }
 }

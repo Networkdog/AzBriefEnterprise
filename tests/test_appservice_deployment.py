@@ -251,25 +251,81 @@ class TestBicep:
         assert cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-azbrief-01"
         assert cfg["foundryEndpoint"] == (
             "https://aif-az01-stg-cloudwiz-msp-01.services.ai.azure.com/"
-            "api/projects/proj-az01-stg-cloudwiz-msp-01"
+            "api/projects/proj-az01-stg-cloudwiz-msp-azbrief-01"
         )
+        assert cfg["enableMail"] is True
+        assert cfg["mailLogicAppSecretName"] == ""
         assert "staz01stgcloudwizmsp01" in cfg["storageAccount"]
         assert "staz01stgcloudwizmsprt01" not in cfg["storageAccount"]
+        assert cfg["keyVault"] == ""
+        assert "kv-az01-stg-cloudwiz-msp" not in cfg["keyVault"]
+        assert cfg["managedIdentityName"] == "umi-az01-stg-cloudwiz-msp-azbrief-01"
+        assert cfg["webAppPublicNetworkAccess"] == "Enabled"
+        assert {"211.47.20.25/32", "211.47.20.26/32"} <= set(cfg["allowedIpCidrs"])
         for script_name in ("Deploy-AppService.ps1", "deploy-appservice.sh"):
             script_text = _text(ROOT / "infra" / "appservice" / script_name)
             assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in script_text
             assert "-(common|network|ai)-" in script_text
             assert "staz01stgcloudwizmsprt01" in script_text
+            assert "kv-az01-stg-cloudwiz-msp" in script_text  # guard blocking shared KV
+            assert "211.47.20.25/32" in script_text
+            assert "211.47.20.26/32" in script_text
+            assert "/projects/" in script_text
             for key in data_keys:
                 assert re.search(rf"""['"]{re.escape(key)}['"]""", script_text), (
                     script_name,
                     key,
                 )
 
+        bicep_text = _text(BICEP)
+        assert "umi-" in bicep_text
+        assert "param mailLogicAppSecretName string = ''" in bicep_text
+        assert "var shouldCreateKvPe = hasKeyVault && (createKeyVault || createKeyVaultPrivateEndpoint) && hasPeSubnet" in bicep_text
+
+        kt_foundry_script = _text(ROOT / "scripts" / "deploy_kt_foundry.ps1")
+        assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in kt_foundry_script
+        assert "aif-az01-stg-cloudwiz-msp-01" in kt_foundry_script
+        assert "proj-az01-stg-cloudwiz-msp-azbrief-01" in kt_foundry_script
+        assert "FOUNDRY_MODEL_DEPLOYMENT" in kt_foundry_script
+        assert "AZURE_DEV_USER_AGENT" not in kt_foundry_script
+
+        recreate_script = _text(ROOT / "scripts" / "recreate_kt_foundry.ps1")
+        kit_recreate_script = _text(ROOT / "infra" / "appservice" / "Recreate-KtFoundry.ps1")
+        assert recreate_script == kit_recreate_script
+        assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in recreate_script
+        assert "aif-az01-stg-cloudwiz-msp-01" in recreate_script
+        assert "vnet-az01-og084902-cloudwiz-msp-01" in recreate_script
+        assert "sbn-az01-og084902-cloudwiz-msp-foundry-01" in recreate_script
+        assert "Microsoft.App/environments" in recreate_script
+        assert "/27" in recreate_script
+        assert "cognitiveservices account purge" in recreate_script
+        assert "deletedAccounts" in recreate_script
+        assert "Microsoft.Authorization/roleAssignments" not in recreate_script
+        put_fn_match = re.search(
+            r"function Put-CleanCapabilityHostAndWait.*?\n\}",
+            recreate_script,
+            flags=re.DOTALL,
+        )
+        assert put_fn_match is not None
+        put_fn_body = "\n".join(
+            line
+            for line in put_fn_match.group(0).splitlines()
+            if not line.strip().startswith("#")
+        )
+        assert "capabilityHostKind = 'Agents'" in put_fn_body
+        for forbidden_byo in (
+            "threadStorageConnections",
+            "storageConnections",
+            "vectorStoreConnections",
+        ):
+            assert forbidden_byo not in put_fn_body
+
         mail_cfg = json.loads(
             _text(ROOT / "logicapp" / "infra" / "deploy.mail-logicapp.example.json")
         )
         assert mail_cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-mail-01"
+        assert mail_cfg["managedIdentityName"] == "umi-az01-stg-cloudwiz-msp-mail-01"
+        assert mail_cfg["keyVault"] == ""
         assert "asp-az01-stg-cloudwiz-msp-logic-01" in mail_cfg["existingWorkflowPlanId"]
         assert "staz01stgcloudwizmsprt01" in mail_cfg["storageAccount"]
 

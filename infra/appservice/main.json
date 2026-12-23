@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "1085000457106664348"
+      "templateHash": "17653185752658093315"
     }
   },
   "parameters": {
@@ -63,6 +63,13 @@
     "existingKeyVaultId": {
       "type": "string",
       "defaultValue": ""
+    },
+    "dedicatedKeyVaultName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional explicit name for a dedicated Key Vault provisioned in the app Resource Group when secrets are needed."
+      }
     },
     "existingLogAnalyticsWorkspaceId": {
       "type": "string",
@@ -187,9 +194,9 @@
     },
     "adminPasswordHash": {
       "type": "string",
-      "defaultValue": "scrypt:32768:8:3:6BICPs0umHl3OTzNk91yeg:QPce6VZ1MXMvPuUwoP1-pvUYUIfcuwNmvLevjSBd6h8",
+      "defaultValue": "pbkdf2_sha256:600000:0505ade079a8a3dabbe87ed5811e57b0:d722e986d4b1494fe3a52cac14a785a4d705238437d31cb462eb8f357b57e475",
       "metadata": {
-        "description": "Salted OWASP scrypt verifier (scrypt:N:r:p:salt:digest) for built-in password mode when adminPassword is unset."
+        "description": "Salted PBKDF2-SHA256 / OWASP scrypt verifier for built-in password mode when adminPassword is unset (default initial credentials: admin / password)."
       }
     },
     "adminPassword": {
@@ -270,7 +277,7 @@
     },
     "mailLogicAppSecretName": {
       "type": "string",
-      "defaultValue": "shared-mail-relay-callback-url"
+      "defaultValue": ""
     },
     "mailLogicAppAudience": {
       "type": "string",
@@ -305,9 +312,10 @@
     "createPlan": "[empty(parameters('existingAppServicePlanId'))]",
     "createManagedIdentity": "[empty(parameters('existingManagedIdentityId'))]",
     "createStorage": "[empty(parameters('existingStorageAccountId'))]",
-    "createKeyVault": "[and(parameters('useKeyVaultSecret'), empty(parameters('existingKeyVaultId')))]",
+    "needsKeyVault": "[contains(createArray(parameters('useKeyVaultSecret'), not(empty(parameters('existingKeyVaultId'))), not(empty(parameters('dedicatedKeyVaultName'))), not(empty(parameters('adminPassword'))), not(empty(parameters('apiKey'))), and(equals(parameters('authProvider'), 'entra'), or(not(empty(parameters('entraClientId'))), not(empty(parameters('entraClientSecret'))))), and(parameters('enableMail'), not(empty(parameters('mailLogicAppSecretName'))))), true())]",
+    "createKeyVault": "[and(variables('needsKeyVault'), empty(parameters('existingKeyVaultId')))]",
     "hasKeyVault": "[or(variables('createKeyVault'), not(empty(parameters('existingKeyVaultId'))))]",
-    "defaultIdentityName": "[take(if(startsWith(toLower(parameters('webAppName')), 'app-'), format('id-{0}', substring(parameters('webAppName'), 4)), if(startsWith(toLower(parameters('webAppName')), 'as-'), format('id-{0}', substring(parameters('webAppName'), 3)), format('id-{0}', parameters('webAppName')))), 128)]",
+    "defaultIdentityName": "[take(if(startsWith(toLower(parameters('webAppName')), 'app-'), format('umi-{0}', substring(parameters('webAppName'), 4)), if(startsWith(toLower(parameters('webAppName')), 'as-'), format('umi-{0}', substring(parameters('webAppName'), 3)), format('umi-{0}', parameters('webAppName')))), 128)]",
     "effectiveIdentityName": "[if(not(empty(parameters('managedIdentityName'))), parameters('managedIdentityName'), variables('defaultIdentityName'))]",
     "identityTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('effectiveIdentityName'))), parameters('tags'))]",
     "miParts": "[split(parameters('existingManagedIdentityId'), '/')]",
@@ -331,7 +339,9 @@
     "effectiveApiKeySecretName": "[if(not(empty(parameters('apiKeySecretName'))), parameters('apiKeySecretName'), format('{0}-api-key', parameters('webAppName')))]",
     "entraSecretName": "[format('{0}-entra-client-secret', parameters('webAppName'))]",
     "generatedStorageName": "[take(format('st{0}{1}', take(variables('cleanAlphaNum'), 10), variables('uniqueSuffix')), 24)]",
-    "generatedKeyVaultName": "[take(format('kv-{0}-{1}', take(variables('namespace'), 12), take(variables('uniqueSuffix'), 6)), 24)]",
+    "defaultDedicatedKvName": "[take(format('kv-{0}-{1}', take(variables('cleanAlphaNum'), 13), take(variables('uniqueSuffix'), 6)), 24)]",
+    "generatedKeyVaultName": "[if(not(empty(parameters('dedicatedKeyVaultName'))), parameters('dedicatedKeyVaultName'), variables('defaultDedicatedKvName'))]",
+    "kvResourceTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('generatedKeyVaultName'))), parameters('tags'))]",
     "storageParts": "[split(parameters('existingStorageAccountId'), '/')]",
     "storageSubId": "[if(variables('createStorage'), subscription().subscriptionId, variables('storageParts')[2])]",
     "storageRgName": "[if(variables('createStorage'), resourceGroup().name, variables('storageParts')[4])]",
@@ -360,9 +370,9 @@
     "restrictInboundIps": "[or(equals(parameters('webAppPublicNetworkAccess'), 'Disabled'), not(empty(parameters('allowedIpCidrs'))))]",
     "webAppResourceTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', parameters('webAppName'))), parameters('tags'))]",
     "hasPeSubnet": "[not(empty(variables('effectivePeSubnetId')))]",
-    "shouldCreateWebAppPe": "[and(and(parameters('enableWebAppPrivateEndpoint'), variables('hasPeSubnet')), equals(parameters('webAppPublicNetworkAccess'), 'Disabled'))]",
+    "shouldCreateWebAppPe": "[and(parameters('enableWebAppPrivateEndpoint'), variables('hasPeSubnet'))]",
     "shouldCreateSharedStoragePes": "[and(and(not(variables('createStorage')), not(empty(parameters('storagePrivateEndpointGroups')))), variables('hasPeSubnet'))]",
-    "shouldCreateSharedKvPe": "[and(and(and(not(variables('createKeyVault')), variables('hasKeyVault')), parameters('createKeyVaultPrivateEndpoint')), variables('hasPeSubnet'))]",
+    "shouldCreateKvPe": "[and(and(variables('hasKeyVault'), or(variables('createKeyVault'), parameters('createKeyVaultPrivateEndpoint'))), variables('hasPeSubnet'))]",
     "sharedStoragePeRgName": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), variables('storageRgName'))]",
     "sharedKvPeRgName": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), variables('kvRgName'))]",
     "shouldRunStorageSetup": "[or(or(variables('createStorage'), parameters('assignDataPlaneRbac')), parameters('provisionStorageResources'))]",
@@ -423,7 +433,7 @@
       "apiVersion": "2023-07-01",
       "name": "[variables('generatedKeyVaultName')]",
       "location": "[parameters('location')]",
-      "tags": "[parameters('tags')]",
+      "tags": "[variables('kvResourceTags')]",
       "properties": {
         "tenantId": "[tenant().tenantId]",
         "sku": {
@@ -1150,7 +1160,7 @@
       }
     },
     {
-      "condition": "[variables('shouldCreateSharedKvPe')]",
+      "condition": "[variables('shouldCreateKvPe')]",
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2025-04-01",
       "name": "[format('app-kv-pe-{0}', variables('uniqueSuffix'))]",
@@ -1174,9 +1184,7 @@
           "createKeyVaultPrivateEndpoint": {
             "value": true
           },
-          "keyVaultId": {
-            "value": "[parameters('existingKeyVaultId')]"
-          },
+          "keyVaultId": "[if(variables('createKeyVault'), createObject('value', resourceId('Microsoft.KeyVault/vaults', variables('generatedKeyVaultName'))), createObject('value', parameters('existingKeyVaultId')))]",
           "keyVaultName": {
             "value": "[variables('effectiveKeyVaultName')]"
           },
@@ -1425,7 +1433,10 @@
             }
           }
         }
-      }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('generatedKeyVaultName'))]"
+      ]
     },
     {
       "condition": "[variables('shouldRunStorageSetup')]",

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "2936199122959521896"
+      "templateHash": "12705951456964987855"
     }
   },
   "parameters": {
@@ -60,7 +60,7 @@
     },
     "managedIdentityName": {
       "type": "string",
-      "defaultValue": "id-az01-stg-cloudwiz-msp-mail-01",
+      "defaultValue": "umi-az01-stg-cloudwiz-msp-mail-01",
       "metadata": {
         "description": "Dedicated User-Assigned Managed Identity name for the shared mail relay."
       }

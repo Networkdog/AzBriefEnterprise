@@ -1,4 +1,4 @@
-"""Tests for KT built-in password auth (admin/ktcloud!ab), Key Vault guards, UAMI, and lazy Blob creation."""
+"""Tests for KT built-in password auth (admin/password), dedicated Key Vault guards, UAMI, and lazy Blob creation."""
 
 from __future__ import annotations
 
@@ -16,7 +16,13 @@ from src.main import app
 from src.services import blob_client as blob_module
 from src.services.archive import BlobArchiveStore
 from src.services.blob_client import BlobHttpClient
-from src.ui.auth import hash_password_scrypt, password_session_manager, verify_password_scrypt
+from src.ui.auth import (
+    hash_password_pbkdf2,
+    hash_password_scrypt,
+    password_session_manager,
+    verify_password_hash,
+    verify_password_scrypt,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY_CONFIG_EXAMPLE = ROOT / "infra" / "appservice" / "deploy.config.example.json"
@@ -45,14 +51,27 @@ def _clean_auth_state(monkeypatch):
 
 
 class TestKtDefaultAdminCredentials:
-    def test_deploy_config_example_verifies_kt_initial_admin_password(self):
+    def test_deploy_config_example_verifies_kt_initial_admin_password_and_dedicated_keyvault_policy(self):
         cfg = json.loads(DEPLOY_CONFIG_EXAMPLE.read_text(encoding="utf-8"))
         assert cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-azbrief-01"
         assert cfg["subscriptionId"] == "85917d52-02ad-493b-a2f7-d6180b0750aa"
+        assert cfg["managedIdentityName"] == "umi-az01-stg-cloudwiz-msp-azbrief-01"
+        assert cfg["keyVault"] == ""
+        assert "kv-az01-stg-cloudwiz-msp" not in cfg["keyVault"]
         assert cfg["authProvider"] == "password"
         assert cfg["adminUsername"] == "admin"
-        assert verify_password_scrypt("ktcloud!ab", cfg["adminPasswordHash"]) is True
-        assert verify_password_scrypt("wrong-password", cfg["adminPasswordHash"]) is False
+        assert verify_password_hash("password", cfg["adminPasswordHash"]) is True
+        assert verify_password_hash("ktcloud!ab", cfg["adminPasswordHash"]) is False
+        assert verify_password_hash("wrong-password", cfg["adminPasswordHash"]) is False
+
+    def test_both_pbkdf2_and_scrypt_verifiers_work(self):
+        pbkdf2_ver = hash_password_pbkdf2("password")
+        scrypt_ver = hash_password_scrypt("password")
+        assert verify_password_hash("password", pbkdf2_ver) is True
+        assert verify_password_hash("password", scrypt_ver) is True
+        assert verify_password_scrypt("password", scrypt_ver) is True
+        assert verify_password_hash("wrong", pbkdf2_ver) is False
+        assert verify_password_hash("wrong", scrypt_ver) is False
 
     def test_password_login_session_cookie_csrf_and_logout_flow(self, monkeypatch):
         cfg = json.loads(DEPLOY_CONFIG_EXAMPLE.read_text(encoding="utf-8"))
@@ -84,10 +103,10 @@ class TestKtDefaultAdminCredentials:
         )
         assert bad.status_code == 401
 
-        # Correct KT initial credentials succeed and issue HttpOnly cookie
+        # Correct KT initial credentials (admin / password) succeed and issue HttpOnly cookie
         ok = client.post(
             "/api/auth/login",
-            json={"username": "admin", "password": "ktcloud!ab", "next": "/admin"},
+            json={"username": "admin", "password": "password", "next": "/admin"},
         )
         assert ok.status_code == 200
         assert ok.json()["redirect_to"] == "/admin"

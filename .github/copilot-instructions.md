@@ -280,15 +280,20 @@ deployment subscribers remain immutable and cannot be shadowed.
 (1) `LogicAppMailTransport` (`MAIL_LOGIC_APP_URL` resolved from Key Vault `shared-mail-relay-callback-url`)
 which posts to the shared multi-tool Logic App Standard workflow (`logicapp/send-mail/workflow.json` on a
 dedicated `WS1` plan, usable by AzBrief and other KT MSP tools without granting `Mail.Send` to each app);
-(2) `GraphMailTransport` (`MAIL_ENABLED=true` without `MAIL_LOGIC_APP_URL`) which posts directly to
-`POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` using the Managed Identity (`Mail.Send`).
+(2) `GraphMailTransport` (`MAIL_ENABLED=true` without `MAIL_LOGIC_APP_URL` — the default in KT's
+`deploy.config.example.json` where `mailLogicAppSecretName: ""` requires zero Key Vault and sends via M365 E5
+mailboxes) which posts directly to `POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail` using the
+Managed Identity (`Mail.Send`).
 When `MAIL_ENABLED=false`, reports print to the console. Never reintroduce `azure-communication-email`
 or Consumption Logic Apps (`Microsoft.Logic/workflows` is denied by KT policy).
 
 **Browser Auth (`AUTH_PROVIDER`).** Supports both `entra` (`authsettingsV2` Easy Auth with `excludedPaths`
-`['/health', '/api/health', '/api/analyze']`) and `password` (built-in KT operator sign-in `/login` backed
-by a salted OWASP `scrypt` verifier `ADMIN_PASSWORD_HASH` or Key Vault `ADMIN_PASSWORD`, with fail-closed
-`HTTP 503` when `@Microsoft.KeyVault(...)` is unresolved, per-IP brute-force lockout, and Same-Origin CSRF checks).
+`['/health', '/api/health', '/api/analyze']`) and `password` (built-in KT operator sign-in `/login`, default
+`admin` / `password`, backed by a salted `pbkdf2_sha256` or OWASP `scrypt` verifier `ADMIN_PASSWORD_HASH`
+requiring zero Key Vault by default, or dedicated Key Vault `ADMIN_PASSWORD` with fail-closed `HTTP 503`
+when `@Microsoft.KeyVault(...)` is unresolved, per-IP brute-force lockout, and Same-Origin CSRF checks).
+When Key Vault is required on KT deployments, always use a **dedicated per-app Key Vault** in the app's
+dedicated Resource Group rather than the shared hosting Key Vault (`kv-az01-stg-cloudwiz-msp`).
 
 **Secrets and identity.** One user-assigned identity serves the web app and the WebJob
 (`AZURE_CLIENT_ID`). Secrets (`API_KEY` and the Entra client secret) are Key Vault references
