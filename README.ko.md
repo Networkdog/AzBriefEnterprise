@@ -733,8 +733,9 @@ Azure Communication Services는 사용하지 않습니다. `EmailService`(`src/e
    scripts.provision_foundry_agents`와 `--check`를 실행합니다. 다섯 Agent 이름은 서로 달라야
    합니다.
 2. **Hosted Agent 배포** — `-DeployHostedAgent`가 [`scripts/deploy_hosted_agent.ps1`](scripts/deploy_hosted_agent.ps1)을
-   실행합니다(`azd` 환경에 `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_AI_PROJECT_ENDPOINT`, Prompt Agent 이름 5개,
-   `FOUNDRY_MODEL_DEPLOYMENT` 필요. `azure.yaml`의 `codeConfiguration`으로 Foundry가 원격 빌드).
+   실행합니다. `azd` 환경에 `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_AI_PROJECT_ENDPOINT`와 Prompt Agent
+   이름 5개를 설정합니다. `FOUNDRY_MODEL_DEPLOYMENT`를 지정한 경우 프로비저닝에 사용한 배포명과
+   일치시킵니다. Foundry는 `azure.yaml`의 `codeConfiguration`에 따라 원격으로 빌드합니다.
    스크립트는 로컬 `.env`를 무시하므로(`AZBRIEF_SKIP_DOTENV=1`) 다른 Foundry 프로젝트로 우회되지
    않습니다. 느린 모델에서는 분석 1건이 4-6분 걸릴 수 있고, Foundry 엔드포인트는 약 5분 뒤
    `500`/`424`를 반환하며 Hosted 클라이언트가 재시도합니다. 전문가 동시 호출을 고려해 모델 배포
@@ -811,7 +812,11 @@ Agent는 `azure.yaml`의 예약되지 않은 `AZBRIEF_PROMPT_*` alias를 통해 
 정확한 tenant ID와 구성된 subscription ID도 전달합니다. 런타임 준비 상태에는 이 다섯 역할
 alias만 참여하며 누락되거나 알 수 없는 설정으로 gate를 충족할 수 없습니다.
 
-다음 명령으로 roster를 만들거나 갱신합니다.
+다섯 Prompt Agent의 기본 모델은 **GPT-6 Luna**(`gpt-6-luna`)입니다.
+[KT 키트](infra/appservice/README.md)는 새 모델 배포가 필요할 때 `2026-09-22` 버전을 사용합니다.
+Python 프로비저닝에는 모델 버전이 아니라 프로젝트에서 사용할 수 있는 **기존 온라인 배포명**을
+지정합니다. 설정만 바꿔도 운영 중인 Agent가 전환되지는 않습니다. `--dry-run`으로 선택한 모델을
+확인한 뒤 Agent를 새 버전으로 갱신하고 같은 설정으로 `--check`를 실행하세요.
 
 ```bash
 python -m scripts.provision_foundry_agents --dry-run
@@ -1089,7 +1094,9 @@ Prompt 예산보다 큰 도구 결과도 버리지 않습니다. 전체 텍스�
 | `FOUNDRY_AZURE_API_AGENT_NAME` | ARM, Health, Policy, Advisor, Cost Management/Billing Prompt Agent | 예² | — |
 | `FOUNDRY_REPORT_WRITER_AGENT_NAME` | 구조화된 보고서 및 구독자 맞춤화 Prompt Agent | 예² | — |
 | `FOUNDRY_QUALITY_REVIEWER_AGENT_NAME` | 근거, 보고서 품질, 조치 안전성 Prompt Agent | 예² | — |
-| `FOUNDRY_MODEL_DEPLOYMENT` | Agent definition을 provisioning할 때만 사용하는 model | * | — |
+| `FOUNDRY_MODEL_DEPLOYMENT` | 선택한 모든 Prompt Agent에 공통으로 지정할 배포명 | | — |
+| `FOUNDRY_CORE_MODEL_DEPLOYMENT` | 추론 설정을 관리하는 기본 프로필의 배포명 | | `gpt-6-luna` |
+| `FOUNDRY_CORE_REASONING_EFFORT` | 기본 프로필의 추론 수준(`low`, `medium`, `high`) | | `medium` |
 | `FOUNDRY_COORDINATOR_WEB_SEARCH_ENABLED` | Coordinator의 기본 Microsoft Learn MCP 출처 뒤에 Web Search 추가 | | `false` |
 | `FOUNDRY_AGENT_TIMEOUT_S` | Agent별 제한 시간 | | `180` |
 | `CHECKPOINT_BLOB_URL` | Digest checkpoint를 저장하는 blob (`.../azbrief/state/checkpoint.json`) | | — |
@@ -1123,8 +1130,9 @@ Prompt 예산보다 큰 도구 결과도 버리지 않습니다. 전체 텍스�
 | `OTEL_ENABLED` | Application Insights로 보내는 OpenTelemetry tracing | | `false` |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Span export용 App Insights connection string | | — |
 
-\* `FOUNDRY_MODEL_DEPLOYMENT`는 `--model`을 지정하지 않으면
-`scripts.provision_foundry_agents.py`에 필요합니다. 실행 중인 application은 이 값을 읽지 않습니다.
+배포명은 `--model` → `FOUNDRY_MODEL_DEPLOYMENT` → `FOUNDRY_CORE_MODEL_DEPLOYMENT` → `gpt-6-luna`
+순으로 결정합니다. 앞의 두 옵션 중 하나를 지정하면 프로비저닝 도구가 추론 수준을 관리하지 않습니다.
+기본 프로필의 추론 설정을 적용하려면 `--model`을 생략하고 `FOUNDRY_MODEL_DEPLOYMENT`를 비워 두세요.
 
 ¹ 웹앱과 WebJob에 필요합니다. ² 다섯 값 모두 Hosted Agent 내부에서 필요하고 서로
 다른 Agent 이름으로 확인돼야 하며, 직접 로컬 분석을 실행하는 script에도 필요합니다.

@@ -27,7 +27,7 @@
            ('proj-az01-stg-cloudwiz-msp-01' and 'proj-az01-stg-cloudwiz-msp-azbrief-01').
       3. If already compliant on re-run, skips destructive account recreation and ensures 'proj-az01-stg-cloudwiz-msp-azbrief-01'
          and clean Capability Host exist.
-      4. Ensures a chat/responses model deployment exists (restored or default 'gpt-4.1'), provisions and verifies
+      4. Reuses or creates 'gpt-6-luna' unless -ModelDeployment selects an existing deployment, provisions
          all 5 Specialist Prompt Agents, seeds '.azure/<AzdEnvironment>/.env', and deploys 'azbrief-analysis-hosted'
          (codeConfiguration: remote_build, zero ACR/Docker) unless -InfraOnly is passed.
 
@@ -61,8 +61,8 @@ param(
     [string]$ProjectCapabilityHostName = 'caphostproj',
     [string]$HostedAgentName = 'azbrief-analysis-hosted',
     [string]$ModelDeployment = '',
-    [string]$DefaultModelName = 'gpt-4.1',
-    [string]$DefaultModelVersion = '2025-04-14',
+    [string]$DefaultModelName = 'gpt-6-luna',
+    [string]$DefaultModelVersion = '2026-09-22',
     [string]$DefaultModelFormat = 'OpenAI',
     [string]$DefaultModelSku = 'GlobalStandard',
     [int]$DefaultModelCapacity = 50,
@@ -1598,24 +1598,30 @@ try {
     # STEP 7: Ensure Chat Model Deployment & Provision 5 Specialist Prompt Agents
     # -------------------------------------------------------------------------
     Write-Step "Step 7/8: Ensuring chat model deployment and provisioning 5 Specialist Prompt Agents in '$AzBriefProjectName'"
-    $curDeployments = ConvertTo-CleanArray (Invoke-AzJson cognitiveservices account deployment list -g $FoundryResourceGroup -n $FoundryAccountName -AllowFailure)
-    $chatDeployments = ConvertTo-CleanArray (
-        $curDeployments | Where-Object {
-            $_ -and $_.properties -and $_.properties.model -and
-            ([string]($_.properties.model.name) -notmatch '(?i)(embedding|whisper|tts|dall-e|ada-002|moderation|rerank)') -and
-            ([string]($_.name) -notmatch '(?i)(embedding|whisper|tts|dall-e|rerank)')
+    if ([string]::IsNullOrWhiteSpace($ModelDeployment)) {
+        $curDeployments = @(Invoke-AzJson cognitiveservices account deployment list -g $FoundryResourceGroup -n $FoundryAccountName)
+        $preferred = $curDeployments | Where-Object {
+            $_.properties.model.name -ieq $DefaultModelName -and
+            $_.properties.provisioningState -ieq 'Succeeded' -and $_.sku.name -notmatch 'Batch'
+        } | Sort-Object { $_.name -ine $DefaultModelName }, name | Select-Object -First 1
+        if ($preferred) {
+            $ModelDeployment = [string]$preferred.name
+            Write-Host "    Reusing deployment '$ModelDeployment' ($DefaultModelName)."
+        } elseif ($curDeployments.name -contains $DefaultModelName) {
+            throw "Deployment '$DefaultModelName' already exists but is not a ready online $DefaultModelName deployment. Refusing to overwrite it. Specify -ModelDeployment <name>."
         }
-    )
+    } else {
+        Write-Host "    Using specified model deployment: $ModelDeployment"
+    }
 
-    if ([string]::IsNullOrWhiteSpace($ModelDeployment) -and (Get-SafeCount $chatDeployments) -eq 0) {
-        Write-Host "    No chat model deployment found on '$FoundryAccountName'; deploying '$DefaultModelName' ($DefaultModelVersion)..."
+    if ([string]::IsNullOrWhiteSpace($ModelDeployment)) {
+        Write-Host "    Deploying '$DefaultModelName' ($DefaultModelVersion) on '$FoundryAccountName'..."
         $skuCandidates = @(
             @{ name = $DefaultModelSku; capacity = $DefaultModelCapacity },
             @{ name = 'GlobalStandard'; capacity = 10 },
             @{ name = 'Standard'; capacity = 30 },
             @{ name = 'Standard'; capacity = 10 }
         )
-        $modelCreated = $false
         foreach ($cand in $skuCandidates) {
             $mFile = New-TempJsonFile @{
                 sku        = @{ name = [string]$cand.name; capacity = [int]$cand.capacity }
@@ -1629,41 +1635,22 @@ try {
             }
             $mRes = Invoke-AzRaw rest --method put --url "https://management.azure.com$accountResourceId/deployments/$DefaultModelName`?api-version=2025-04-01-preview" --body "@$mFile" -AllowFailure
             if ($null -ne $mRes) {
-                $modelCreated = $true
                 for ($mw = 1; $mw -le 36; $mw++) {
                     $mChk = Invoke-AzJson rest --method get --url "https://management.azure.com$accountResourceId/deployments/$DefaultModelName`?api-version=2025-04-01-preview" -AllowFailure
-                    if ($mChk -and $mChk.properties -and $mChk.properties.provisioningState -ieq 'Succeeded') { break }
+                    $state = $mChk.properties.provisioningState
+                    if ($state -ieq 'Succeeded') { break }
+                    if ($state -in @('Failed', 'Canceled')) { throw "Deployment '$DefaultModelName': $state." }
                     Start-Sleep -Seconds 5
                 }
+                if ($state -ine 'Succeeded') { throw "Timed out waiting for deployment '$DefaultModelName'." }
                 Write-Host "    Deployed model '$DefaultModelName' ($($cand.name), capacity=$($cand.capacity))."
                 $ModelDeployment = $DefaultModelName
                 break
             }
         }
-        if (-not $modelCreated) {
-            throw "Could not auto-deploy '$DefaultModelName' onto '$FoundryAccountName' due to regional/subscription quota. Deploy a chat model in Foundry Portal and re-run with -ModelDeployment <name>."
+        if ([string]::IsNullOrWhiteSpace($ModelDeployment)) {
+            throw "Could not deploy '$DefaultModelName' ($DefaultModelVersion) on '$FoundryAccountName'. Check model availability and quota or specify -ModelDeployment <name>."
         }
-    } elseif ([string]::IsNullOrWhiteSpace($ModelDeployment)) {
-        if ((Get-SafeCount $chatDeployments) -eq 1) {
-            $ModelDeployment = [string]$chatDeployments[0].name
-            Write-Host "    Auto-selected chat model deployment: $ModelDeployment ($($chatDeployments[0].properties.model.name))"
-        } else {
-            $preferred = ConvertTo-CleanArray (
-                $chatDeployments | Sort-Object {
-                    $mn = [string]$_.properties.model.name
-                    if ($mn -match '(?i)^gpt-5\.4$') { 0 }
-                    elseif ($mn -match '(?i)^gpt-5') { 1 }
-                    elseif ($mn -match '(?i)^gpt-4\.1$') { 2 }
-                    elseif ($mn -match '(?i)^gpt-4\.1') { 3 }
-                    elseif ($mn -match '(?i)^gpt-4o$') { 4 }
-                    else { 10 }
-                }
-            )
-            $ModelDeployment = [string]$preferred[0].name
-            Write-Host "    Auto-selected preferred chat model deployment: $ModelDeployment ($($preferred[0].properties.model.name))"
-        }
-    } else {
-        Write-Host "    Using specified model deployment: $ModelDeployment"
     }
 
     $tenantId = [string]$acctCtx.tenantId

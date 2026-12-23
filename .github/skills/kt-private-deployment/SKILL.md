@@ -26,6 +26,12 @@ AzBrief Enterprise deploys **only** onto Azure App Service (never Container Apps
 
 Never hand-edit `infra/appservice/azuredeploy.json` or `infra/appservice/main.json`; compile them from `infra/appservice/main.bicep`.
 
+For a model-only change, use `scripts/deploy_kt_foundry.ps1 -PromptsOnly` with a ready online
+`gpt-6-luna` deployment or an explicit `-ModelDeployment <name>`. Do not recreate a shared
+account to change models. The standalone kit's `scripts/recreate_kt_foundry.ps1` reuses an
+online Luna alias or requests `2026-09-22` (`GlobalStandard`, initial capacity `50`); check
+quota first. Keep `infra/appservice/Recreate-KtFoundry.ps1` identical to the source script.
+
 ## KT Shared Resource Catalog
 
 The following catalog is supplied by the KT operator for

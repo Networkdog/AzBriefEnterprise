@@ -415,7 +415,7 @@ if ($ProvisionFoundryAgents) {
         $env:FOUNDRY_MODEL_DEPLOYMENT = $FoundryModelDeployment
     }
     elseif (-not $env:FOUNDRY_MODEL_DEPLOYMENT -and $parameters) {
-        $env:FOUNDRY_MODEL_DEPLOYMENT = [string](Get-ParameterValue $parameters "foundryModelDeploymentName" "gpt-4o")
+        $env:FOUNDRY_MODEL_DEPLOYMENT = [string](Get-ParameterValue $parameters "foundryModelDeploymentName")
     }
     Push-Location $repoRoot
     try {

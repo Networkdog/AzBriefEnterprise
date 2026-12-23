@@ -708,8 +708,9 @@ The existing `send-mail` workflow and infrastructure deployers remain unchanged.
   The Resource Graph specialist receives only KQL, schema, and result-retrieval FunctionTools;
   the Azure API specialist receives only ARM, Health, Policy, Advisor, Cost Management, and
   Billing FunctionTools. The Hosted Agent inserts the exact tenant GUID and configured subscription
-  GUID into every Azure API request. Put the endpoint, five Agent names, and provisioning model in
-  `.env`, then run:
+  GUID into every Azure API request. Put the endpoint and five Agent names in `.env`. Make sure
+  the project has access to an online `gpt-6-luna` deployment or specify its deployment name
+  as described below. Then run:
   ```env
   FOUNDRY_COORDINATOR_WEB_SEARCH_ENABLED=true
   ```
@@ -731,6 +732,7 @@ The existing `send-mail` workflow and infrastructure deployers remain unchanged.
   azd env set FOUNDRY_PROJECT_ENDPOINT '<project-endpoint>'   # required by azure.ai.agents >= 1.0
   azd env set AZURE_AI_PROJECT_ID '<project-arm-resource-id>'
   azd env set AZURE_SUBSCRIPTION_ID '<subscription-id>'
+  # Only if using a single-model override: match the deployment used for provisioning.
   azd env set FOUNDRY_MODEL_DEPLOYMENT '<model-deployment>'
   azd env set AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME 'azbrief-coordinator'
   azd env set AZBRIEF_PROMPT_RESOURCE_GRAPH_AGENT_NAME 'azbrief-resource-graph'
@@ -824,7 +826,11 @@ Agent receives the names through non-reserved `AZBRIEF_PROMPT_*` aliases in `azu
 passes the exact tenant and configured subscription IDs. Only these five role aliases participate
 in runtime readiness; missing or unknown settings cannot satisfy the gate.
 
-Create or update the roster with:
+All five Prompt Agents default to **GPT-6 Luna** (`gpt-6-luna`). The
+[KT kit](infra/appservice/README.md) creates version `2026-09-22` when needed. The Python
+provisioner uses an **existing deployment name**, not a model version. Changing settings alone
+does not switch running Agents: update the roster to publish new versions, then run `--check`
+with the same settings. Preview the selection first with `--dry-run`.
 
 ```bash
 python -m scripts.provision_foundry_agents --dry-run
@@ -1090,7 +1096,9 @@ reports what is still untranslated.
 | `FOUNDRY_AZURE_API_AGENT_NAME` | ARM, Health, Policy, Advisor, Cost Management/Billing Prompt Agent | Yes² | — |
 | `FOUNDRY_REPORT_WRITER_AGENT_NAME` | Structured report and subscriber-customization Prompt Agent | Yes² | — |
 | `FOUNDRY_QUALITY_REVIEWER_AGENT_NAME` | Evidence, report-quality, and action-safety Prompt Agent | Yes² | — |
-| `FOUNDRY_MODEL_DEPLOYMENT` | Model used only when provisioning Agent definitions | * | — |
+| `FOUNDRY_MODEL_DEPLOYMENT` | Single deployment override for all selected Prompt Agents | | — |
+| `FOUNDRY_CORE_MODEL_DEPLOYMENT` | Deployment name for the managed provisioning profile | | `gpt-6-luna` |
+| `FOUNDRY_CORE_REASONING_EFFORT` | Reasoning effort for that profile (`low`, `medium`, `high`) | | `medium` |
 | `FOUNDRY_COORDINATOR_WEB_SEARCH_ENABLED` | Add Web Search after the coordinator's primary Microsoft Learn MCP source | | `false` |
 | `FOUNDRY_AGENT_TIMEOUT_S` | Per-agent timeout | | `180` |
 | `CHECKPOINT_BLOB_URL` | Blob holding the digest checkpoint (`.../azbrief/state/checkpoint.json`) | | — |
@@ -1124,8 +1132,9 @@ reports what is still untranslated.
 | `OTEL_ENABLED` | OpenTelemetry tracing to Application Insights | | `false` |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | App Insights connection string for span export | | — |
 
-\* `FOUNDRY_MODEL_DEPLOYMENT` is required by `scripts.provision_foundry_agents.py` unless
-`--model` is supplied. It is not read by the running application.
+Provisioning precedence: `--model` → `FOUNDRY_MODEL_DEPLOYMENT` → `FOUNDRY_CORE_MODEL_DEPLOYMENT`
+→ `gpt-6-luna`. The first two options leave reasoning unmanaged. Omit `--model` and clear
+`FOUNDRY_MODEL_DEPLOYMENT` to apply the core reasoning policy.
 
 ¹ Required by the web app and WebJob. ² All five are required inside the Hosted Agent,
 must resolve to distinct Agent names, and are also required by direct local analysis scripts.

@@ -11,7 +11,7 @@ pytest로 검증합니다. 대부분 외부 Azure/Foundry 호출을 mock해 빠�
 |---|---|
 | Hosted 경계 | [`test_hosted_contract.py`](test_hosted_contract.py), [`test_hosted_client.py`](test_hosted_client.py), [`test_hosted_agent.py`](test_hosted_agent.py) |
 | Agent loop와 resilience | [`test_analyzer.py`](test_analyzer.py), [`test_context_store.py`](test_context_store.py), [`test_resilience.py`](test_resilience.py) |
-| Foundry specialist team | [`test_foundry_backend.py`](test_foundry_backend.py), [`test_foundry_multi_agent.py`](test_foundry_multi_agent.py), [`test_provision_foundry_agents.py`](test_provision_foundry_agents.py) |
+| Foundry specialist team | [`test_foundry_backend.py`](test_foundry_backend.py), [`test_foundry_multi_agent.py`](test_foundry_multi_agent.py), [`test_provision_foundry_agents.py`](test_provision_foundry_agents.py): 기본 모델 전환, 추론 정책, 배포 시 로컬 `.env` 격리 |
 | KQL과 Azure evidence | [`test_kql_sanitize.py`](test_kql_sanitize.py), [`test_kql_retry.py`](test_kql_retry.py), [`test_impact_tools.py`](test_impact_tools.py), [`test_billing.py`](test_billing.py) |
 | 제어면 | [`test_api.py`](test_api.py), [`test_admin.py`](test_admin.py), [`test_admin_readiness.py`](test_admin_readiness.py), [`test_archive.py`](test_archive.py), [`test_orchestrator.py`](test_orchestrator.py), [`test_scheduler.py`](test_scheduler.py) |
 | 전달과 언어 | [`test_email.py`](test_email.py), [`test_i18n.py`](test_i18n.py), [`test_quality_evaluator.py`](test_quality_evaluator.py) |

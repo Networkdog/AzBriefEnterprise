@@ -21,7 +21,7 @@ identity에서 실행됩니다.
 | [`i18n/`](i18n/) | 공용 | 언어 registry와 fallback |
 | [`rss/`](rss/) | 공용 | Azure Update 수집·정규화 |
 | [`services/`](services/) | Hosted Agent/제어면 | Azure 및 공개 API data access, 공통 Blob REST 클라이언트, durable checkpoint/archive |
-| [`config.py`](config.py) | 공용 | environment를 검증된 `Settings`로 변환 |
+| [`config.py`](config.py) | 공용 | 환경변수를 `Settings`로 검증합니다. 배포 시 `AZBRIEF_SKIP_DOTENV=1`을 지정하면 dotenv와 Pydantic 모두 로컬 `.env`를 읽지 않습니다. |
 | [`middleware.py`](middleware.py) | 웹앱 | API key와 bounded in-memory rate limiter |
 | [`logging_config.py`](logging_config.py) | 모든 entry point | structlog/stdout/file/Application Insights logging 구성 |
 | [`ui/`](ui/README.md) | 웹 화면 | 외부화된 HTML 템플릿(`templates/`), CSS/JS 디자인 자산(`assets/`), CSP 글꼴 정책, 공통 Easy Auth 신원 추출(`ui/auth.py`) |

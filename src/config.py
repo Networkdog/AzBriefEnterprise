@@ -15,7 +15,8 @@ from src.agent.scope import AnalysisScope
 from src.i18n import DEFAULT_LANGUAGE, is_supported, normalize_language, supported_language_codes
 from src.services.blob_client import validate_blob_container_url
 
-if not _os.environ.get("AZBRIEF_SKIP_DOTENV"):
+_SKIP_DOTENV = bool(_os.environ.get("AZBRIEF_SKIP_DOTENV"))
+if not _SKIP_DOTENV:
     load_dotenv(override=not _os.environ.get("WEBSITE_SITE_NAME"))
 
 SPECIALIST_AGENT_ROLES = (
@@ -118,7 +119,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=None if _SKIP_DOTENV else ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -414,7 +415,7 @@ class Settings(BaseSettings):
     )
     foundry_core_model_deployment: Optional[str] = Field(
         default=None,
-        description="Core Prompt Agent deployment (default: gpt-5-terra). Provisioning only.",
+        description="Core Prompt Agent deployment (default: gpt-6-luna). Provisioning only.",
     )
     foundry_core_reasoning_effort: Literal["low", "medium", "high"] = Field(
         default="medium",

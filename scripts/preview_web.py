@@ -344,7 +344,7 @@ def create_app() -> FastAPI:
                     "Hosted analysis": "https://contoso-ai.services.ai.azure.com/api/projects/"
                     "azbrief · agent azbrief-analysis-hosted",
                     "Specialist roster": "5 distinct agents (in Hosted Agent sandbox)",
-                    "Model deployment": "gpt-5.4",
+                    "Model deployment": "gpt-6-luna",
                 },
                 "Access & evidence": {
                     "Entra identity": "user-assigned 3f2a…9c1d",

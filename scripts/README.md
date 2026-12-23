@@ -24,7 +24,7 @@ entry point입니다.
 | [preview_email.py](preview_email.py) | SYNTHETIC ko/en/ja 단건·digest 디자인 미리보기 | 로컬 HTML만 저장; Azure 호출·이메일 발송·전송 client 초기화 없음 |
 | [preview_web.py](preview_web.py) | SYNTHETIC Admin/Archive/Feedback 브라우저 미리보기 | 루프백 서버, 메모리 내 관리 변경, 모의 저장·알림 상태; 실분석·이메일 발송·영구 저장 없음 |
 | [`crawl_azure_updates.py`](crawl_azure_updates.py) | rolling RSS 밖의 update history archive 갱신 | Git 제외 `data/`에 파일 기록 |
-| [`provision_foundry_agents.py`](provision_foundry_agents.py) | 여섯 specialist Prompt Agent 생성·검사·삭제 | 기본/`--delete`는 원격 변경; `--dry-run`, `--check`는 비변경 |
+| [`provision_foundry_agents.py`](provision_foundry_agents.py) | 다섯 specialist Prompt Agent 생성·검사·삭제 | 기본/`--delete`는 원격 변경; `--dry-run`, `--check`는 비변경 |
 | [`evaluate_report.py`](evaluate_report.py) | 단건 rule-based + G-Eval 평가와 반복 rewrite | Azure/Foundry 호출, `eval_runs/` 기록 |
 | [`evaluate_batch.py`](evaluate_batch.py) | category 층화 fleet/holdout 평가 | Azure/Foundry 호출, `eval_runs/` 기록 |
 | [`quality_campaign.py`](quality_campaign.py) | 기간 snapshot, diagnosis/holdout, A/A, Hosted 진단, paired release gate | Azure/Foundry 호출, `eval_runs/` 기록 |
@@ -151,6 +151,12 @@ data mapping, judge deployment가 현재 요청과 정확히 같은 definition�
   누적된다는 점을 고려합니다.
 - live RSS는 최근 약 200건의 rolling window입니다. 과거 기간은 crawler가 만든 local history와
   병합됩니다.
+- `provision_foundry_agents`는 기본적으로 기존 `gpt-6-luna` 배포와 `medium` 추론 수준을 사용합니다.
+  배포명만 다르면 `FOUNDRY_CORE_MODEL_DEPLOYMENT`로 지정합니다. `--model`이나
+  `FOUNDRY_MODEL_DEPLOYMENT`를 지정하면 추론 수준은 관리하지 않습니다.
+- KT에서는 `deploy_kt_foundry.ps1 -PromptsOnly`로 기존 온라인 Luna 배포를 사용해 Prompt Agent를
+  갱신하고 검증합니다. 다른 배포는 `-ModelDeployment <배포명>`으로 지정합니다. 인프라 재생성
+  도구인 `recreate_kt_foundry.ps1`은 Luna 배포가 없으면 `2026-09-22` 버전 생성을 시도합니다.
 - `provision_foundry_agents --delete`는 파괴적이며 명시적 의도 없이 실행하지 않습니다.
 - `optimize_prompt`의 metric이 측정하지 않는 규칙을 지우지 않도록 required anchors와 diff를
   확인합니다.

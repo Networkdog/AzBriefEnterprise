@@ -76,6 +76,13 @@ chmod +x deploy-appservice.sh && ./deploy-appservice.sh
 - **Built-In Initial Operator Sign-In (`admin` / `password`) & Direct Graph Mail**: Initial sign-in at `/login` (`/admin`, `/archive`) uses `admin` / `password` verified against a salted PBKDF2-SHA256 / `scrypt` hash in app settings, and `enableMail: true` (`mailLogicAppSecretName: ""`) calls Microsoft Graph `sendMail` directly via `umi-az01-stg-cloudwiz-msp-azbrief-01` — requiring **zero Key Vault** by default (a dedicated per-app Key Vault is created only when `-UseKeyVaultSecret $true` or `mailLogicAppSecretName` is set).
 - **Shared Foundry Project & Agents (`Recreate-KtFoundry.ps1` / `recreate_kt_foundry.ps1`)**: Bundled inside `azbrief-customer-kit.zip` (`foundry-prompt-agents.json` + `azbrief-hosted-source.pkg`), `pwsh ./recreate_kt_foundry.ps1` ensures `/27` VNet Injection (`sbn-az01-og084902-cloudwiz-msp-foundry-01`), links the Private Endpoint's 3 Private DNS Zones specifically to `vnet-az01-og084902-cloudwiz-msp-01`, configures Foundry Networking as `Selected Networks and Private Endpoints` (`defaultAction: Deny`, preserving allowed operator IPs + KT outbound IPs + current deployer IP), and deploys the clean Capability Host, `proj-az01-stg-cloudwiz-msp-azbrief-01`, all 5 Specialist Prompt Agents, and `azbrief-analysis-hosted` (`codeConfiguration: remote_build`, zero ACR/Docker/Python/`.venv`/`azd`) directly via allowed operator IPs.
 
+  The kit reuses a ready online `gpt-6-luna` deployment, including an alias, preferring the
+  exact deployment name. Otherwise it attempts to create `gpt-6-luna` version `2026-09-22`
+  (`GlobalStandard`, initial capacity `50`). Check subscription quota first. A conflicting name
+  is not overwritten. To switch only the Prompt Agents, use `scripts/deploy_kt_foundry.ps1
+  -PromptsOnly` from the repository instead of recreating infrastructure. It requires an existing
+  Luna deployment unless you explicitly select another deployment with `-ModelDeployment <name>`.
+
 #### Scenario B: Standalone Provisioning (New Plan + Storage + Key Vault)
 
 Clear the shared resource IDs in `deploy.config.json` (adding `-AssignRoleAssignments` / `--assign-rbac` when running as `Owner`).

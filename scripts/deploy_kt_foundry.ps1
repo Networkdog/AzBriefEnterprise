@@ -9,7 +9,7 @@
       2. Locates the shared Foundry account (aif-az01-stg-cloudwiz-msp-01 in rg-az01-og084902-stg-cloudwiz-msp-ai-01)
          and idempotently creates the AzBrief-dedicated project (proj-az01-stg-cloudwiz-msp-azbrief-01) with zero ACR/capabilityHost.
       3. Inspects Private Link DNS resolution before data-plane calls when publicNetworkAccess is Disabled.
-      4. Discovers or validates the chat/responses model deployment on the shared Foundry account.
+      4. Selects an existing gpt-6-luna deployment unless -ModelDeployment is supplied.
       5. Provisions and verifies all 5 Specialist Prompt Agents via scripts.provision_foundry_agents.
       6. Seeds .azure/<AzdEnvironment>/.env and deploys azbrief-analysis-hosted via scripts/deploy_hosted_agent.ps1.
       7. Prints exact RBAC handoff commands for both the Hosted Agent instance identity and App Service UAMI.
@@ -236,50 +236,33 @@ try {
     }
 
     Write-Step "Resolving model deployment on '$FoundryAccountName'"
-    $deployments = @((Invoke-AzJson cognitiveservices account deployment list -g $FoundryAccountResourceGroup -n $FoundryAccountName -AllowFailure) | Where-Object { $null -ne $_ })
-    $chatDeployments = @(
-        $deployments | Where-Object {
-            $_ -and $_.properties -and $_.properties.model -and
-            ([string]($_.properties.model.name) -notmatch '(?i)(embedding|whisper|tts|dall-e|ada-002|moderation|rerank)') -and
-            ([string]($_.name) -notmatch '(?i)(embedding|whisper|tts|dall-e|rerank)')
-        }
-    )
-
     if ([string]::IsNullOrWhiteSpace($ModelDeployment)) {
-        if (@($chatDeployments).Count -eq 1) {
-            $ModelDeployment = [string]$chatDeployments[0].name
-            Write-Host "    Auto-selected single chat model deployment: $ModelDeployment ($($chatDeployments[0].properties.model.name))"
-        } elseif (@($chatDeployments).Count -gt 1) {
-            $preferred = @(
-                $chatDeployments | Sort-Object {
-                    $mn = [string]$_.properties.model.name
-                    if ($mn -match '(?i)^gpt-5\.4$') { 0 }
-                    elseif ($mn -match '(?i)^gpt-5') { 1 }
-                    elseif ($mn -match '(?i)^gpt-4\.1$') { 2 }
-                    elseif ($mn -match '(?i)^gpt-4\.1') { 3 }
-                    elseif ($mn -match '(?i)^gpt-4o$') { 4 }
-                    else { 10 }
-                }
-            )
+        $defaultModelName = 'gpt-6-luna'
+        $deployments = Invoke-AzJson cognitiveservices account deployment list -g $FoundryAccountResourceGroup -n $FoundryAccountName
+        $chatDeployments = @(
+            $deployments | Where-Object {
+                $_.properties.provisioningState -ieq 'Succeeded' -and $_.sku.name -notmatch 'Batch' -and
+                $_.properties.model.name -notmatch '(embedding|whisper|tts|dall-e|ada-002|moderation|rerank)'
+            }
+        )
+        $preferred = $chatDeployments | Where-Object { $_.properties.model.name -ieq $defaultModelName } |
+            Sort-Object { $_.name -ine $defaultModelName }, name | Select-Object -First 1
+        $ModelDeployment = [string]$preferred.name
+        if ($chatDeployments.Count -gt 1 -and [Environment]::UserInteractive -and (-not $env:CI) -and (-not $env:GITHUB_ACTIONS)) {
             Write-Host "    Available model deployments on '$FoundryAccountName':"
-            foreach ($d in $preferred) {
+            foreach ($d in $chatDeployments) {
                 Write-Host "      - $($d.name) (model=$($d.properties.model.name), version=$($d.properties.model.version), sku=$($d.sku.name), capacity=$($d.sku.capacity))"
             }
-            $defaultPick = [string]$preferred[0].name
-            if ([Environment]::UserInteractive -and (-not $env:CI) -and (-not $env:GITHUB_ACTIONS)) {
-                $picked = (Read-Host "Select model deployment for AzBrief Prompt Agents [default: $defaultPick]").Trim()
-                $ModelDeployment = if ($picked) { $picked } else { $defaultPick }
-            } else {
-                $ModelDeployment = $defaultPick
-                Write-Host "    Selected preferred model deployment: $ModelDeployment"
-            }
-        } else {
-            throw (
-                "No chat/responses model deployments were found on '$FoundryAccountName' (rg '$FoundryAccountResourceGroup'). " +
-                "Deploy a supported chat model (e.g., gpt-4.1, gpt-4o, or gpt-5 family) onto '$FoundryAccountName' in Foundry Portal or pass -ModelDeployment <name> after creating it."
-            )
+            $hint = if ($ModelDeployment) { " [default: $ModelDeployment]" } else { '' }
+            $picked = (Read-Host "Select model deployment for AzBrief Prompt Agents$hint").Trim()
+            if ($picked) { $ModelDeployment = $picked }
         }
+        if (-not $ModelDeployment) {
+            throw "No ready online '$defaultModelName' deployment found on '$FoundryAccountName'. Deploy it first or specify -ModelDeployment <name>."
+        }
+        Write-Host "    Selected model deployment: $ModelDeployment"
     } else {
+        $deployments = Invoke-AzJson cognitiveservices account deployment list -g $FoundryAccountResourceGroup -n $FoundryAccountName -AllowFailure
         $matched = @($deployments | Where-Object { $_ -and $_.name -ieq $ModelDeployment })
         if (@($matched).Count -eq 0) {
             Write-Warning "Model deployment '$ModelDeployment' was not listed under '$FoundryAccountName'; proceeding with explicit name."

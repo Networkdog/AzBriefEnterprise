@@ -1,7 +1,7 @@
 """Provision the specialist Prompt Agents used by the AzBrief Hosted Agent.
 
-One Hosted Agent owns orchestration. Six persisted Prompt Agents provide
-coordination, Resource Graph, Azure MCP, Azure API, report writing, and quality
+One Hosted Agent owns orchestration. Five persisted Prompt Agents provide
+coordination, Resource Graph, Azure API, report writing, and quality
 review expertise. Agent definitions live in the Foundry project's data plane
 and cannot be created by ARM.
 
@@ -21,7 +21,7 @@ Foundry. Hosted execution is ready only when ``--check`` passes.
 Usage:
     python -m scripts.provision_foundry_agents --dry-run
     python -m scripts.provision_foundry_agents
-    python -m scripts.provision_foundry_agents --model gpt-4o --roles resource_graph azure_api
+    python -m scripts.provision_foundry_agents --model my-luna --roles resource_graph azure_api
     python -m scripts.provision_foundry_agents --check
     python -m scripts.provision_foundry_agents --delete
 """
@@ -89,7 +89,7 @@ def resolve_model_profile(role: str, model: Optional[str] = None) -> ModelProfil
     override = (model or "").strip() or (settings.foundry_model_deployment or "").strip()
     if override:
         return ModelProfile(override, manage_reasoning=False)
-    deployment = (settings.foundry_core_model_deployment or "").strip() or "gpt-5-terra"
+    deployment = (settings.foundry_core_model_deployment or "").strip() or "gpt-6-luna"
     return ModelProfile(deployment, settings.foundry_core_reasoning_effort)
 
 

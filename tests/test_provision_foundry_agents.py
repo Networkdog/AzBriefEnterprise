@@ -1,5 +1,8 @@
 """Tests for provisioning the AzBrief specialist Prompt Agent team."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -237,7 +240,7 @@ class TestModelProfiles:
     def test_defaults_use_core_model_with_reasoning(self, role):
         profile = resolve_model_profile(role)
 
-        assert profile.model == "gpt-5-terra"
+        assert profile.model == "gpt-6-luna"
         assert profile.reasoning_effort == "medium"
         assert profile.manage_reasoning
 
@@ -249,6 +252,33 @@ class TestModelProfiles:
         core = resolve_model_profile("report_writer")
 
         assert (core.model, core.reasoning_effort) == ("core-deployment", "high")
+
+    def test_deployment_ignores_local_model_override(self, tmp_path, monkeypatch):
+        (tmp_path / ".env").write_text(
+            "FOUNDRY_MODEL_DEPLOYMENT=old-local-model\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("FOUNDRY_MODEL_DEPLOYMENT")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.provision_foundry_agents",
+                "--dry-run",
+                "--roles",
+                "azure_api",
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "AZBRIEF_SKIP_DOTENV": "1",
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            },
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=60,
+        )
+        assert "azure_api -> gpt-6-luna (reasoning=medium)" in result.stdout
 
     @pytest.mark.parametrize("role", SPECIALIST_AGENT_ROLES)
     def test_single_model_override_and_cli_precedence(self, monkeypatch, role):
@@ -288,8 +318,8 @@ class TestProvision:
 
         assert result.value.code == 0
         output = capsys.readouterr().out
-        assert "report_writer -> gpt-5-terra (reasoning=medium)" in output
-        assert "azure_api -> gpt-5-terra (reasoning=medium)" in output
+        assert "report_writer -> gpt-6-luna (reasoning=medium)" in output
+        assert "azure_api -> gpt-6-luna (reasoning=medium)" in output
 
     def test_new_agents_receive_their_resolved_models_and_reasoning(self, monkeypatch):
         monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", _ENDPOINT)
@@ -303,9 +333,9 @@ class TestProvision:
         )
 
         writer_call, api_call = client.create_version.call_args_list
-        assert writer_call.args[:2] == ("writer", "gpt-5-terra")
+        assert writer_call.args[:2] == ("writer", "gpt-6-luna")
         assert writer_call.kwargs["managed_reasoning"] == {"effort": "medium"}
-        assert api_call.args[:2] == ("api", "gpt-5-terra")
+        assert api_call.args[:2] == ("api", "gpt-6-luna")
         assert api_call.kwargs["managed_reasoning"] == {"effort": "medium"}
         assert api_call.kwargs["managed_text"].as_dict() == (
             build_specialist_text_options("azure_api").as_dict()
@@ -318,15 +348,20 @@ class TestProvision:
 
         output = capsys.readouterr().out
         for role in SPECIALIST_AGENT_ROLES:
-            assert f"{role} -> gpt-5-terra (reasoning=medium)" in output
+            assert f"{role} -> gpt-6-luna (reasoning=medium)" in output
 
-    def test_default_profiles_repair_reasoning_and_are_idempotent(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "old_model,old_reasoning", [("gpt-6-luna", None), ("gpt-4.1", {"effort": "medium"})]
+    )
+    def test_default_profiles_repair_drift_and_are_idempotent(
+        self, monkeypatch, old_model, old_reasoning
+    ):
         monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", _ENDPOINT)
         get_settings.cache_clear()
         current = _agent(
-            "writer", "report_writer", model="gpt-5-terra", reasoning={"effort": "medium"}
+            "writer", "report_writer", model="gpt-6-luna", reasoning={"effort": "medium"}
         )
-        stale = _agent("reviewer", "quality_reviewer", model="gpt-5-terra")
+        stale = _agent("reviewer", "quality_reviewer", model=old_model, reasoning=old_reasoning)
         client = MagicMock()
         client.list_agents.return_value = [current, stale]
         monkeypatch.setattr("scripts.provision_foundry_agents._client", lambda _endpoint: client)
@@ -339,7 +374,7 @@ class TestProvision:
         )
 
         client.create_version.assert_called_once()
-        assert client.create_version.call_args.args[:2] == ("reviewer", "gpt-5-terra")
+        assert client.create_version.call_args.args[:2] == ("reviewer", "gpt-6-luna")
         assert client.create_version.call_args.kwargs["managed_reasoning"] == {"effort": "medium"}
 
     def test_without_endpoint_it_refuses(self, monkeypatch, capsys):
@@ -550,13 +585,13 @@ class TestFoundryAdminClient:
 
         client.create_version(
             "azbrief-resource-graph",
-            "gpt-5-terra",
+            "gpt-6-luna",
             "instructions",
             previous_definition=previous,
         )
 
         definition = project.agents.create_version.call_args.kwargs["definition"]
-        assert definition.model == "gpt-5-terra"
+        assert definition.model == "gpt-6-luna"
         assert definition.temperature is None
         assert definition.top_p is None
         assert definition.reasoning is None
@@ -780,11 +815,11 @@ class TestValidateRoster:
     @pytest.mark.parametrize(
         ("model", "reasoning", "temperature", "expected"),
         [
-            ("gpt-5-terra", {"effort": "medium"}, None, 0),
+            ("gpt-6-luna", {"effort": "medium"}, None, 0),
             ("gpt-4o", {"effort": "medium"}, None, 1),
-            ("gpt-5-terra", None, None, 1),
-            ("gpt-5-terra", {"effort": "high"}, None, 1),
-            ("gpt-5-terra", {"effort": "medium"}, 0.2, 1),
+            ("gpt-6-luna", None, None, 1),
+            ("gpt-6-luna", {"effort": "high"}, None, 1),
+            ("gpt-6-luna", {"effort": "medium"}, 0.2, 1),
         ],
     )
     def test_checks_model_and_reasoning_policy(

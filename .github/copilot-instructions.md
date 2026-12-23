@@ -500,7 +500,12 @@ The ARM template outputs the five specialist Agent names but cannot create the A
 live in the project's data plane. Hosted execution stays unavailable until role-scoped
 FunctionTools, managed MCP tools, strict evidence schemas, and instructions pass the read-only
 roster check.
-`scripts/provision_foundry_agents.py` closes that gap:
+`scripts/provision_foundry_agents.py` closes that gap. All five roles default to the
+`gpt-6-luna` deployment with `medium` reasoning. Use `FOUNDRY_CORE_MODEL_DEPLOYMENT` for
+an alias that keeps managed reasoning. `--model` takes precedence over `FOUNDRY_MODEL_DEPLOYMENT`;
+either overrides the core profile and leaves reasoning unmanaged. Deployment scripts set
+`AZBRIEF_SKIP_DOTENV=1` to bypass both dotenv and Pydantic's local `.env` source.
+Re-provision and check with the same settings to switch existing Prompt Agent versions.
 
 ```bash
 python -m scripts.provision_foundry_agents --dry-run   # print instructions, no project needed
@@ -534,7 +539,7 @@ Copy `.env.example` to `.env` and fill in:
 - `FOUNDRY_AZURE_API_AGENT_NAME` (required)
 - `FOUNDRY_REPORT_WRITER_AGENT_NAME` (required)
 - `FOUNDRY_QUALITY_REVIEWER_AGENT_NAME` (required)
-- `FOUNDRY_MODEL_DEPLOYMENT` (provisioning only)
+- `FOUNDRY_MODEL_DEPLOYMENT` (optional provisioning override)
 - `AZURE_SUBSCRIPTION_ID` (optional — omit for tenant-wide query)
 
 ---

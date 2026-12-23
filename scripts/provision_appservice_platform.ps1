@@ -40,7 +40,7 @@ param(
 
     [string]$FoundryProjectName = "proj-default",
 
-    [string]$FoundryModelDeploymentName = "gpt-4o",
+    [string]$FoundryModelDeploymentName = "gpt-6-luna",
 
     [string]$WebAppName = "",
 
