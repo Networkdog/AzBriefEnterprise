@@ -49,10 +49,9 @@ jobs:
         env:
           AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000000"
           AZBRIEF_SKIP_DOTENV: "1"
-          AZBRIEF_VERBOSE: "false"
           OTEL_SDK_DISABLED: "true"
         run: |
-          python -c "import src, src.main, src.scheduler, src.hosted_agent"
+          python -c "import src, src.main, src.scheduler"
           pytest tests/ -o "addopts=" -x -q
 
       - name: Build vendored App Service ZIP (code + Linux wheels + WebJob)
@@ -148,7 +147,7 @@ jobs:
           ' "$SITE_JSON" "$WEB_CFG_JSON")
 
           if [ "$PNA" = "Disabled" ]; then
-            echo "::error::App Service '${AZURE_WEBAPP_NAME}' has publicNetworkAccess=Disabled (PrivateOnly). Use a VNet-connected self-hosted runner or deploy via scripts/deploy_appservice.ps1 from an approved VNet host."
+            echo "::error::App Service '${AZURE_WEBAPP_NAME}' has publicNetworkAccess=Disabled (PrivateOnly). Use a VNet-connected self-hosted runner or run infra/appservice/Deploy-AppService.ps1 from an approved VNet host."
             exit 1
           fi
           if [ -z "$HOST" ]; then

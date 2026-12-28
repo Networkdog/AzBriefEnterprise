@@ -11,6 +11,4 @@ cd /home/site/wwwroot
 # vendored wheels.
 export PYTHONPATH="/home/site/wwwroot/.python_packages/lib/site-packages:/home/site/wwwroot${PYTHONPATH:+:$PYTHONPATH}"
 
-export AZBRIEF_RUNTIME="scheduler-webjob"
-
 exec python -m src.scheduler

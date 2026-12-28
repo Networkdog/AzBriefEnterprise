@@ -1,63 +1,70 @@
-# Network Requirements (KT App Service Topology)
+# 네트워크 요구사항
 
-**AzBrief Enterprise — KT 공용 App Service Plan · VNet Integration · Selected VNet/IP 네트워크 요구사항**
+[프로젝트 README](../README.ko.md) > [`infra`](README.md) > 네트워크 요구사항
 
-[프로젝트 README](../README.md) · [인프라 색인](README.md) · [`infra/appservice`](appservice/README.md) · [고객 배포 가이드](CUSTOMER_DEPLOYMENT.md)
+웹 앱과 WebJob은 App Service 사이트 하나에서 돕니다. 모든 연결이 이 사이트에서 시작하므로 방화벽 규칙의
+출발지도 하나입니다.
 
-## 1. 토폴로지 요약
+## 1. 아웃바운드 경로
 
-AzBrief Enterprise 제어면은 **공용 Linux App Service Plan**에 배포되는 App Service 웹앱(`app,linux`)과
-동일 사이트 내부의 **Triggered WebJob**(`azbrief-digest-dispatcher`)으로 동작합니다.
+| 설정 | 사설 주소로 가는 트래픽 | 인터넷 트래픽 |
+|---|---|---|
+| VNet 통합, `vnetRouteAllEnabled: false`(KT 기본값) | VNet 통합 서브넷 | App Service의 아웃바운드 IP |
+| VNet 통합, `vnetRouteAllEnabled: true` | VNet 통합 서브넷 | VNet의 UDR, 방화벽, NAT Gateway |
+| VNet 통합 없음 | 연결할 수 없음 | App Service의 아웃바운드 IP |
 
-- **아웃바운드 (VNet Integration + Route All)**: 미리 생성된 `Microsoft.Web/serverFarms` 위임 서브넷(`virtualNetworkSubnetResourceId`)에 연결하고 `vnetRouteAllEnabled = true`(`routeAllOutboundTraffic = true`)를 활성화합니다. 따라서 공용 Storage Account·Key Vault·Microsoft Foundry의 **Private Endpoint(사설 IP)** 통신과 Azure Update RSS·Microsoft Learn **인터넷 아웃바운드**가 모두 연결된 VNet의 라우팅(UDR/방화벽/NAT Gateway) 및 DNS를 따릅니다.
-- **인바운드 (Selected VNet & IP)**: `inboundAccessMode = "SelectedNetworks"`(기본값)는 `publicNetworkAccess = "Enabled"` 및 `ipSecurityRestrictionsDefaultAction = "Deny"`를 설정합니다. `allowedSubnetResourceIds`(`Microsoft.Web` 서비스 엔드포인트가 활성화된 서브넷)와 `allowedIpRanges`(승인된 IPv4/IPv6 CIDR)만 접근할 수 있으며 그 외 모든 인바운드는 거부됩니다. `scmUseMainIpRestrictions = true`일 때 Kudu 배포 엔드포인트(`*.scm.azurewebsites.net`)에도 동일 규칙이 적용됩니다.
-- **분석 런타임**: 실제 LangGraph 분석과 6개 전문가 Prompt Agent 실행은 Microsoft Foundry **Hosted Agent**(`azbrief-analysis-hosted`)에서 수행됩니다.
+## 2. 서브넷
 
-## 2. 서브넷 요구사항 (사전 준비)
+| 용도 | 설정 | 조건 |
+|---|---|---|
+| 아웃바운드 VNet 통합 | `vnetIntegrationSubnetId` | `Microsoft.Web/serverFarms` 위임, `/28` 이상(KT는 `/27`), 다른 리소스와 함께 쓸 수 없음 |
+| Private Endpoint | `privateEndpointSubnetId` | 위임 없음 |
 
-AzBrief Bicep 템플릿은 고객 VNet이나 서브넷을 생성·수정하지 않습니다. 플랫폼/네트워크 담당자가 아래 서브넷을 미리 준비합니다.
+## 3. Private Endpoint로 연결하는 서비스
 
-| 역할 | 파라미터 | 위임 / 서비스 엔드포인트 | 비고 |
-|---|---|---|---|
-| **App Service 아웃바운드 통합 서브넷** | `virtualNetworkSubnetResourceId` | 위임: `Microsoft.Web/serverFarms` 필수 | 공용 App Service Plan의 지역 VNet 통합 서브넷. 인바운드 클라이언트 서브넷으로 겸용 불가 |
-| **인바운드 허용 클라이언트 서브넷** | `allowedSubnetResourceIds` | 서비스 엔드포인트: `Microsoft.Web` 필수 | 관리자 프록시/점프 호스트/연동 워크로드 서브넷 |
-| **Private Endpoint 서브넷** | (공용 리소스 보유 측) | 위임 없음 (`privateEndpointNetworkPolicies: Disabled`) | 공용 Storage Blob, Key Vault, Foundry Private Endpoint 배치 |
-| **Foundry 네트워크 주입 서브넷** | (Foundry 보유 측) | Foundry 구성 기준 | Hosted Agent 및 프로젝트 데이터 프록시 경로 |
+앱이 쓰는 이름만 적었습니다. VNet 통합 서브넷에서 이 이름을 조회하면 사설 IP가 나와야 합니다.
 
-## 3. 사설 연결 (Private Endpoints & Private DNS)
+| 서비스 | 이름 | Private DNS 영역 |
+|---|---|---|
+| Blob Storage | `<storage>.blob.core.windows.net` | `privatelink.blob.core.windows.net` |
+| Microsoft Foundry | `<account>.services.ai.azure.com` | `privatelink.services.ai.azure.com` |
+| Key Vault(쓸 때만) | `<vault>.vault.azure.net` | `privatelink.vaultcore.azure.net` |
+| 앱 접속(인바운드) | `<app>.azurewebsites.net`, `<app>.scm.azurewebsites.net` | `privatelink.azurewebsites.net` |
 
-App Service VNet 통합 서브넷(출발지 **A**)과 Foundry 런타임(출발지 **B**)에서 아래 서비스 FQDN이 Private DNS를 통해 사설 IP(TCP 443)로 해석되어야 합니다.
+영역 이름은 [Private Endpoint의 DNS 구성](https://learn.microsoft.com/azure/private-link/private-endpoint-dns)을
+따릅니다. 배포 스크립트는 영역이 같은 VNet에 연결되어 있으면 레코드를 등록합니다. 허브 구독의 영역을 Azure Policy로
+관리하는 KT 환경에서는 정책이 등록합니다.
 
-| 대상 리소스 | FQDN | Private DNS Zone | 호출 주체 및 용도 |
-|---|---|---|---|
-| **공용 Storage Account (Blob)** | `<storage>.blob.core.windows.net` | `privatelink.blob.core.windows.net` | **A**: 단일 private `azbrief` 컨테이너(`state/*` 체크포인트·설정·스케줄 lease, `entries/*` 불변 분석 원본) |
-| **공용 Key Vault** | `<vault>.vault.azure.net` | `privatelink.vaultcore.azure.net` | **A**: App Service 플랫폼의 `@Microsoft.KeyVault(...)` 비밀 참조 해결 |
-| **Microsoft Foundry** | `<foundry>.services.ai.azure.com`, `<foundry>.openai.azure.com`, `<foundry>.cognitiveservices.azure.com` | `privatelink.services.ai.azure.com`, `privatelink.openai.azure.com`, `privatelink.cognitiveservices.azure.com` | **A → Foundry**: Hosted Agent Responses 호출 / **B**: Prompt Agent 및 모델 호출 |
+## 4. 인터넷 주소 (TCP 443)
 
-- 커스텀 DNS 포워더/방화벽 DNS 프록시를 사용하는 경우 `customDnsServers`(최대 2개 IP)에 지정하고 UDP/TCP 53 통신을 허용합니다. VNet 기본 Azure DNS(`168.63.129.16`)를 사용하는 경우 Private DNS Zone이 해당 VNet에 링크되어 있어야 합니다.
+| 주소 | 용도 | 막혔을 때 |
+|---|---|---|
+| `management.azure.com` | Resource Graph, ARM 조회 | 우리 환경을 조사하지 못합니다 |
+| `www.microsoft.com` | Azure Updates 피드와 공지 원문 | 실행할 수 없습니다 |
+| `learn.microsoft.com` | 기술 문서, Microsoft Learn MCP 검색 | 해설의 근거가 크게 줄어듭니다 |
+| `azure.microsoft.com`, `aka.ms`, `go.microsoft.com`, `techcommunity.microsoft.com`, `devblogs.microsoft.com`, `developer.microsoft.com`, `dotnet.microsoft.com`, `blog.fabric.microsoft.com`, `community.fabric.microsoft.com`, `azure.github.io`, `microsoft.github.io`, `github.com`, `code.visualstudio.com`, `docs.databricks.com`, `www.postgresql.org` | 공지와 문서가 링크하는 페이지 | 그 페이지만 빼고 씁니다 |
+| `graph.microsoft.com` | 메일 발송(Logic App을 쓰지 않을 때) | 메일을 보내지 못합니다 |
+| 메일 Logic App의 호스트 | 메일 발송(Logic App을 쓸 때) | 메일을 보내지 못합니다 |
+| `login.microsoftonline.com` | `authProvider: entra` 로그인 | 로그인하지 못합니다 |
+| `*.in.applicationinsights.azure.com` | `OTEL_ENABLED=true`일 때 추적과 오류 전송 | 원격 분석이 빠집니다 |
 
-## 4. 인터넷 아웃바운드 방화벽 규칙 (TCP 443)
+관리 ID 토큰은 App Service 안의 엔드포인트에서 받으므로 별도 규칙이 필요 없습니다. Python 패키지는 배포 파일에 들어
+있어 `pypi.org`도 열지 않습니다.
 
-`vnetRouteAllEnabled = true`로 인해 App Service 웹앱/WebJob(출발지 **A**)의 외부 HTTPS 호출도 VNet 방화벽/NAT 경로로 나갑니다.
+## 5. 인바운드
 
-### 4.1 필수 아웃바운드
+| 설정 | 접근 |
+|---|---|
+| `webAppPublicNetworkAccess: Disabled` | Private Endpoint로만 접속 |
+| `webAppPublicNetworkAccess: Enabled`, `allowedIpCidrs` 지정 | 지정한 공인 IP만 허용하고 나머지는 거부. Kudu(SCM)에도 같은 규칙을 적용 |
 
-| 출발지 | 목적지 FQDN | 포트 | 목적 |
-|---|---|---|---|
-| **A, B** | `login.microsoftonline.com`, `*.login.microsoftonline.com`, `*.login.microsoft.com`, `*.identity.azure.net` | TCP 443 | Managed Identity Entra 토큰 발급 및 Easy Auth OIDC 메타데이터 검증 |
-| **B** | `management.azure.com` | TCP 443 | **B**: Resource Graph, Policy, Health, Advisor, Cost, Billing 읽기 전용 조회 |
-| **A** | `www.microsoft.com` | TCP 443 | `/releasecommunications/api/v2/azure/...` Azure Update RSS 및 상세 수집 |
-| **B** | `learn.microsoft.com` | TCP 443 | 공식 기술 문서 검색·본문 조회 및 Microsoft Learn MCP(`/api/mcp`) |
+`allowedIpCidrs`가 비어 있으면 누구나 접속할 수 있으므로 `Enabled`와 함께 쓸 때는 반드시 지정하십시오.
 
-### 4.2 선택 기능별 아웃바운드
+## 6. 배포하는 PC
 
-| 출발지 | 목적지 FQDN | 포트 | 조건 |
-|---|---|---|---|
-| **B** | `azure.microsoft.com`, `techcommunity.microsoft.com`, `devblogs.microsoft.com`, `github.com`, `aka.ms` | TCP 443 | 공지 원문 링크 및 추가 기술 문서 본문 추적 시 |
-| **A, B** | 설정된 Application Insights 고정 FQDN (`*.in.applicationinsights.azure.com`) | TCP 443 | OpenTelemetry(`OTEL_ENABLED=true`) 또는 Application Insights 오류 원격 분석 구성 시 |
-| **A** | `graph.microsoft.com` | TCP 443 | `enableMail=true`(`MAIL_ENABLED=true`)로 웹앱/WebJob 관리 ID가 Microsoft Graph `sendMail`을 직접 호출할 때 (SMTP 25/587 및 별도 Logic App 불필요) |
+`management.azure.com`, `login.microsoftonline.com`, `<app>.scm.azurewebsites.net`에 TCP 443으로 연결할 수 있어야
+합니다. Foundry에 직접 연결할 필요는 없습니다. 에이전트는 앱이 게시합니다.
 
-## 5. 배포 호스트 요구사항
+## 7. 연결 확인
 
-- 배포 호스트(사내 관리 VM 또는 승인된 배포 러너)는 `management.azure.com`, `login.microsoftonline.com`, 대상 웹앱의 `https://<webapp>.scm.azurewebsites.net`(Kudu OneDeploy ZIP 업로드), `https://<webapp>.azurewebsites.net/health`, 그리고 Agent 게시 시 Foundry 프로젝트 엔드포인트(`https://<foundry>.services.ai.azure.com`)에 TCP 443으로 접근할 수 있어야 합니다.
-- App Service 패키지는 배포 호스트(또는 CI)에서 Linux용 Python 휠을 `.python_packages/lib/site-packages`에 미리 vendoring하므로 **App Service 런타임 서브넷(A)에는 `pypi.org`나 `files.pythonhosted.org`를 개방할 필요가 없습니다.**
+`/admin`에서 **Run diagnostics**를 실행합니다. DNS, 방화벽, 권한 문제를 서비스별로 구분해 보여 줍니다.

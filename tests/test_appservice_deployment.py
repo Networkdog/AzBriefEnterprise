@@ -1,4 +1,4 @@
-"""Static contract tests for the App Service topology: package, WebJob, Bicep, deploy script, Logic App."""
+"""Static contract tests of the App Service topology: package, WebJob, Bicep, and customer kit."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -18,8 +19,7 @@ from src.config import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
 BICEP = ROOT / "infra" / "appservice" / "main.bicep"
-PARAMETERS_EXAMPLE = ROOT / "infra" / "appservice" / "main.parameters.example.json"
-DEPLOY_SCRIPT = ROOT / "scripts" / "deploy_appservice.ps1"
+KIT = ROOT / "infra" / "appservice"
 WEBJOB_DIR = ROOT / "appservice" / "webjobs" / "triggered" / "azbrief-digest-dispatcher"
 JOB_ARCHIVE_DIR = "App_Data/jobs/triggered/azbrief-digest-dispatcher"
 
@@ -119,12 +119,6 @@ class TestWebJob:
         # One worker: run store and rate limiter live in process memory.
         assert "--workers" not in script
 
-    def test_scheduler_identifies_itself_as_a_webjob(self):
-        source = _text(ROOT / "src" / "scheduler.py")
-
-        assert '"scheduler-webjob"' in source
-        assert "Container Apps Job" not in source
-
 
 class TestBicep:
     @staticmethod
@@ -162,9 +156,7 @@ class TestBicep:
         assert "API_KEY" in main
         assert "MAIL_LOGIC_APP_URL" in main
         outputs = main[main.index("\noutput ") :]
-        assert not re.search(
-            r"= (apiKey|adminPassword|entraClientSecret)\s*$", outputs, re.M
-        )
+        assert not re.search(r"= (apiKey|adminPassword|entraClientSecret)\s*$", outputs, re.M)
 
     def test_easy_auth_requires_sign_in_except_for_health_and_api_key_paths(self, main):
         assert "requireAuthentication: true" in main
@@ -205,7 +197,6 @@ class TestBicep:
             "WEBSITE_SKIP_RUNNING_KUDUAGENT",
             "PYTHONUNBUFFERED",
             "MICROSOFT_PROVIDER_AUTHENTICATION_SECRET",
-            "AZBRIEF_VERBOSE",
             "TRUST_PROXY_HEADERS",
             "SCHEDULE_DISPATCH_ENABLED",  # read by src.scheduler from the environment
         }
@@ -225,17 +216,28 @@ class TestBicep:
         assert not unknown, f"Bicep sets application settings Settings does not read: {unknown}"
         assert {"API_KEY", "CHECKPOINT_BLOB_URL", "MAIL_ENABLED", "AUTH_PROVIDER"} <= names
 
-    def test_roles_are_scoped_to_the_resources_that_need_them(self):
-        storage = _text(ROOT / "infra/appservice/modules/shared-storage.bicep")
-        keyvault = _text(ROOT / "infra/appservice/modules/shared-keyvault.bicep")
-        foundry = _text(ROOT / "infra/appservice/modules/shared-foundry.bicep")
+    def test_a_storage_account_closed_to_the_internet_gets_a_private_endpoint(self, main):
+        closed = "enablePrivateNetworking && !empty(effectivePeSubnetId) ? 'Disabled' : 'Enabled'"
+        assert closed in main.split("resource storage ")[1].split("\nresource ")[0]
+        assert (
+            "var shouldCreateStoragePe = hasPeSubnet && "
+            "(createStorage ? enablePrivateNetworking : createStoragePrivateEndpoint)" in main
+        )
+        assert "storageAccountId: createStorage ? storage!.id : existingStorageAccountId" in main
 
-        assert "scope: appContainer" in storage
-        assert "ba92f5b4-2d11-453d-a403-e96b0029c9fe" in storage
+    def test_roles_are_scoped_to_the_resources_that_need_them(self):
+        storage = _text(KIT / "storage-setup.bicep")
+        keyvault = _text(KIT / "keyvault-setup.bicep")
+
+        assert "ba92f5b4-2d11-453d-a403-e96b0029c9fe" in storage  # Blob Data Contributor
         assert "b7e6dc6d-f1e8-4753-8033-0f276bb0955b" not in storage  # no Blob Data Owner
         assert "4633458b-17de-408a-b874-0445c86b69e6" in keyvault  # Secrets User, not Officer
         assert "b86a8fe4-44ce-4948-aee5-eccb2c155cd7" not in keyvault
-        assert "53ca6127-db72-4b80-b1b0-d745d6d5456d" in foundry
+
+    def test_every_readable_subscription_is_inspected_unless_some_are_named(self, main):
+        assert "param targetSubscriptionIds string = ''" in main
+        assert "'AZBRIEF_SUBSCRIPTION_IDS', value: targetSubscriptionIds" in main
+        assert "AZURE_SUBSCRIPTION_ID" not in main
 
     def test_key_vault_secrets_are_written_only_when_a_value_is_supplied(self):
         keyvault = _text(ROOT / "infra/appservice/keyvault-setup.bicep")
@@ -280,53 +282,10 @@ class TestBicep:
         bicep_text = _text(BICEP)
         assert "umi-" in bicep_text
         assert "param mailLogicAppSecretName string = ''" in bicep_text
-        assert "var shouldCreateKvPe = hasKeyVault && (createKeyVault || createKeyVaultPrivateEndpoint) && hasPeSubnet" in bicep_text
-
-        kt_foundry_script = _text(ROOT / "scripts" / "deploy_kt_foundry.ps1")
-        assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in kt_foundry_script
-        assert "aif-az01-stg-cloudwiz-msp-01" in kt_foundry_script
-        assert "proj-az01-stg-cloudwiz-msp-azbrief-01" in kt_foundry_script
-        assert "FOUNDRY_MODEL_DEPLOYMENT" in kt_foundry_script
-        assert "AZURE_DEV_USER_AGENT" not in kt_foundry_script
-
-        recreate_script = _text(ROOT / "scripts" / "recreate_kt_foundry.ps1")
-        kit_recreate_script = _text(ROOT / "infra" / "appservice" / "Recreate-KtFoundry.ps1")
-        assert recreate_script == kit_recreate_script
-        assert "85917d52-02ad-493b-a2f7-d6180b0750aa" in recreate_script
-        assert "aif-az01-stg-cloudwiz-msp-01" in recreate_script
-        assert "vnet-az01-og084902-cloudwiz-msp-01" in recreate_script
-        assert "sbn-az01-og084902-cloudwiz-msp-foundry-01" in recreate_script
-        assert "Microsoft.App/environments" in recreate_script
-        assert "/27" in recreate_script
-        assert "cognitiveservices account purge" in recreate_script
-        assert "deletedAccounts" in recreate_script
-        assert "virtualNetworkLinks" in recreate_script
-        assert "Ensure-FoundrySelectedNetworksAndIps" in recreate_script
-        assert "foundry-prompt-agents.json" in recreate_script
-        assert "azbrief-hosted-source.pkg" in recreate_script
-        assert "version  = '2.0.0'" in recreate_script
-        assert "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME" in recreate_script
-        assert "AZURE_DEV_USER_AGENT" not in recreate_script
-        assert "Microsoft.Authorization/roleAssignments" not in recreate_script
-        assert (ROOT / "infra" / "appservice" / "foundry-prompt-agents.json").is_file()
-        put_fn_match = re.search(
-            r"function Put-CleanCapabilityHostAndWait.*?\n\}",
-            recreate_script,
-            flags=re.DOTALL,
+        assert (
+            "var shouldCreateKvPe = hasKeyVault && (createKeyVault || createKeyVaultPrivateEndpoint) && hasPeSubnet"
+            in bicep_text
         )
-        assert put_fn_match is not None
-        put_fn_body = "\n".join(
-            line
-            for line in put_fn_match.group(0).splitlines()
-            if not line.strip().startswith("#")
-        )
-        assert "capabilityHostKind = 'Agents'" in put_fn_body
-        for forbidden_byo in (
-            "threadStorageConnections",
-            "storageConnections",
-            "vectorStoreConnections",
-        ):
-            assert forbidden_byo not in put_fn_body
 
         mail_cfg = json.loads(
             _text(ROOT / "logicapp" / "infra" / "deploy.mail-logicapp.example.json")
@@ -339,9 +298,6 @@ class TestBicep:
         assert mail_cfg["keyVault"] == ""
         assert "asp-az01-stg-cloudwiz-msp-logic-01" in mail_cfg["existingWorkflowPlanId"]
         assert "staz01stgcloudwizmsprt01" in mail_cfg["storageAccount"]
-
-    def test_redundant_azure_mcp_artifact_is_absent(self):
-        assert not (ROOT / "infra" / "appservice" / "azure-mcp-server.bicep").exists()
 
     @pytest.mark.skipif(shutil.which("bicep") is None, reason="bicep CLI is not installed")
     def test_main_and_logicapp_templates_compile_and_match_tracked_json(self, tmp_path):
@@ -357,10 +313,9 @@ class TestBicep:
         assert result.returncode == 0, result.stderr
         fresh = json.loads(_text(compiled))
         fresh.get("metadata", {}).pop("_generator", None)
-        for tracked_name in ("azuredeploy.json", "main.json"):
-            tracked = json.loads(_text(ROOT / "infra" / "appservice" / tracked_name))
-            tracked.get("metadata", {}).pop("_generator", None)
-            assert tracked == fresh, tracked_name
+        tracked = json.loads(_text(ROOT / "infra" / "appservice" / "azuredeploy.json"))
+        tracked.get("metadata", {}).pop("_generator", None)
+        assert tracked == fresh
 
         logic_bicep = ROOT / "logicapp" / "infra" / "main.bicep"
         logic_out = tmp_path / "logic-azuredeploy.json"
@@ -373,189 +328,109 @@ class TestBicep:
         assert logic_res.returncode == 0, logic_res.stderr
 
 
-class TestDeployScript:
-    @staticmethod
-    @pytest.fixture(scope="class")
-    def script() -> str:
-        return _text(DEPLOY_SCRIPT)
+class TestCustomerKit:
+    @pytest.mark.parametrize(
+        ("script", "pattern"),
+        [
+            ("Deploy-AppService.ps1", r"^      (\w+)\s+= @\{ value = "),
+            ("deploy-appservice.sh", r'^        "(\w+)": \{"value": '),
+        ],
+    )
+    def test_the_deployers_pass_only_parameters_the_template_declares(self, script, pattern):
+        declared = set(re.findall(r"^param (\w+) ", _text(BICEP), re.M))
+        passed = set(re.findall(pattern, _text(KIT / script), re.M))
+        assert {"webAppName", "foundryEndpoint", "foundryModelDeployment"} <= passed
+        assert passed <= declared, passed - declared
 
-    def test_script_has_no_syntax_errors(self):
-        pwsh = shutil.which("pwsh")
-        if pwsh is None:
-            pytest.skip("PowerShell 7 is not installed")
+    def test_bash_reads_the_example_configuration(self):
+        script = _text(KIT / "deploy-appservice.sh")
+        reader = re.search(
+            r"""eval "\$\("\$PY_HELPER" - "\$CONFIG_FILE" <<'PY'\n(.*?)^PY$""", script, re.S | re.M
+        ).group(1)
+        example = KIT / "deploy.config.example.json"
+        result = subprocess.run(
+            [sys.executable, "-", str(example)],
+            input=reader,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stderr
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        expected = json.loads(_text(example))
+        assert values["CFG_NAME"] == expected["webAppName"]
+        assert values["CFG_ALLOWED_IPS"] == "211.47.20.25/32,211.47.20.26/32"
+        assert values["CFG_FD_MODEL"] == expected["foundryModelDeployment"]
+        assert values["CFG_ENABLE_MAIL"] == "true"
+
+    def test_bash_arguments_reach_the_parameter_they_belong_to(self, tmp_path):
+        script = _text(KIT / "deploy-appservice.sh")
+        call, body = re.search(
+            r"""^"\$PY_HELPER" - ("\$PARAM_FILE".*?) <<'PY'\n(import json, sys\na = .*?)^PY$""",
+            script,
+            re.S | re.M,
+        ).groups()
+        names = re.findall(r'"(\$\(.*?\)|\$\{[^}]+\}|\$\w+)"', call.replace("\\\n", " "))
+        target = tmp_path / "parameters.json"
+        values = [re.sub(r"^\$\{?(\w+).*", r"\1", name) for name in names]
+        values[:4] = [str(target), "{}", "{}", "[]"]
+        subprocess.run([sys.executable, "-", *values], input=body, text=True, check=True)
+
+        parameters = json.loads(_text(target))["parameters"]
+        for name, variable in {
+            "webAppName": "NAME",
+            "operatorObjectIds": "OPERATOR_OBJECT_IDS",
+            "foundryEndpoint": "FOUNDRY_ENDPOINT",
+            "foundryModelDeployment": "FOUNDRY_MODEL_DEPLOYMENT",
+            "scheduleCronExpression": "SCHEDULE_CRON",
+            "mailLogicAppSecretName": "MAIL_LOGIC_SECRET",
+            "vaultPrivateDnsZoneId": "VAULT_DNS_ID",
+            "managedIdentityName": "MANAGED_IDENTITY_NAME",
+            "dedicatedKeyVaultName": "DEDICATED_KV_NAME",
+        }.items():
+            assert parameters[name]["value"] == variable, name
+        assert parameters["tags"]["value"]["Application"] == "APP_SLUG"
+
+    @pytest.mark.parametrize(
+        ("script", "guard"),
+        [
+            ("Deploy-AppService.ps1", "if ($doRoleAssignments) {"),
+            ("deploy-appservice.sh", 'if [ "$DO_RBAC" = "true" ]; then'),
+        ],
+    )
+    def test_roles_are_assigned_only_on_request_and_otherwise_listed(self, script, guard):
+        text = _text(KIT / script)
+        before, create, after = text.partition("role assignment create --assignee-object-id")
+        assert create and "role assignment create" not in after
+        assert guard in before[-1_500:]
+        assert "cognitiveservices account deployment create" in text
+        assert "the app publishes and calls its own agents" in text
+        assert "acdd72a7-3385-48ef-bd42-f606fba81ae7" in text  # Reader
+        assert "53ca6127-db72-4b80-b1b0-d745d6d5456d" in text  # Foundry User
+
+    @pytest.mark.parametrize("builder", ["Build-Package.ps1", "build-package.sh"])
+    def test_every_file_of_the_kit_exists(self, builder):
+        text = _text(KIT / builder)
+        listed = set(re.findall(r"""['"]([\w.-]+\.(?:ps1|sh|json|bicep|md))['"],?$""", text, re.M))
+        assert {"Deploy-AppService.ps1", "azuredeploy.json", "CUSTOMER_DEPLOY_KO.md"} <= listed
+        for name in listed:
+            assert (KIT / name).is_file(), name
+
+    @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is not installed")
+    def test_powershell_scripts_parse(self):
+        scripts = [*KIT.glob("*.ps1"), *(ROOT / "scripts").glob("*.ps1")]
         command = (
-            "$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("
-            f"'{DEPLOY_SCRIPT}',[ref]$null,[ref]$e);if($e){{$e|%{{$_.Message}};exit 1}}"
+            "$failed=$false;foreach($f in $args){$e=$null;"
+            "[void][System.Management.Automation.Language.Parser]::ParseFile($f,[ref]$null,[ref]$e);"
+            'if($e){$failed=$true;"$f $($e[0].Message)"}};if($failed){exit 1}'
         )
         result = subprocess.run(
-            [pwsh, "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=60
+            ["pwsh", "-NoProfile", "-CommandWithArgs", command, *map(str, scripts)],
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
-
         assert result.returncode == 0, result.stdout + result.stderr
-
-    def test_it_runs_the_whole_pipeline_in_order(self, script):
-        order = [
-            '"deployment", "group", "create"',
-            "package_appservice",
-            '"webapp", "deploy"',
-            "triggeredwebjobs",
-        ]
-        positions = [script.index(token) for token in order]
-
-        assert positions == sorted(positions)
-        assert "#requires -Version 7.0" in script
-        assert "main.bicep" in script
-        assert "azure-mcp-server.bicep" not in script
-
-    def test_secrets_travel_in_a_temporary_file_that_is_always_removed(self, script):
-        assert "Write-SecretParametersFile" in script
-        assert "finally" in script and "Remove-Item -LiteralPath $secretsFile" in script
-        assert "Write-Host $secretOverrides" not in script
-        assert 'Write-Host "$($secretOverrides' not in script
-
-    def test_the_api_key_is_never_printed(self, script):
-        for line in script.splitlines():
-            if "Write-Host" in line:
-                assert 'secretOverrides["apiKey"]' not in line, line
-                assert "$($secretOverrides" not in line, line
-
-    def test_a_shared_secret_is_kept_unless_rotation_is_requested(self, script):
-        assert "-RotateApiKey" in script or "$RotateApiKey" in script
-        assert "Test-ArmResource" in script
-
-    def test_verification_checks_health_webjob_and_auth_boundaries(self, script):
-        assert "/health" in script
-        assert "/api/analyze" in script
-        assert "/admin" in script
-        assert "-MaximumRedirection 0" in script
-        # PowerShell 7 throws on an unfollowed 302, which an Easy Auth protected /admin returns.
-        assert "Get-ProbeStatus" in script
-
-    def test_python_steps_ignore_a_developer_dotenv(self, script):
-        hosted = _text(ROOT / "scripts" / "deploy_hosted_agent.ps1")
-
-        assert '$env:AZBRIEF_SKIP_DOTENV = "1"' in script
-        assert '$env:AZBRIEF_SKIP_DOTENV = "1"' in hosted
-        assert "AZBRIEF_SKIP_DOTENV" in _text(ROOT / "src" / "config.py")
-
-    def test_hosted_deploy_script_parses_and_stages_dirty_worktree_safely(self, script):
-        hosted_path = ROOT / "scripts" / "deploy_hosted_agent.ps1"
-        hosted = _text(hosted_path)
-        pwsh = shutil.which("pwsh")
-        if pwsh is not None:
-            command = (
-                "$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("
-                f"'{hosted_path}',[ref]$null,[ref]$e);if($e){{$e|%{{$_.Message}};exit 1}}"
-            )
-            result = subprocess.run(
-                [pwsh, "-NoProfile", "-Command", command],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            assert result.returncode == 0, result.stdout + result.stderr
-
-        assert '"--others", "--exclude-standard"' in hosted
-        assert "Test-Path -LiteralPath (Join-Path $repoRoot $_) -PathType Leaf" in hosted
-        assert "AllowDirtyHostedRuntime" in script
-
-    def test_it_does_not_reference_the_retired_container_apps_or_acs_flow(self, script):
-        for forbidden in ("containerapp", "az acr", "Communication"):
-            assert forbidden.lower() not in script.lower(), forbidden
-
-
-class TestPreflightValidator:
-    @staticmethod
-    def _valid_params() -> dict:
-        sub = "00000000-0000-0000-0000-000000000001"
-        return {
-            "location": "koreacentral",
-            "appServicePlanResourceId": f"/subscriptions/{sub}/resourceGroups/rg-shared/providers/Microsoft.Web/serverfarms/asp-shared",
-            "storageAccountResourceId": f"/subscriptions/{sub}/resourceGroups/rg-shared/providers/Microsoft.Storage/storageAccounts/stshared001",
-            "keyVaultResourceId": f"/subscriptions/{sub}/resourceGroups/rg-shared/providers/Microsoft.KeyVault/vaults/kv-shared-001",
-            "foundryAccountResourceId": f"/subscriptions/{sub}/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/aif-shared",
-            "foundryProjectName": "proj-default",
-            "virtualNetworkSubnetResourceId": f"/subscriptions/{sub}/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/vnet-kt/subnets/snet-appsvc",
-            "routeAllOutboundTraffic": True,
-            "inboundAccessMode": "SelectedNetworks",
-            "allowedSubnetResourceIds": [
-                f"/subscriptions/{sub}/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/vnet-kt/subnets/snet-client"
-            ],
-            "allowedIpRanges": ["203.0.113.10"],
-            "scheduleCronExpression": "0 2 * * *",
-            "adminConfigurationSource": "managed",
-            "automaticRunTimesUtc": "[]",
-        }
-
-    def test_validates_kt_selected_networks_and_normalizes_single_ipv4(self):
-        from scripts import preflight_appservice
-
-        summary = preflight_appservice.validate_parameters(self._valid_params())
-        assert summary["inboundAccessMode"] == "SelectedNetworks"
-        assert summary["vnetIntegrationEnabled"] is True
-        assert summary["routeAllOutboundTraffic"] is True
-        assert summary["normalizedAllowedIpRanges"] == ["203.0.113.10/32"]
-
-    def test_rejects_wildcard_cidr_in_selected_networks_mode(self):
-        from scripts import preflight_appservice
-
-        params = self._valid_params()
-        params["allowedIpRanges"] = ["0.0.0.0/0"]
-        with pytest.raises(preflight_appservice.PreflightError, match="unrestricted"):
-            preflight_appservice.validate_parameters(params)
-
-    def test_rejects_reusing_outbound_integration_subnet_as_inbound_client_subnet(self):
-        from scripts import preflight_appservice
-
-        params = self._valid_params()
-        params["allowedSubnetResourceIds"] = [params["virtualNetworkSubnetResourceId"]]
-        with pytest.raises(preflight_appservice.PreflightError, match="cannot reuse"):
-            preflight_appservice.validate_parameters(params)
-
-    def test_live_validation_enforces_delegation_service_endpoint_linux_plan_and_rbac_kv(self):
-        from scripts import preflight_appservice
-
-        params = self._valid_params()
-        responses = {
-            params["appServicePlanResourceId"]: {
-                "name": "asp-shared",
-                "location": "Korea Central",
-                "kind": "linux",
-                "sku": {"name": "P1v3", "tier": "PremiumV3"},
-                "properties": {"reserved": True},
-            },
-            params["virtualNetworkSubnetResourceId"]: {
-                "properties": {
-                    "delegations": [{"properties": {"serviceName": "Microsoft.Web/serverFarms"}}]
-                }
-            },
-            params["allowedSubnetResourceIds"][0]: {
-                "properties": {"serviceEndpoints": [{"service": "Microsoft.Web"}]}
-            },
-            params["storageAccountResourceId"]: {
-                "name": "stshared001",
-                "properties": {"publicNetworkAccess": "Disabled"},
-            },
-            params["keyVaultResourceId"]: {
-                "name": "kv-shared-001",
-                "properties": {"enableRbacAuthorization": True},
-            },
-            params["foundryAccountResourceId"]: {"name": "aif-shared"},
-            f"{params['foundryAccountResourceId']}/projects/proj-default": {"name": "proj-default"},
-        }
-
-        live = preflight_appservice.validate_live_resources(
-            params, arm_get=lambda rid, _ver: responses[rid]
-        )
-        assert live["planSku"] == "P1v3"
-        assert live["storagePublicNetworkAccess"] == "Disabled"
-
-        # Missing Microsoft.Web service endpoint on client subnet must fail closed
-        responses[params["allowedSubnetResourceIds"][0]] = {"properties": {"serviceEndpoints": []}}
-        with pytest.raises(preflight_appservice.PreflightError, match="Microsoft.Web"):
-            preflight_appservice.validate_live_resources(
-                params, arm_get=lambda rid, _ver: responses[rid]
-            )
 
 
 class TestGitHubActionsWorkflow:
@@ -589,7 +464,7 @@ class TestGitHubActionsWorkflow:
         package_runs = "\n".join(
             step.get("run", "") for step in package_job["steps"] if "run" in step
         )
-        assert "import src, src.main, src.scheduler, src.hosted_agent" in package_runs
+        assert "import src, src.main, src.scheduler" in package_runs
         assert "pytest tests/" in package_runs
         assert "--vendor-dependencies" in package_runs
 

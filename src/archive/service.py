@@ -1,4 +1,4 @@
-"""Application service for creating and browsing canonical analysis archives."""
+"""Application service for storing and browsing finished reports."""
 
 from __future__ import annotations
 
@@ -7,15 +7,14 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 from urllib.parse import quote, urlparse
 
-from src.agent.models import AnalysisResult
+from src.agent.models import UpdateReport
 from src.archive.models import (
-    ArchiveAnalysisResultV1,
-    ArchiveDocumentV1,
+    ArchiveDocument,
+    ArchivedUpdate,
     ArchivePage,
     ArchiveQuery,
     ArchiveReceipt,
     ArchiveSource,
-    ArchiveUpdateV1,
 )
 from src.config import Settings, get_settings
 from src.rss.parser import AzureUpdate
@@ -55,41 +54,28 @@ class ArchiveService:
     def configured(self) -> bool:
         return self.store.configured
 
-    async def archive_analysis(
+    async def archive_report(
         self,
         update: AzureUpdate,
-        result: AnalysisResult,
+        report: UpdateReport,
         source: ArchiveSource,
         run_id: str = "",
     ) -> ArchiveReceipt:
-        """Commit one canonical analysis, or no-op when no store is configured."""
+        """Commit one finished report, or no-op when no store is configured."""
         if not self.store.configured:
             return ArchiveReceipt(archived=False)
         analyzed_at = self._clock()
-        document = ArchiveDocumentV1(
+        document = ArchiveDocument(
             archive_id=create_archive_id(analyzed_at, self._id_factory()),
             analyzed_at=analyzed_at,
             source=source,
             run_id=run_id,
-            hosted_agent_name=self.settings.foundry_hosted_agent_name or "",
-            trace_id=getattr(result, "_hosted_trace_id", ""),
-            report_language=self.settings.report_language,
-            update=ArchiveUpdateV1.model_validate(update.to_dict()),
-            result=ArchiveAnalysisResultV1.model_validate(
-                result.model_dump(
-                    mode="json",
-                    exclude={
-                        "job_relevance": True,
-                        "visual_assets": True,
-                        "resource_queries": True,
-                        "affected_resources": {"__all__": {"id", "query_refs"}},
-                    },
-                )
-            ),
+            update=ArchivedUpdate.model_validate(update.to_dict()),
+            report=report,
         )
         return await self.store.put(document)
 
-    async def get(self, archive_id: str) -> Optional[ArchiveDocumentV1]:
+    async def get(self, archive_id: str) -> Optional[ArchiveDocument]:
         return await self.store.get(archive_id)
 
     async def list(self, query: ArchiveQuery) -> ArchivePage:

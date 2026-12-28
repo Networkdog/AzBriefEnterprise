@@ -29,8 +29,7 @@ param(
   [switch]$WhatIfPreview,
   [string[]]$TargetSubscriptionIds = @(),
   [string]$FoundryEndpoint = '',
-  [string]$FoundryAgentName = 'azbrief-analysis-hosted',
-  [string]$FoundryAgentVersion = '',
+  [string]$FoundryModelDeployment = 'gpt-6-luna',
   [string]$ScheduleCronExpression = '0 2 * * *',
   [bool]$EnableMail = $false,
   [string]$EmailSenderAddress = '',
@@ -239,6 +238,12 @@ function Wait-ActiveGroupDeployments([string]$GroupName, [string]$Prefix) {
   }
 }
 
+# ConvertFrom-Json turns ISO dates into DateTime, which would come back in another format.
+function ConvertTo-TagValue($Value) {
+  if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+  return [string]$Value
+}
+
 function Normalize-Location([string]$Value) { return ($Value -replace '\s', '').ToLowerInvariant() }
 
 function Get-ConfigProp($Obj, [string]$PropName) {
@@ -335,8 +340,7 @@ try {
     if (-not $PSBoundParameters.ContainsKey('CreateMissingSharedPrivateEndpoints') -and $null -ne (Get-ConfigProp $cfg 'createMissingSharedPrivateEndpoints')) { $CreateMissingSharedPrivateEndpoints = [bool](Get-ConfigProp $cfg 'createMissingSharedPrivateEndpoints') }
     if (-not $PSBoundParameters.ContainsKey('TargetSubscriptionIds') -and (Get-ConfigProp $cfg 'targetSubscriptionIds')) { $TargetSubscriptionIds = @((Get-ConfigProp $cfg 'targetSubscriptionIds') | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
     if (-not $PSBoundParameters.ContainsKey('FoundryEndpoint') -and (Get-ConfigProp $cfg 'foundryEndpoint')) { $FoundryEndpoint = [string](Get-ConfigProp $cfg 'foundryEndpoint') }
-    if (-not $PSBoundParameters.ContainsKey('FoundryAgentName') -and (Get-ConfigProp $cfg 'foundryAgentName')) { $FoundryAgentName = [string](Get-ConfigProp $cfg 'foundryAgentName') }
-    if (-not $PSBoundParameters.ContainsKey('FoundryAgentVersion') -and (Get-ConfigProp $cfg 'foundryAgentVersion')) { $FoundryAgentVersion = [string](Get-ConfigProp $cfg 'foundryAgentVersion') }
+    if (-not $PSBoundParameters.ContainsKey('FoundryModelDeployment') -and (Get-ConfigProp $cfg 'foundryModelDeployment')) { $FoundryModelDeployment = [string](Get-ConfigProp $cfg 'foundryModelDeployment') }
     if (-not $PSBoundParameters.ContainsKey('ScheduleCronExpression') -and (Get-ConfigProp $cfg 'scheduleCronExpression')) { $ScheduleCronExpression = [string](Get-ConfigProp $cfg 'scheduleCronExpression') }
     if (-not $PSBoundParameters.ContainsKey('EnableMail') -and $null -ne (Get-ConfigProp $cfg 'enableMail')) { $EnableMail = [bool](Get-ConfigProp $cfg 'enableMail') }
     if (-not $PSBoundParameters.ContainsKey('EmailSenderAddress') -and (Get-ConfigProp $cfg 'emailSenderAddress')) { $EmailSenderAddress = [string](Get-ConfigProp $cfg 'emailSenderAddress') }
@@ -357,7 +361,7 @@ try {
     if ($cfgTags) {
       $mergedCfgTags = @{}
       foreach ($p in $cfgTags.PSObject.Properties) {
-        if (-not $p.Name.StartsWith('_')) { $mergedCfgTags[$p.Name] = [string]$p.Value }
+        if (-not $p.Name.StartsWith('_')) { $mergedCfgTags[$p.Name] = ConvertTo-TagValue $p.Value }
       }
       foreach ($k in $Tags.Keys) { $mergedCfgTags[$k] = [string]$Tags[$k] }
       $Tags = $mergedCfgTags
@@ -404,6 +408,8 @@ try {
   $ktTenantId = 'e6c9ec09-8430-4a99-bf15-242bc089b409'
   $ktStgCloudwizSubId = '85917d52-02ad-493b-a2f7-d6180b0750aa'
   $ktRequiredIpCidrs = @('211.47.20.25/32', '211.47.20.26/32')
+  $foundryUserRoleId = '53ca6127-db72-4b80-b1b0-d745d6d5456d'
+  $readerRoleId = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
   Write-Host "    Subscription: $($account.name) ($subscription)"
 
   if ($ResourceGroup -match '-(common|network|ai)-\d+$') {
@@ -638,11 +644,9 @@ try {
   }
 
   $foundryAccountResourceId = ''
-  $foundryProjectNameResolved = ''
   if ($FoundryEndpoint -match '^https://([^./]+)\.services\.ai\.azure\.com/api/projects/([^/?#]+)') {
     $fdAccountName = $Matches[1]
     $fdProjectName = $Matches[2]
-    $foundryProjectNameResolved = $fdProjectName
     $fdAccounts = @(Invoke-AzJson resource list --resource-type 'Microsoft.CognitiveServices/accounts' -AllowFailure | Where-Object { $_.name -ieq $fdAccountName })
     if ($fdAccounts.Count -ge 1) {
       $fdAccount = $fdAccounts[0]
@@ -660,7 +664,7 @@ try {
         if ($aiRgObj -and $aiRgObj.tags) {
           foreach ($tp in $aiRgObj.tags.PSObject.Properties) {
             if (-not $tp.Name.StartsWith('hidden-', [System.StringComparison]::OrdinalIgnoreCase)) {
-              $projTags[$tp.Name] = [string]$tp.Value
+              $projTags[$tp.Name] = ConvertTo-TagValue $tp.Value
             }
           }
         }
@@ -685,13 +689,36 @@ try {
         if ($createdProj -and $createdProj.id) {
           Write-Host "    Created Foundry project '$fdProjectName' ($($createdProj.id))."
         } else {
-          Write-Warning "Could not create Foundry project '$fdProjectName' under '$($fdAccount.name)' with current permissions. Run '.\scripts\deploy_kt_foundry.ps1' (or ask the AI RG owner to create '$fdProjectName')."
+          Write-Warning "Could not create Foundry project '$fdProjectName' under '$($fdAccount.name)' with current permissions. Ask the AI RG owner to create '$fdProjectName'."
+        }
+      }
+
+      $fdModel = Invoke-AzJson cognitiveservices account deployment show -g $fdAccount.resourceGroup -n $fdAccount.name --deployment-name $FoundryModelDeployment -AllowFailure
+      if ($fdModel -and $fdModel.id) {
+        Write-Host "    Model deployment '$FoundryModelDeployment' exists ($($fdModel.properties.model.name) $($fdModel.properties.model.version), $($fdModel.sku.name), capacity=$($fdModel.sku.capacity))."
+        if ($fdModel.sku.name -notmatch 'Provisioned' -and [int]$fdModel.sku.capacity -lt 100) {
+          Write-Warning "Raise the capacity of '$FoundryModelDeployment' to at least 100 (100,000 tokens per minute). Updates with long documents fail below that."
+        }
+      } elseif ($FoundryModelDeployment -ne 'gpt-6-luna') {
+        Write-Warning "Model deployment '$FoundryModelDeployment' was not found under '$($fdAccount.name)'. Create it or set 'foundryModelDeployment' to an existing deployment."
+      } elseif ($WhatIfPreview) {
+        Write-Host "    [What-If] Model deployment '$FoundryModelDeployment' does not exist yet; will create it on deployment."
+      } else {
+        # A deployment below 100,000 tokens per minute rejects updates with long documents.
+        $createdModel = $null
+        foreach ($capacity in 200, 100) {
+          Write-Step "Creating model deployment '$FoundryModelDeployment' (2026-09-22, GlobalStandard, capacity=$capacity) under '$($fdAccount.name)'"
+          $createdModel = Invoke-AzJson cognitiveservices account deployment create -g $fdAccount.resourceGroup -n $fdAccount.name --deployment-name $FoundryModelDeployment --model-name gpt-6-luna --model-version 2026-09-22 --model-format OpenAI --sku-name GlobalStandard --sku-capacity $capacity -AllowFailure
+          if ($createdModel -and $createdModel.id) { break }
+        }
+        if (-not ($createdModel -and $createdModel.id)) {
+          Write-Warning "Could not create the model deployment (permission or quota). Ask the AI RG owner to create '$FoundryModelDeployment' with a capacity of at least 100, or set 'foundryModelDeployment' to an existing deployment."
         }
       }
     }
   }
 
-  $missingStorageGroups = @()
+  $createStoragePe = $false
   $createKvPe = $false
   $allPes = if ($existingStId -or $existingKvId -or $PrivateEndpointSubnetId) { @(Invoke-AzJson network private-endpoint list) } else { @() }
 
@@ -708,8 +735,7 @@ try {
           }
         }
       }
-      $missingStorageGroups = @('blob' | Where-Object { $haveGroups -notcontains $_ })
-      if (-not ($PrivateEndpointSubnetId -and $CreateMissingSharedPrivateEndpoints)) { $missingStorageGroups = @() }
+      $createStoragePe = ($haveGroups -notcontains 'blob') -and [bool]$PrivateEndpointSubnetId -and $CreateMissingSharedPrivateEndpoints
     }
   }
 
@@ -742,15 +768,13 @@ try {
     }
   }
 
-  $dnsZoneIds = @{ sites = ''; blob = ''; table = ''; queue = ''; vault = '' }
+  $dnsZoneIds = @{ sites = ''; blob = ''; vault = '' }
   $targetVnetId = if ($PrivateEndpointSubnetId) { ($PrivateEndpointSubnetId -split '/subnets/')[0] } elseif ($VnetIntegrationSubnetId) { ($VnetIntegrationSubnetId -split '/subnets/')[0] } else { '' }
   if ($targetVnetId -and $PrivateEndpointSubnetId) {
     $subZones = @(Invoke-AzJson network private-dns zone list -AllowFailure)
     $zoneMap = @{
       sites = 'privatelink.azurewebsites.net'
       blob  = 'privatelink.blob.core.windows.net'
-      table = 'privatelink.table.core.windows.net'
-      queue = 'privatelink.queue.core.windows.net'
       vault = 'privatelink.vaultcore.azure.net'
     }
     foreach ($key in $zoneMap.Keys) {
@@ -791,13 +815,13 @@ try {
     $rgObj = Invoke-AzJson group show -n $ResourceGroup
     if ($rgObj.tags) {
       foreach ($p in $rgObj.tags.PSObject.Properties) {
-        if (-not $p.Name.StartsWith('hidden-')) { $effectiveTags[$p.Name] = [string]$p.Value }
+        if (-not $p.Name.StartsWith('hidden-')) { $effectiveTags[$p.Name] = ConvertTo-TagValue $p.Value }
       }
     }
   }
   if ($existingSite -and $existingSite.tags) {
     foreach ($p in $existingSite.tags.PSObject.Properties) {
-      if (-not $p.Name.StartsWith('hidden-') -and $p.Name -ne 'Name') { $effectiveTags[$p.Name] = [string]$p.Value }
+      if (-not $p.Name.StartsWith('hidden-') -and $p.Name -ne 'Name') { $effectiveTags[$p.Name] = ConvertTo-TagValue $p.Value }
     }
   }
   foreach ($k in $Tags.Keys) { $effectiveTags[$k] = [string]$Tags[$k] }
@@ -937,8 +961,7 @@ try {
       operatorObjectIds               = @{ value = (($OperatorObjectIds | Where-Object { $_ }) -join ',') }
       targetSubscriptionIds           = @{ value = ($TargetSubscriptionIds -join ',') }
       foundryEndpoint                 = @{ value = $FoundryEndpoint }
-      foundryAgentName                = @{ value = $FoundryAgentName }
-      foundryAgentVersion             = @{ value = $FoundryAgentVersion }
+      foundryModelDeployment          = @{ value = $FoundryModelDeployment }
       scheduleCronExpression          = @{ value = $ScheduleCronExpression }
       enableMail                      = @{ value = $EnableMail }
       emailSenderAddress              = @{ value = $EmailSenderAddress }
@@ -949,12 +972,10 @@ try {
       privateEndpointSubnetId         = @{ value = $(if ($PrivateEndpointSubnetId) { $PrivateEndpointSubnetId } else { '' }) }
       privateEndpointResourceGroup    = @{ value = $(if ($PrivateEndpointResourceGroup) { $PrivateEndpointResourceGroup } else { '' }) }
       enableWebAppPrivateEndpoint     = @{ value = $deployWebAppPeInTemplate }
-      storagePrivateEndpointGroups    = @{ value = @($missingStorageGroups) }
+      createStoragePrivateEndpoint    = @{ value = $createStoragePe }
       createKeyVaultPrivateEndpoint   = @{ value = $createKvPe }
       sitesPrivateDnsZoneId           = @{ value = $dnsZoneIds['sites'] }
       blobPrivateDnsZoneId            = @{ value = $dnsZoneIds['blob'] }
-      tablePrivateDnsZoneId           = @{ value = $dnsZoneIds['table'] }
-      queuePrivateDnsZoneId           = @{ value = $dnsZoneIds['queue'] }
       vaultPrivateDnsZoneId           = @{ value = $dnsZoneIds['vault'] }
       assignDataPlaneRbac             = @{ value = $doRoleAssignments }
       resourceScopedDataPlaneRbac     = @{ value = $ResourceScopedDataPlaneRbac }
@@ -1008,6 +1029,21 @@ try {
   $webAppPeId = if ($deployOutputs.PSObject.Properties['webAppPrivateEndpointId'] -and $deployOutputs.webAppPrivateEndpointId.value) { $deployOutputs.webAppPrivateEndpointId.value } else { $preExistingWebAppPeId }
 
   Invoke-Az rest --method post --url "https://management.azure.com/subscriptions/$subscription/resourceGroups/$ResourceGroup/providers/Microsoft.Web/sites/$Name/config/configreferences/appsettings/refresh?api-version=2023-12-01" -o none -AllowFailure | Out-Null
+
+  if ($doRoleAssignments) {
+    Write-Step "Assigning Reader and Foundry User to '$miNameOut'"
+    $readerScopes = if ($TargetSubscriptionIds.Count -gt 0) { @($TargetSubscriptionIds | ForEach-Object { "/subscriptions/$_" }) } else { @("/subscriptions/$subscription") }
+    $appRoles = @($readerScopes | ForEach-Object { @{ name = 'Reader'; id = $readerRoleId; scope = $_ } })
+    if ($foundryAccountResourceId) { $appRoles += @{ name = 'Foundry User'; id = $foundryUserRoleId; scope = $foundryAccountResourceId } }
+    foreach ($appRole in $appRoles) {
+      try {
+        Invoke-Az role assignment create --assignee-object-id $principalId --assignee-principal-type ServicePrincipal --role $appRole.id --scope $appRole.scope -o none | Out-Null
+        Write-Host "    $($appRole.name) on $($appRole.scope)"
+      } catch {
+        Write-Warning "Could not assign $($appRole.name) on $($appRole.scope): $($_.Exception.Message)"
+      }
+    }
+  }
 
   if ($generatedBicepPw) {
     Write-Host "    Generated admin password (stored in dedicated Key Vault '$KeyVaultName', shown once): $bicepPw" -ForegroundColor Yellow
@@ -1230,20 +1266,26 @@ try {
     Write-Host "  Mail Transport:  Disabled (MAIL_ENABLED=false)"
   }
   if ($KeyVaultName) { Write-Host "  Dedicated KV:    $KeyVaultName" }
+  $nextSteps = @()
   if (-not $doRoleAssignments) {
-    $stepNo = 1
-    Write-Host "`n[Next Step for RBAC & M365 Administrator] Grant permissions to User-Assigned Managed Identity '$miNameOut' (principalId=$principalId, clientId=$miClientIdOut) then restart '$Name':" -ForegroundColor Yellow
-    Write-Host "  $stepNo. Storage '$StorageAccountName' (container '$storageContainerName'): Storage Blob Data Contributor"; $stepNo++
-    Write-Host "  $stepNo. Shared Microsoft Foundry Account$(if ($foundryAccountResourceId) { " ('$(($foundryAccountResourceId -split '/')[-1])')" } else { '' }): Azure AI User (Foundry User, 53ca6127-db72-4b80-b1b0-d745d6d5456d)"; $stepNo++
-    if ($EnableMail -and [string]::IsNullOrWhiteSpace($MailLogicAppSecretName)) {
-      Write-Host "  $stepNo. Microsoft Graph (00000003-0000-0000-c000-000000000000): Application permission Mail.Send (b633e1c5-b582-4048-a93e-9f11b44c7e96) on principalId '$principalId' (optionally scoped to E5 mailbox '$EmailSenderAddress' via Exchange Online Application RBAC)"; $stepNo++
-    }
-    if ($KeyVaultName) { Write-Host "  $stepNo. Dedicated Key Vault '$KeyVaultName': Key Vault Secrets User"; $stepNo++ }
-    if ($foundryProjectNameResolved) {
-      Write-Host "  $stepNo. Foundry Agents ('$foundryProjectNameResolved'): run .\scripts\deploy_kt_foundry.ps1 from a Private-Link-connected host to provision 5 Prompt Agents + '$FoundryAgentName', then grant Azure AI User + Subscription Reader to the Hosted Agent instance identity"; $stepNo++
-    }
-    Write-Host "  $stepNo. Restart after RBAC propagation: az webapp restart -g $ResourceGroup -n $Name"
+    $foundryLabel = if ($foundryAccountResourceId) { "Foundry account '$(($foundryAccountResourceId -split '/')[-1])'" } else { 'the Foundry account' }
+    $readerLabel = if ($TargetSubscriptionIds.Count -gt 0) { "subscription(s) $($TargetSubscriptionIds -join ', ')" } else { 'the management group or every subscription to inspect' }
+    $nextSteps += "Reader ($readerRoleId) on $readerLabel"
+    $nextSteps += "Foundry User, formerly Azure AI User ($foundryUserRoleId), on $foundryLabel (the app publishes and calls its own agents)"
+    $nextSteps += "Storage Blob Data Contributor on Storage '$StorageAccountName' (container '$storageContainerName')"
+    if ($KeyVaultName) { $nextSteps += "Key Vault Secrets User on Key Vault '$KeyVaultName'" }
+  } elseif ($TargetSubscriptionIds.Count -eq 0) {
+    $nextSteps += "Reader ($readerRoleId) on further subscriptions or their management group; so far the app reads only '$($account.name)'"
   }
+  if ($EnableMail -and [string]::IsNullOrWhiteSpace($MailLogicAppSecretName)) {
+    $nextSteps += "Microsoft Graph application permission Mail.Send (b633e1c5-b582-4048-a93e-9f11b44c7e96), optionally limited to the sender mailbox '$EmailSenderAddress' with Exchange Online Application RBAC"
+  }
+  if ($nextSteps.Count -gt 0) {
+    Write-Host "`n[For the RBAC and Microsoft 365 administrators] Grant the managed identity '$miNameOut' (principalId=$principalId, clientId=$miClientIdOut):" -ForegroundColor Yellow
+    $nextSteps | ForEach-Object { Write-Host "  - $_" }
+    Write-Host "  Then restart the app: az webapp restart -g $ResourceGroup -n $Name"
+  }
+  Write-Host "`nOpen https://$hostName/admin and select 'Run diagnostics' to publish the agents and verify every connection." -ForegroundColor Green
 } finally {
   if (($restorePostChangeAccessPending -and $existingSite -and $webAppId) -and (-not $tempScmOpened)) {
     Write-Step "Restoring App Service Public Network Access to 'Select Virtual Network and IP Addresses' after interrupted change"

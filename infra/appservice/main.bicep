@@ -61,13 +61,12 @@ param vnetRouteAllEnabled bool = false
 param privateEndpointSubnetId string = ''
 param privateEndpointResourceGroup string = ''
 param enableWebAppPrivateEndpoint bool = true
-param storagePrivateEndpointGroups array = []
+@description('Create the Blob Private Endpoint of an existing Storage Account. A new Storage Account always gets one when a Private Endpoint subnet is given.')
+param createStoragePrivateEndpoint bool = false
 param createKeyVaultPrivateEndpoint bool = false
 
 param sitesPrivateDnsZoneId string = ''
 param blobPrivateDnsZoneId string = ''
-param tablePrivateDnsZoneId string = ''
-param queuePrivateDnsZoneId string = ''
 param vaultPrivateDnsZoneId string = ''
 
 @description('Excluded by default (false) so Contributor operators never trigger Microsoft.Authorization/*/write.')
@@ -102,10 +101,17 @@ param entraClientId string = ''
 param entraClientSecret string = ''
 param operatorObjectIds string = ''
 
+@description('Comma-separated subscriptions to inspect. Empty inspects every subscription the managed identity can read.')
 param targetSubscriptionIds string = ''
 param foundryEndpoint string = ''
-param foundryAgentName string = 'azbrief-analysis-hosted'
-param foundryAgentVersion string = ''
+@description('Model deployment of the Foundry account used by the Prompt Agents this app publishes.')
+param foundryModelDeployment string = 'gpt-6-luna'
+@minValue(1)
+@description('Updates analyzed at the same time. Lower it when the model deployment has few tokens per minute.')
+param maxConcurrentAnalyses int = 3
+@maxLength(4000)
+@description('What the organization runs on Azure, used to explain what an update means here. Editable in the Admin console.')
+param organizationProfile string = ''
 
 param scheduleCronExpression string = '0 2 * * *'
 param adminConfigurationSource string = 'managed'
@@ -171,8 +177,6 @@ var rawNamespace = !empty(storageNamespaceOverride)
 var cleanAlphaNum = replace(rawNamespace, '-', '')
 var namespace = take(empty(rawNamespace) ? 'azbrief' : rawNamespace, 44)
 var containerName = !empty(storageNamespaceOverride) ? '${namespace}-artifacts' : blobContainerName
-var tableName = 'app${take(empty(cleanAlphaNum) ? 'azbrief' : cleanAlphaNum, 24)}state'
-var queuePrefix = '${namespace}-'
 
 var adminSecretName = '${webAppName}-admin-password'
 var effectiveApiKeySecretName = !empty(apiKeySecretName) ? apiKeySecretName : '${webAppName}-api-key'
@@ -196,11 +200,6 @@ var effectiveKeyVaultName = createKeyVault ? generatedKeyVaultName : (hasKeyVaul
 var blobEndpoint = 'https://${effectiveStorageName}.blob.${environment().suffixes.storage}'
 var vaultUri = hasKeyVault ? 'https://${effectiveKeyVaultName}${environment().suffixes.keyvaultDns}/' : ''
 var webAppUrl = 'https://${webAppName}.azurewebsites.net'
-
-var targetSubList = split(targetSubscriptionIds, ',')
-var primaryTargetSub = !empty(targetSubscriptionIds) && !empty(trim(targetSubList[0]))
-  ? trim(targetSubList[0])
-  : subscription().subscriptionId
 
 var effectiveVnetSubnetId = vnetIntegrationSubnetId
 var effectivePeSubnetId = privateEndpointSubnetId
@@ -309,12 +308,11 @@ var baseAppSettings = [
   { name: 'AZBRIEF_MANAGED_IDENTITY_CLIENT_ID', value: effectiveIdentityClientId }
   { name: 'AZBRIEF_MANAGED_IDENTITY_RESOURCE_ID', value: effectiveIdentityId }
   { name: 'AZBRIEF_KEY_VAULT_REFERENCES', value: string(keyVaultReferences) }
-  { name: 'AZURE_SUBSCRIPTION_ID', value: primaryTargetSub }
   { name: 'AZBRIEF_SUBSCRIPTION_IDS', value: targetSubscriptionIds }
   { name: 'FOUNDRY_PROJECT_ENDPOINT', value: foundryEndpoint }
-  { name: 'FOUNDRY_HOSTED_AGENT_NAME', value: foundryAgentName }
-  { name: 'FOUNDRY_HOSTED_AGENT_VERSION', value: foundryAgentVersion }
-  { name: 'FOUNDRY_HOSTED_AGENT_TIMEOUT_S', value: '1800' }
+  { name: 'FOUNDRY_MODEL_DEPLOYMENT', value: foundryModelDeployment }
+  { name: 'MAX_CONCURRENT_ANALYSES', value: string(maxConcurrentAnalyses) }
+  { name: 'ORGANIZATION_PROFILE', value: organizationProfile }
   { name: 'SCHEDULE_CRON_EXPRESSION', value: scheduleCronExpression }
   { name: 'SCHEDULE_DISPATCH_ENABLED', value: 'true' }
   { name: 'ADMIN_CONFIGURATION_SOURCE', value: adminConfigurationSource }
@@ -345,7 +343,6 @@ var baseAppSettings = [
   }
   { name: 'LOG_LEVEL', value: 'INFO' }
   { name: 'LOG_FILE_ENABLED', value: 'false' }
-  { name: 'AZBRIEF_VERBOSE', value: 'false' }
   { name: 'TRUST_PROXY_HEADERS', value: 'true' }
   { name: 'OTEL_ENABLED', value: 'false' }
 ]
@@ -509,7 +506,7 @@ resource webAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-pre
 
 var hasPeSubnet = !empty(effectivePeSubnetId)
 var shouldCreateWebAppPe = enableWebAppPrivateEndpoint && hasPeSubnet
-var shouldCreateSharedStoragePes = !createStorage && !empty(storagePrivateEndpointGroups) && hasPeSubnet
+var shouldCreateStoragePe = hasPeSubnet && (createStorage ? enablePrivateNetworking : createStoragePrivateEndpoint)
 var shouldCreateKvPe = hasKeyVault && (createKeyVault || createKeyVaultPrivateEndpoint) && hasPeSubnet
 var sharedStoragePeRgName = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : storageRgName
 var sharedKvPeRgName = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : kvRgName
@@ -528,19 +525,17 @@ module sharedPrivateEndpoints './shared-private-endpoints.bicep' = if (shouldCre
   }
 }
 
-module sharedStoragePrivateEndpoints './shared-private-endpoints.bicep' = if (shouldCreateSharedStoragePes) {
+module sharedStoragePrivateEndpoints './shared-private-endpoints.bicep' = if (shouldCreateStoragePe) {
   name: 'app-st-pe-${uniqueSuffix}'
   scope: resourceGroup(storageSubId, sharedStoragePeRgName)
   params: {
     location: location
     tags: tags
     privateEndpointSubnetId: effectivePeSubnetId
-    storageGroupsToCreate: storagePrivateEndpointGroups
-    storageAccountId: existingStorageAccountId
+    createStoragePrivateEndpoint: true
+    storageAccountId: createStorage ? storage!.id : existingStorageAccountId
     storageAccountName: effectiveStorageName
     blobPrivateDnsZoneId: blobPrivateDnsZoneId
-    tablePrivateDnsZoneId: tablePrivateDnsZoneId
-    queuePrivateDnsZoneId: queuePrivateDnsZoneId
   }
 }
 
@@ -568,8 +563,6 @@ module storageSetup './storage-setup.bicep' = if (shouldRunStorageSetup) {
   params: {
     storageAccountName: createStorage ? storage!.name : effectiveStorageName
     containerName: containerName
-    tableName: tableName
-    queuePrefix: queuePrefix
     principalId: effectiveIdentityPrincipalId
     assignRbac: assignDataPlaneRbac
     resourceScopedRbac: resourceScopedDataPlaneRbac
@@ -606,8 +599,6 @@ output principalId string = effectiveIdentityPrincipalId
 output storageAccountId string = createStorage ? storage!.id : existingStorageAccountId
 output storageAccountName string = effectiveStorageName
 output storageContainerName string = containerName
-output storageTableName string = tableName
-output storageNamespace string = namespace
 output keyVaultId string = createKeyVault ? keyVault!.id : existingKeyVaultId
 output keyVaultName string = effectiveKeyVaultName
 output keyVaultEntryName string = adminSecretName

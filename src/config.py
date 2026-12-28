@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Optional
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from src.agent.scope import AnalysisScope
@@ -19,14 +19,7 @@ _SKIP_DOTENV = bool(_os.environ.get("AZBRIEF_SKIP_DOTENV"))
 if not _SKIP_DOTENV:
     load_dotenv(override=not _os.environ.get("WEBSITE_SITE_NAME"))
 
-SPECIALIST_AGENT_ROLES = (
-    "coordinator",
-    "resource_graph",
-    "azure_api",
-    "report_writer",
-    "quality_reviewer",
-)
-EVIDENCE_SPECIALIST_ROLES = ("resource_graph", "azure_api")
+ORGANIZATION_PROFILE_MAX_CHARS = 4_000
 
 
 def normalize_archive_blob_container_url(value: str) -> str:
@@ -90,31 +83,6 @@ class Subscriber(BaseModel):
         return self
 
 
-class FoundryAgentSpec(BaseModel):
-    """One Foundry Prompt Agent participating in specialist collaboration.
-
-    Each entry names an agent that already exists in the Foundry project, so
-    its tools, model and guardrails stay governed in Foundry rather than
-    hard-coded here.
-
-    Names and roles are resolved from explicit Settings fields.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    role: str
-
-    @field_validator("role", mode="before")
-    @classmethod
-    def validate_role(cls, v: str) -> str:
-        """Restrict the role to the explicit specialist team."""
-        v_lower = v.strip().lower()
-        if v_lower not in SPECIALIST_AGENT_ROLES:
-            raise ValueError(f"role must be one of {SPECIALIST_AGENT_ROLES}, got '{v}'")
-        return v_lower
-
-
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
@@ -140,13 +108,12 @@ class Settings(BaseSettings):
         description="Diagnostic JSON map of app setting names to Key Vault references, never values.",
     )
     azure_tenant_id: str = Field(..., description="Azure Tenant ID")
-    azure_subscription_id: Optional[str] = Field(
-        default=None,
-        description="Azure Subscription ID (optional - if not set, use all accessible subscriptions in tenant)",
-    )
     azbrief_subscription_ids: Optional[str] = Field(
         default=None,
-        description="Optional comma-separated target subscription IDs for KT App Service scope",
+        description=(
+            "Comma-separated subscription IDs to inspect. Empty means every subscription the "
+            "workload identity can read."
+        ),
     )
 
     # Mail delivery — shared Logic App Standard HTTP relay OR direct Microsoft Graph sendMail
@@ -183,10 +150,15 @@ class Settings(BaseSettings):
         default=None, description="Email recipient address"
     )
 
-    # Custom Prompt
-    custom_system_prompt: Optional[str] = Field(
+    # Reader context for every explainer
+    organization_profile: Optional[str] = Field(
         default=None,
-        description="Additional system prompt (injected via CUSTOM_SYSTEM_PROMPT env var)",
+        max_length=ORGANIZATION_PROFILE_MAX_CHARS,
+        description=(
+            "Short description of the organization, its business, main workloads, and design "
+            "principles. The writer uses it to explain what an update means here. The Admin "
+            "console can override it when admin_configuration_source is managed."
+        ),
     )
 
     # Subscribers (subscriber list — JSON array string)
@@ -276,92 +248,9 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Report delivery filtering
-    report_filtering_enabled: bool = Field(
-        default=False,
-        description=(
-            "When True, updates classified as not_relevant (should_notify=False) are suppressed "
-            "from email notifications to reduce noise. When False (default), every analyzed update "
-            "is delivered — no report is omitted by relevance filtering."
-        ),
-    )
-
-    # G-Eval report quality judge (LLM-as-a-Judge)
-    geval_enabled: bool = Field(
-        default=True,
-        description="Enable the G-Eval LLM-as-a-Judge quality evaluator in the report loop",
-    )
-    geval_target_score: float = Field(
-        default=4.5,
-        description=(
-            "G-Eval passing threshold on the 1-5 scale (5 is an unreachable ideal, "
-            "4 is production-excellent). The self-improvement loop stops at this score."
-        ),
-    )
-    geval_logprob_normalization: bool = Field(
-        default=True,
-        description=(
-            "Refine integer G-Eval scores into continuous values via token log-probabilities. "
-            "Auto-disabled for o-series reasoning models that do not expose logprobs."
-        ),
-    )
-    geval_max_iterations: int = Field(
-        default=3,
-        description="Maximum generate→evaluate→improve iterations in the quality loop",
-    )
-    geval_runtime_enabled: bool = Field(
-        default=False,
-        description=(
-            "Run the quality-reviewer Prompt Agent inside analyze_update and let it drive "
-            "one report-writer revision when the score misses geval_target_score. "
-            "Off by default in production to avoid 5-11 extra LLM calls per update."
-        ),
-    )
-
-    # Agent trajectory / tool-call accuracy evaluation (rule-based, process quality)
-    trajectory_eval_enabled: bool = Field(
-        default=True,
-        description=(
-            "Evaluate the agent's execution trajectory (tool-call accuracy, retry "
-            "burden, KQL failure rate, revision churn) after each analysis. "
-            "Rule-based and cheap — complements the G-Eval report-quality judge."
-        ),
-    )
-
-    # ── Action-item safety verification (multi-layer gate) ──────
-    # Action items are the only part of a report a reader may execute verbatim
-    # against a production subscription, so they are gated separately from
-    # report-quality evaluation.
-    action_verification_enabled: bool = Field(
-        default=True,
-        description=(
-            "Run the multi-layer safety gate over action items before delivery: "
-            "static pattern checks (destructive commands, unresolved placeholders, "
-            "ungrounded resource names, fabricated deadlines), an adversarial LLM "
-            "cross-check, and a policy gate. Disabling it ships unverified items."
-        ),
-    )
-    action_verification_cross_check: bool = Field(
-        default=True,
-        description=(
-            "Layer 2: re-review every action item with an independent adversarial "
-            "LLM pass over the same evidence. When disabled or unavailable, items "
-            "are labelled 'unverified' rather than 'verified'."
-        ),
-    )
-    action_verification_withhold_commands: bool = Field(
-        default=True,
-        description=(
-            "Layer 3: strip the CLI command from an action item that failed "
-            "verification so it can never be copy-pasted into a production shell. "
-            "The task and the defect explanation are still delivered."
-        ),
-    )
-
-    # ── Microsoft Foundry Agent Service runtime ──────────────
-    # Every model-mediated operation goes through a named agent in this project.
-    # Models, tools, guardrails, and memory are governed by the agent definition
-    # in Foundry rather than by application-side endpoint or API-key settings.
+    # ── Microsoft Foundry Prompt Agents ───────────────────────
+    # The analysis runs in this process; only model calls go to Foundry. The agents, their
+    # instructions, and tools are part of the application, which publishes them itself.
     foundry_project_endpoint: Optional[str] = Field(
         default=None,
         description=(
@@ -369,112 +258,25 @@ class Settings(BaseSettings):
             "https://<resource>.services.ai.azure.com/api/projects/<project>"
         ),
     )
-    foundry_hosted_agent_name: Optional[str] = Field(
-        default=None,
-        description=(
-            "Foundry Hosted Agent that owns the complete Plan-Execute-Evaluate-Report "
-            "workflow and subscriber customization. Required by the App Service web app and WebJob."
-        ),
-    )
-    foundry_hosted_agent_version: Optional[str] = Field(
-        default=None,
-        description="Optional explicit Foundry Hosted Agent version (empty uses latest active version).",
-    )
-    foundry_hosted_agent_timeout_s: int = Field(
-        default=1800,
-        description="Wall-clock timeout for one complete Hosted Agent analysis request.",
-    )
-    foundry_coordinator_agent_name: Optional[str] = Field(
-        default=None,
-        description="Prompt Agent that coordinates evidence planning and task revision.",
-    )
-    foundry_resource_graph_agent_name: Optional[str] = Field(
-        default=None,
-        description=(
-            "Prompt Agent specialized in Resource Graph KQL authoring and result analysis."
-        ),
-    )
-    foundry_azure_api_agent_name: Optional[str] = Field(
-        default=None,
-        description="Prompt Agent specialized in ARM, Cost Management, and Billing evidence.",
-    )
-    foundry_report_writer_agent_name: Optional[str] = Field(
-        default=None,
-        description="Prompt Agent specialized in clear, evidence-grounded report writing.",
-    )
-    foundry_quality_reviewer_agent_name: Optional[str] = Field(
-        default=None,
-        description="Prompt Agent that judges report quality and supplies bounded corrections.",
-    )
-    foundry_model_deployment: Optional[str] = Field(
-        default=None,
-        description=(
-            "Single-model override for Prompt Agent provisioning; existing same-model "
-            "generation settings remain unmanaged."
-        ),
-    )
-    foundry_core_model_deployment: Optional[str] = Field(
-        default=None,
-        description="Core Prompt Agent deployment (default: gpt-6-luna). Provisioning only.",
-    )
-    foundry_core_reasoning_effort: Literal["low", "medium", "high"] = Field(
-        default="medium",
-        description="Required reasoning effort for the core provisioning tier.",
-    )
-    foundry_coordinator_learn_transport: Literal["managed_mcp", "hosted"] = Field(
-        default="managed_mcp",
-        description=(
-            "Coordinator documentation transport selected at Prompt Agent provisioning. "
-            "hosted uses the existing allow-listed Microsoft Learn tools inside the Hosted "
-            "Agent instead of Foundry's managed MCP discovery proxy."
-        ),
-    )
-    foundry_coordinator_web_search_enabled: bool = Field(
-        default=False,
-        description=(
-            "Provision Web Search on the coordinator Prompt Agent. Microsoft Learn remains "
-            "the primary source and Web Search may only supplement missing or current facts."
-        ),
+    foundry_model_deployment: str = Field(
+        default="gpt-6-luna",
+        description="Name of the model deployment the published agents use.",
     )
     foundry_agent_timeout_s: int = Field(
-        default=180,
-        description="Per-Prompt-Agent timeout inside the analysis runtime, in seconds.",
+        default=300,
+        ge=30,
+        description="Timeout of one Prompt Agent request in seconds.",
     )
 
-    @field_validator(
-        "foundry_coordinator_agent_name",
-        "foundry_resource_graph_agent_name",
-        "foundry_azure_api_agent_name",
-        "foundry_report_writer_agent_name",
-        "foundry_quality_reviewer_agent_name",
-        mode="before",
-    )
+    @field_validator("foundry_model_deployment", mode="before")
     @classmethod
-    def normalize_specialist_agent_name(cls, value):
-        """Trim specialist names and treat blank values as unconfigured."""
-        if value is None:
-            return None
-        normalized = str(value).strip()
-        return normalized or None
-
-    def foundry_agent_for_role(self, role: str = "coordinator") -> Optional[str]:
-        """Resolve one explicit specialist role to its Prompt Agent name.
-
-        Args:
-            role: One of ``SPECIALIST_AGENT_ROLES``.
-
-        Returns:
-            Configured specialist Agent name.
-        """
-        if role not in SPECIALIST_AGENT_ROLES:
-            raise ValueError(
-                f"Unknown specialist role '{role}'. Expected one of {SPECIALIST_AGENT_ROLES}."
-            )
-        return getattr(self, f"foundry_{role}_agent_name")
+    def default_blank_model_deployment(cls, value: Optional[str]) -> str:
+        """Treat an empty application setting as unset."""
+        return str(value or "").strip() or "gpt-6-luna"
 
     # ── Scheduling & durable state ──────────────────────────────
-    # A triggered WebJob runs the scheduled digest and the App Service web app
-    # serves API/Admin/MCP. Both delegate analysis to the Hosted Agent.
+    # A triggered WebJob runs the scheduled digest and the App Service web app serves
+    # Admin/Archive and manual runs. Both execute the same analysis pipeline.
     schedule_cron_expression: str = Field(
         default="0 2 * * *",
         description=(
@@ -587,6 +389,7 @@ class Settings(BaseSettings):
         if normalized not in {"entra", "password"}:
             raise ValueError("auth_provider must be 'entra' or 'password'")
         return normalized
+
     admin_configuration_source: Literal["managed", "environment"] = Field(
         default="managed",
         description=(
@@ -710,53 +513,16 @@ class Settings(BaseSettings):
             raise ValueError("archive URLs must be plain https URLs without query or fragment")
         return normalized
 
-    @field_validator("geval_target_score")
-    @classmethod
-    def validate_geval_target_score(cls, v: float) -> float:
-        """Keep the G-Eval target within the meaningful 1.0-5.0 band."""
-        if not 1.0 <= v <= 5.0:
-            raise ValueError(f"geval_target_score must be between 1.0 and 5.0, got {v}")
-        return v
-
     @property
     def use_foundry(self) -> bool:
-        """Return True when the endpoint and complete specialist roster are configured."""
-        return bool(self.foundry_project_endpoint and self.has_complete_specialist_roster)
+        """Return True when the Foundry project that hosts the agents is configured."""
+        return bool((self.foundry_project_endpoint or "").strip())
 
     @property
-    def use_hosted_agent(self) -> bool:
-        """Return True when the external Hosted Agent runtime is configured."""
-        return bool(self.foundry_project_endpoint and self.foundry_hosted_agent_name)
-
-    def get_foundry_specialist_agents(self) -> list[FoundryAgentSpec]:
-        """Return configured specialists in canonical execution order."""
-        configured_names = {
-            "coordinator": self.foundry_coordinator_agent_name,
-            "resource_graph": self.foundry_resource_graph_agent_name,
-            "azure_api": self.foundry_azure_api_agent_name,
-            "report_writer": self.foundry_report_writer_agent_name,
-            "quality_reviewer": self.foundry_quality_reviewer_agent_name,
-        }
-        return [
-            FoundryAgentSpec(name=configured_names[role], role=role)
-            for role in SPECIALIST_AGENT_ROLES
-            if configured_names[role]
-        ]
-
-    @property
-    def has_complete_specialist_roster(self) -> bool:
-        """Return whether all explicit specialist fields hold distinct Agent names."""
-        names = [
-            self.foundry_coordinator_agent_name,
-            self.foundry_resource_graph_agent_name,
-            self.foundry_azure_api_agent_name,
-            self.foundry_report_writer_agent_name,
-            self.foundry_quality_reviewer_agent_name,
-        ]
-        return bool(
-            all(names)
-            and len({name.casefold() for name in names if name}) == len(SPECIALIST_AGENT_ROLES)
-        )
+    def target_subscriptions(self) -> list[str]:
+        """Subscriptions to inspect; an empty list means every readable subscription."""
+        configured = self.azbrief_subscription_ids or ""
+        return [item.strip() for item in configured.split(",") if item.strip()]
 
     def get_admin_allowed_principals(self) -> set[str]:
         """Parse ADMIN_ALLOWED_PRINCIPALS into a lowercase set.
@@ -789,9 +555,7 @@ class Settings(BaseSettings):
     @property
     def effective_managed_identity_client_id(self) -> Optional[str]:
         """Return the configured User-Assigned Managed Identity client ID, if any."""
-        candidate = (
-            self.azure_client_id or self.azbrief_managed_identity_client_id or ""
-        ).strip()
+        candidate = (self.azure_client_id or self.azbrief_managed_identity_client_id or "").strip()
         return candidate or None
 
     @property
@@ -857,7 +621,7 @@ def get_azure_credential():
     On Azure App Service (``WEBSITE_SITE_NAME`` set), System-Assigned Managed Identity
     is disabled by KT governance, so an explicit User-Assigned Managed Identity
     ``client_id`` is required and passed directly to ``ManagedIdentityCredential``.
-    Outside App Service, ``DefaultAzureCredential`` is used for local/Hosted runtimes.
+    Outside App Service, ``DefaultAzureCredential`` is used for local development.
 
     Returns:
         Configured Azure TokenCredential instance.

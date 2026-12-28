@@ -29,7 +29,7 @@ from src.admin.page import render_admin_page
 from src.admin.readiness import collect_admin_readiness
 from src.agent.scope import AnalysisScope
 from src.archive.models import ArchiveSource
-from src.config import Subscriber, get_settings
+from src.config import ORGANIZATION_PROFILE_MAX_CHARS, Subscriber, get_settings
 from src.orchestrator import RunSelection, get_run_store, parse_iso_utc, start_run
 from src.services.admin_config import AdminConfigConflictError, AdminConfigNotConfiguredError
 from src.ui.auth import enforce_same_origin_mutation, sign_in_redirect_url
@@ -241,6 +241,14 @@ class AutomaticRunTimeRequest(BaseModel):
         return parsed.strftime("%H:%M")
 
 
+class OrganizationRequest(BaseModel):
+    """Description of the organization given to the agents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=ORGANIZATION_PROFILE_MAX_CHARS)
+
+
 def _subscriber_payload(subscriber: Subscriber, managed: bool) -> dict:
     return {**subscriber.model_dump(mode="json"), "managed": managed}
 
@@ -272,10 +280,8 @@ def _parse_since(value: Optional[str]) -> Optional[datetime]:
 
 
 def _backend_label(settings) -> str:
-    """Header badge naming the configured Hosted Agent profile."""
-    if not settings.use_hosted_agent:
-        return "Hosted Agent configuration error"
-    return "Microsoft Foundry Hosted Agent"
+    """Header badge that tells whether analysis is configured."""
+    return "Azure Update Intelligence" if settings.use_foundry else "Foundry is not configured"
 
 
 @router.get("/admin", response_class=HTMLResponse, include_in_schema=False)
@@ -350,6 +356,35 @@ async def admin_diagnostics(
         warning=report.counts.get("warning", 0),
     )
     return report.model_dump(mode="json")
+
+
+@router.get("/api/admin/organization")
+async def admin_organization(_: AdminPrincipal = Depends(require_admin)) -> dict:
+    """Return the organization description the agents receive."""
+    configuration = get_admin_configuration()
+    try:
+        text = await configuration.get_organization()
+    except Exception as exc:
+        _raise_configuration_error(exc)
+    return {
+        "configuration_writable": configuration.configured,
+        "text": text,
+        "max_chars": ORGANIZATION_PROFILE_MAX_CHARS,
+    }
+
+
+@router.put("/api/admin/organization")
+async def admin_update_organization(
+    request: OrganizationRequest,
+    principal: AdminPrincipal = Depends(require_admin),
+) -> dict:
+    """Save the organization description; empty text restores the deployment value."""
+    try:
+        text = await get_admin_configuration().set_organization(request.text)
+    except Exception as exc:
+        _raise_configuration_error(exc)
+    logger.info("admin_organization_updated", principal=principal.display, characters=len(text))
+    return {"text": text}
 
 
 @router.get("/api/admin/subscribers")

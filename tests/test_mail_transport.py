@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
-from pathlib import Path
-
+from src.config import get_settings
 from src.email import transport as transport_module
+from src.email.digest import DigestItem
 from src.email.service import EmailService
 from src.email.transport import (
     GRAPH_SCOPE,
@@ -152,190 +153,70 @@ class TestGraphMailTransport:
         assert error.value.transient is False
 
 
-def _service(monkeypatch, **overrides) -> EmailService:
-    service = EmailService()
-    values = {
-        "mail_enabled": True,
-        "mail_timeout_s": 30,
-        "email_sender_address": SENDER,
-        "email_recipient_address": "admin@contoso.com",
-        "report_filtering_enabled": False,
-    }
-    values.update(overrides)
-    for name, value in values.items():
-        monkeypatch.setattr(service.settings, name, value)
-    ready = bool(values["mail_enabled"] and values["email_sender_address"])
-    monkeypatch.setattr(service, "_transport_ready", ready)
-    monkeypatch.setattr(service, "_use_email", ready and bool(values["email_recipient_address"]))
-    return service
-
-
 class TestEmailServiceDelivery:
-    @pytest.mark.asyncio
-    async def test_submit_builds_one_transport_from_settings(self, monkeypatch):
-        service = _service(monkeypatch)
-        sent = AsyncMock(return_value={"id": "m1"})
-        created = []
+    @pytest.fixture
+    def configure(self, monkeypatch):
+        """Set the mail settings of an :class:`EmailService`."""
 
-        class FakeTransport:
-            def __init__(self, sender_address, timeout_s=0):
-                created.append((sender_address, timeout_s))
+        def _configure(**values: str) -> EmailService:
+            defaults = {
+                "AZURE_TENANT_ID": "00000000-0000-0000-0000-000000000000",
+                "MAIL_ENABLED": "true",
+                "MAIL_LOGIC_APP_URL": "",
+                "MAIL_LOGIC_APP_AUDIENCE": "",
+                "EMAIL_SENDER_ADDRESS": SENDER,
+                "EMAIL_RECIPIENT_ADDRESS": "admin@contoso.com",
+            }
+            for name, value in {**defaults, **values}.items():
+                monkeypatch.setenv(name, value)
+            get_settings.cache_clear()
+            monkeypatch.setattr("src.config.get_azure_credential", lambda: _credential("token"))
+            return EmailService()
 
-            send = sent
-
-        monkeypatch.setattr("src.email.service.GraphMailTransport", FakeTransport)
-
-        await service._submit(MESSAGE)
-        await service._submit(MESSAGE)
-
-        assert created == [(SENDER, 30)]
-        assert sent.await_count == 2
-
-    @pytest.mark.asyncio
-    async def test_submit_without_configuration_fails_closed(self, monkeypatch):
-        service = _service(monkeypatch, mail_enabled=False)
-
-        with pytest.raises(MailTransportError):
-            await service._submit(MESSAGE)
+        return _configure
 
     @pytest.mark.asyncio
-    async def test_digest_is_delivered_through_graph_transport(self, monkeypatch):
-        service = _service(monkeypatch)
-        submit = AsyncMock(return_value={"id": "m1"})
-        monkeypatch.setattr(service, "_submit", submit)
-        service.build_digest_content = MagicMock(
-            return_value={"html_content": "<p>d</p>", "subject": "digest", "plain_content": "d"}
-        )
+    @pytest.mark.parametrize(
+        ("relay", "expected"),
+        [
+            ("", "https://graph.microsoft.com/v1.0/users/azbrief%40contoso.com/sendMail"),
+            (
+                "https://mail.azurewebsites.net/api/send-mail/triggers/manual/invoke?sig=s",
+                "https://mail.azurewebsites.net/api/send-mail/triggers/manual/invoke?sig=s",
+            ),
+        ],
+    )
+    async def test_the_relay_is_used_only_when_it_is_configured(
+        self, monkeypatch, configure, factory, relay, expected
+    ):
+        seen = []
 
-        sent = await service.send_digest_report([{"update": object()}], "2026-09-08")
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((str(request.url), json.loads(request.content)))
+            return httpx.Response(202, json={"status": "accepted"})
 
-        assert sent is True
-        message = submit.call_args.args[0]
-        assert message["senderAddress"] == SENDER
-        assert message["recipients"]["to"] == [{"address": "admin@contoso.com"}]
-        assert message["content"] == {
-            "subject": "digest",
-            "html": "<p>d</p>",
-            "plainText": "d",
-        }
+        _patch_client(monkeypatch, handler)
+        service = configure(MAIL_LOGIC_APP_URL=relay)
+        items = [DigestItem(factory.update(), factory.report())]
 
-    @pytest.mark.asyncio
-    async def test_digest_failure_is_reported_not_raised(self, monkeypatch):
-        service = _service(monkeypatch)
-        monkeypatch.setattr(
-            service, "_submit", AsyncMock(side_effect=MailTransportError("down", status_code=502))
-        )
-        service.build_digest_content = MagicMock(
-            return_value={"html_content": "<p>d</p>", "subject": "digest", "plain_content": "d"}
-        )
-
-        assert await service.send_digest_report([{"update": object()}], "2026-09-08") is False
-        assert service.last_delivery_error == {
-            "error_type": "MailTransportError",
-            "message": "down",
-            "status_code": 502,
-        }
+        assert await service.send_digest(items, date_range="2026-12-07 ~ 2026-12-13")
+        [(url, body)] = seen
+        assert url == expected
+        subject = body["content"]["subject"] if relay else body["message"]["subject"]
+        assert subject == "[AzBrief] 조치 필요 1건 | 2026-12-07 ~ 2026-12-13"
 
     @pytest.mark.asyncio
-    async def test_delivery_error_is_reset_and_hides_unexpected_details(self, monkeypatch):
-        service = _service(monkeypatch)
-        service.build_digest_content = MagicMock(
-            return_value={"html_content": "<p>d</p>", "subject": "digest", "plain_content": "d"}
+    async def test_unexpected_errors_do_not_reveal_addresses(self, configure, factory):
+        service = configure()
+        service._transport = MagicMock(
+            send=AsyncMock(side_effect=ValueError("admin@contoso.com rejected"))
         )
-        monkeypatch.setattr(
-            service, "_submit", AsyncMock(side_effect=ValueError("admin@contoso.com rejected"))
-        )
-
-        assert await service.send_digest_report([{"update": object()}], "2026-09-08") is False
+        assert not await service.send_digest([DigestItem(factory.update(), factory.report())])
         assert service.last_delivery_error == {
             "error_type": "ValueError",
             "message": "Unexpected ValueError while sending mail",
             "status_code": None,
         }
-
-        assert await service.send_digest_report([], "2026-09-08") is False
-        assert service.last_delivery_error["error_type"] == "NoItems"
-
-        monkeypatch.setattr(service, "_submit", AsyncMock(return_value={"id": "m1"}))
-        assert await service.send_digest_report([{"update": object()}], "2026-09-08") is True
-        assert service.last_delivery_error is None
-
-    @pytest.mark.asyncio
-    async def test_single_report_retries_once_on_a_transient_failure(
-        self, monkeypatch, sample_update, sample_analysis_result
-    ):
-        service = _service(monkeypatch)
-        submit = AsyncMock(side_effect=[MailTransportError("busy", status_code=503), {"id": "m2"}])
-        monkeypatch.setattr(service, "_submit", submit)
-        monkeypatch.setattr("asyncio.sleep", AsyncMock())
-        service.build_email_content = MagicMock(
-            return_value={"html_content": "<p>r</p>", "subject": "s", "plain_content": "r"}
-        )
-
-        sent = await service.send_analysis_report(sample_update, sample_analysis_result)
-
-        assert sent is True
-        assert submit.await_count == 2
-
-    @pytest.mark.asyncio
-    async def test_single_report_does_not_retry_a_rejection(
-        self, monkeypatch, sample_update, sample_analysis_result
-    ):
-        service = _service(monkeypatch)
-        submit = AsyncMock(side_effect=MailTransportError("rejected", status_code=400))
-        monkeypatch.setattr(service, "_submit", submit)
-        service.build_email_content = MagicMock(
-            return_value={"html_content": "<p>r</p>", "subject": "s", "plain_content": "r"}
-        )
-
-        sent = await service.send_analysis_report(sample_update, sample_analysis_result)
-
-        assert sent is False
-        assert submit.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_unconfigured_mail_prints_to_the_console(
-        self, monkeypatch, sample_update, sample_analysis_result
-    ):
-        service = _service(monkeypatch, mail_enabled=False)
-        submit = AsyncMock()
-        monkeypatch.setattr(service, "_submit", submit)
-        service._print_to_console = MagicMock(return_value=True)
-        service.build_email_content = MagicMock(
-            return_value={"html_content": "<p>r</p>", "subject": "s", "plain_content": "r"}
-        )
-
-        assert await service.send_analysis_report(sample_update, sample_analysis_result) is True
-        submit.assert_not_awaited()
-        service._print_to_console.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_submit_routes_through_shared_logic_app_when_configured(self, monkeypatch):
-        callback_url = "https://logic-az01-stg-cloudwiz-msp-mail-01.azurewebsites.net/api/send-mail/triggers/manual/invoke?sig=secret-sas"
-        service = _service(
-            monkeypatch,
-            mail_logic_app_url=callback_url,
-            mail_logic_app_audience="api://mail-relay",
-        )
-        seen = {}
-        cred = _credential("relay-token")
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen["url"] = str(request.url)
-            seen["headers"] = dict(request.headers)
-            seen["body"] = json.loads(request.content)
-            return httpx.Response(202, json={"status": "accepted"})
-
-        _patch_client(monkeypatch, handler)
-        monkeypatch.setattr("src.config.get_azure_credential", lambda: cred)
-
-        result = await service._submit(MESSAGE)
-
-        assert seen["url"] == callback_url
-        assert seen["headers"]["authorization"] == "Bearer relay-token"
-        assert seen["headers"]["x-caller-app"] == "azbrief"
-        assert seen["body"]["callerApp"] == "azbrief"
-        assert seen["body"]["messageId"] == result["id"]
 
 
 class TestLogicAppMailTransport:
@@ -406,7 +287,9 @@ class TestSharedMailWorkflowContract:
             "identity": "@appsetting('MAIL_MANAGED_IDENTITY_RESOURCE_ID')",
             "audience": "https://communication.azure.com",
         }
-        assert route["else"]["actions"]["Send_mail_acs"]["operationOptions"] == "DisableAsyncPattern"
+        assert (
+            route["else"]["actions"]["Send_mail_acs"]["operationOptions"] == "DisableAsyncPattern"
+        )
 
     def test_workflow_avoids_wdl_ast_string_empty_and_zero_arg_create_array(self):
         repo_root = Path(__file__).resolve().parent.parent
@@ -423,11 +306,7 @@ class TestSharedMailWorkflowContract:
         resources = arm["resources"]
         if isinstance(resources, dict):
             resources = list(resources.values())
-        site = next(
-            res
-            for res in resources
-            if res.get("type") == "Microsoft.Web/sites"
-        )
+        site = next(res for res in resources if res.get("type") == "Microsoft.Web/sites")
         app_settings = site["properties"]["siteConfig"]["appSettings"]
         by_name = {entry["name"]: entry["value"] for entry in app_settings}
 

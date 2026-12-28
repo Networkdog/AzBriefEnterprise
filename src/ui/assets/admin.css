@@ -307,6 +307,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
 .check-value code { color: var(--ink); }
 .readiness-summary.warn { border-left-color: var(--warning); background: var(--warning-soft); }
 .diagnostics-surface { margin: 16px 0 0; }
+.organization-field { display: flex; flex-direction: column; align-items: stretch; gap: 5px; margin-top: 14px; }
+.organization-field textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: 14px;
+  font-weight: 400; line-height: 1.7; resize: vertical; }
 .diagnostics-note { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.5;
   overflow-wrap: anywhere; }
 .diagnostics-surface .inline-check { margin: 10px 0 4px; }

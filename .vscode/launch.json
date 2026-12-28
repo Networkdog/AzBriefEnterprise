@@ -2,14 +2,47 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Attach to Python Functions",
+            "name": "Web app",
             "type": "debugpy",
-            "request": "attach",
-            "connect": {
-                "host": "localhost",
-                "port": 9091
-            },
-            "preLaunchTask": "func: host start"
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "module": "uvicorn",
+            "args": [
+                "src.main:app",
+                "--port",
+                "8000"
+            ]
+        },
+        {
+            "name": "Pages with sample articles (no Azure)",
+            "type": "debugpy",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "module": "scripts.preview_web"
+        },
+        {
+            "name": "Explain the latest update",
+            "type": "debugpy",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "module": "scripts.test_local",
+            "args": [
+                "analyze",
+                "--latest"
+            ],
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Scheduled run",
+            "type": "debugpy",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "module": "src.scheduler",
+            "console": "integratedTerminal"
         }
     ]
 }

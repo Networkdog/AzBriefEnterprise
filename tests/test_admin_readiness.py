@@ -15,10 +15,8 @@ LOGIC_APP_URL = (
 def _settings(**overrides) -> Settings:
     values = {
         "azure_tenant_id": "tenant",
-        "azure_subscription_id": "subscription",
         "azure_client_id": "identity",
         "foundry_project_endpoint": "https://account.services.ai.azure.com/api/projects/project",
-        "foundry_hosted_agent_name": "hosted",
         "checkpoint_blob_url": "https://acct.blob.core.windows.net/azbrief/state/checkpoint.json",
         "archive_file_path": "archive",
         "archive_ui_enabled": True,
@@ -37,6 +35,9 @@ class Configuration:
 
     async def get_subscribers(self):
         return [object()]
+
+    async def get_organization(self):
+        return "Contoso runs payments."
 
 
 @pytest.mark.asyncio
@@ -73,14 +74,14 @@ async def test_readiness_report_is_green_when_every_dependency_is_ready():
 @pytest.mark.asyncio
 async def test_readiness_report_keeps_partial_failures_actionable():
     report = await AdminReadinessCollector(
-        settings=_settings(foundry_hosted_agent_name=None, mail_enabled=False),
+        settings=_settings(foundry_project_endpoint=None, mail_enabled=False),
         configuration=Configuration(),
         runtime_ready=lambda: False,
     ).collect()
     checks = {check.id: check for section in report.sections for check in section.checks}
 
     assert report.ok is False
-    assert checks["hosted_agent"].ok is False
+    assert checks["foundry_endpoint"].ok is False
     assert checks["orchestrator_runtime"].ok is False
     assert checks["email_delivery"].ok is False
     assert "MAIL_ENABLED" in checks["email_delivery"].action
@@ -168,9 +169,10 @@ async def test_each_check_shows_its_configured_value_without_secrets():
     assert checks["foundry_endpoint"].value == (
         "https://account.services.ai.azure.com/api/projects/project"
     )
-    assert checks["hosted_agent"].value.startswith("hosted · active version · timeout ")
+    assert checks["foundry_model"].value == "gpt-6-luna"
+    assert checks["organization_profile"].value == "22 characters"
     assert checks["azure_identity"].value == (
-        "tenant tenant · subscription subscription · managed identity identity"
+        "tenant tenant · every readable subscription · managed identity identity"
     )
     assert checks["checkpoint_store"].value == (
         "Blob https://acct.blob.core.windows.net/azbrief/state/checkpoint.json"

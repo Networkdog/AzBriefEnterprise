@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from html import escape
@@ -15,6 +16,7 @@ from structlog.testing import capture_logs
 from src.services.microsoft_learn import (
     ALLOWED_FETCH_DOMAINS,
     DOCUMENTATION_REDIRECT_DOMAINS,
+    LEARN_MCP_URL,
     MAX_DOCUMENTATION_BYTES,
     MAX_DOCUMENTATION_LINKS,
     MAX_DOCUMENTATION_REDIRECTS,
@@ -152,23 +154,27 @@ async def test_heading_only_response_is_not_complete_documentation_evidence() ->
             "HTTPS://LEARN.MICROSOFT.COM:443/azure?view=azure-2026&tabs=cli&version=2"
             "&q=a%26b%3Dc&utm_source=test&UTM_custom=x&ocid=123#details",
             "",
-            "https://learn.microsoft.com/azure?view=azure-2026&tabs=cli&version=2&q=a%26b%3Dc",
+            "https://learn.microsoft.com/azure?view=azure-2026&version=2&q=a%26b%3Dc",
         ),
         (
             "../network/connect?api-version=2026-09-01&tabs=cli%2Cportal#configure",
             PAGE_URL,
-            "https://learn.microsoft.com/en-us/azure/network/connect"
-            "?api-version=2026-09-01&tabs=cli%2Cportal",
+            "https://learn.microsoft.com/en-us/azure/network/connect?api-version=2026-09-01",
         ),
         ("//other.example/article#part", PAGE_URL, "https://other.example/article"),
         ("#part", PAGE_URL, PAGE_URL),
-        ("?view=v2&tabs=powershell", PAGE_URL, PAGE_URL + "?view=v2&tabs=powershell"),
+        ("?view=v2&tabs=powershell", PAGE_URL, PAGE_URL + "?view=v2"),
         ("http://EXAMPLE.COM:80", "", "http://example.com/"),
         ("https://example.com/한글", "", "https://example.com/%ED%95%9C%EA%B8%80"),
         (
             "https://example.com/doc?data=required&cid=id&empty=&tabs=a&tabs=b",
             "",
-            "https://example.com/doc?data=required&cid=id&empty=&tabs=a&tabs=b",
+            "https://example.com/doc?data=required&cid=id&empty=",
+        ),
+        (
+            "https://review.learn.microsoft.com/en-us/azure/storage/overview?branch=pr-1",
+            "",
+            PAGE_URL,
         ),
     ],
 )
@@ -329,7 +335,7 @@ async def test_full_article_links_sections_warnings_tables_commands_and_visuals(
     assert page["links"] == [
         {
             "text": "Configure CLI",
-            "url": "https://learn.microsoft.com/en-us/azure/storage/configure?view=v2&tabs=cli",
+            "url": "https://learn.microsoft.com/en-us/azure/storage/configure?view=v2",
             "section": "Overview",
         },
         {
@@ -364,8 +370,7 @@ async def test_full_article_links_sections_warnings_tables_commands_and_visuals(
             "url": "https://learn.microsoft.com/en-us/azure/storage/media/example/portal.png",
             "alt": "Storage configuration pane",
             "caption": "Keep this setting enabled.",
-            "source_url": PAGE_URL,
-            "source_title": "Configure storage",
+            "section": "Prerequisites",
         }
     ]
     for noise in (
@@ -452,7 +457,7 @@ async def test_link_limit_counts_only_unique_valid_article_candidates(extra_uniq
 @pytest.mark.asyncio
 async def test_shortener_chain_relative_redirects_and_final_link_base() -> None:
     requests: list[str] = []
-    final_url = "https://learn.microsoft.com/en-us/azure/network/guide?view=v2&tabs=cli"
+    final_url = "https://learn.microsoft.com/en-us/azure/network/guide?view=v2"
     responses = [
         httpx.Response(301, headers={"Location": "https://go.microsoft.com/fwlink/start"}),
         httpx.Response(307, headers={"Location": "../next?linkid=123"}),
@@ -480,7 +485,7 @@ async def test_shortener_chain_relative_redirects_and_final_link_base() -> None:
     assert page["requested_url"] == "https://aka.ms/network"
     assert page["url"] == final_url
     assert page["links"][0]["url"] == (
-        "https://learn.microsoft.com/en-us/azure/network/details?view=v2&tabs=cli"
+        "https://learn.microsoft.com/en-us/azure/network/details?view=v2"
     )
 
 
@@ -839,96 +844,46 @@ async def test_cancellation_propagates_and_closes_open_streams(during_stream: bo
         assert stream.closed
 
 
-@pytest.mark.asyncio
-async def test_legacy_adapter_preserves_required_keys_and_limits_without_mutating_full_page(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    page: DocumentationPage = {
-        "title": "Complete page",
-        "url": PAGE_URL,
-        "requested_url": PAGE_URL,
-        "content": "Complete text " * 500,
-        "sections": [f"Section {index}" for index in range(20)],
-        "links": [],
-        "code_blocks": [],
-        "visuals": [],
-        "links_truncated": False,
-    }
-    service = MicrosoftLearnService()
-    fetch = AsyncMock(return_value={"success": True, "data": page, "error": ""})
-    monkeypatch.setattr(service, "fetch_documentation_page", fetch)
-    result = await service.fetch_page_content(PAGE_URL, max_chars=40)
-    assert result is not None
-    assert set(result) == {"title", "url", "content", "sections", "visuals"}
-    assert result["content"] == page["content"][:40] + "\n... (truncated)"
-    assert len(result["sections"]) == 15
-    assert len(page["sections"]) == 20
-    assert len(page["content"]) > 3000
-    assert service._client is None
-    fetch.assert_awaited_once_with(PAGE_URL)
-    fetch.return_value = {"success": False, "data": None, "error": "unavailable"}
-    assert await service.fetch_page_content(PAGE_URL) is None
+def _mcp_answer(*items: dict[str, str]) -> httpx.Response:
+    result = {"content": [{"type": "text", "text": json.dumps({"results": list(items)})}]}
+    event = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
+    return httpx.Response(
+        200,
+        headers={"Content-Type": "text/event-stream"},
+        text=f"event: message\ndata: {event}\n\n",
+    )
 
 
 @pytest.mark.asyncio
-async def test_legacy_adapter_exercises_safe_transport_and_returns_short_content_whole() -> None:
-    async with mock_service(lambda request: html_response()) as service:
-        result = await service.fetch_page_content(PAGE_URL)
-    assert result is not None
-    assert "Complete evidence." in result["content"]
-    assert "truncated" not in result["content"]
-
-
-@pytest.mark.asyncio
-async def test_learn_more_adapter_filters_exact_hosts_deduplicates_and_handles_shorteners() -> None:
-    requests: list[str] = []
+async def test_search_uses_the_learn_mcp_server_and_merges_hits_of_one_article() -> None:
+    requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(str(request.url))
-        if request.url.host == "aka.ms":
-            return httpx.Response(302, headers={"Location": "https://learn.microsoft.com/second"})
-        if request.url.path == "/failed":
-            return httpx.Response(503)
-        return html_response("<main><h1>Document</h1><p>" + "Evidence " * 50 + "</p></main>")
+        requests.append(request)
+        return _mcp_answer(
+            {"title": "Overview", "contentUrl": PAGE_URL + "#a", "content": "First"},
+            {"title": "Overview", "contentUrl": PAGE_URL + "#b", "content": "Second"},
+            {"title": "Broken", "contentUrl": "not a url", "content": "x"},
+        )
 
-    links = [
-        {"url": "https://evil.example/learn.microsoft.com"},
-        {"url": "https://aka.ms.evil.example/guide"},
-        {"url": "http://learn.microsoft.com/unsafe"},
-        {"url": "https://learn.microsoft.com:444/unsafe"},
-        {"url": "https://user:secret@learn.microsoft.com/unsafe"},
-        {"url": PAGE_URL + "?utm_source=one#first"},
-        {"url": PAGE_URL + "?utm_source=two#second"},
-        {"url": "https://aka.ms/second"},
-        {"url": "https://learn.microsoft.com/failed"},
-        {"url": "https://learn.microsoft.com/not-selected"},
-    ]
     async with mock_service(handler) as service:
-        results = await service.fetch_learn_more_contents(links, max_links=3, max_chars_per_page=60)
-    assert len(results) == 2
-    assert [result["url"] for result in results] == [
-        PAGE_URL,
-        "https://learn.microsoft.com/second",
-    ]
-    assert all(result["content"].endswith("\n... (truncated)") for result in results)
-    assert set(requests) == {
-        PAGE_URL,
-        "https://aka.ms/second",
-        "https://learn.microsoft.com/second",
-        "https://learn.microsoft.com/failed",
-    }
+        results = await service.search("storage   overview", top=5)
+    assert results == [{"title": "Overview", "url": PAGE_URL, "excerpt": "First\n\nSecond"}]
+    assert [str(request.url) for request in requests] == [LEARN_MCP_URL]
+    assert json.loads(requests[0].content)["params"]["arguments"] == {"query": "storage overview"}
 
 
 @pytest.mark.asyncio
-async def test_empty_or_nonpositive_batch_does_not_fetch_and_child_cancellation_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    service = MicrosoftLearnService()
-    fetch = AsyncMock(side_effect=asyncio.CancelledError())
-    monkeypatch.setattr(service, "fetch_page_content", fetch)
-    assert await service.fetch_learn_more_contents([]) == []
-    assert await service.fetch_learn_more_contents([{"url": PAGE_URL}], max_links=0) == []
-    assert await service.fetch_learn_more_contents([{"url": PAGE_URL}], max_links=-1) == []
-    assert not fetch.called
-    with pytest.raises(asyncio.CancelledError):
-        await service.fetch_learn_more_contents([{"url": PAGE_URL}])
+@pytest.mark.parametrize("failure", [httpx.Response(503), httpx.Response(200, json={"error": {}})])
+async def test_search_falls_back_to_the_site_api_when_mcp_is_unavailable(failure) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == LEARN_MCP_URL:
+            return failure
+        item = {"title": "Overview", "url": PAGE_URL, "description": "Text"}
+        return httpx.Response(200, json={"results": [item]})
+
+    async with mock_service(handler) as service:
+        assert [hit["url"] for hit in await service.search("storage")] == [PAGE_URL]
+
+    async with mock_service(lambda _: httpx.Response(500)) as service:
+        assert await service.search("storage") == []

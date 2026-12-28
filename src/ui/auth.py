@@ -425,7 +425,12 @@ def enforce_same_origin_mutation(request: Request) -> None:
 def sanitize_next_path(raw_next: Optional[str], default: str = "/admin") -> str:
     """Allow only local relative paths starting with a single ``/``."""
     candidate = (raw_next or "").strip()
-    if not candidate or not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate:
+    if (
+        not candidate
+        or not candidate.startswith("/")
+        or candidate.startswith("//")
+        or "\\" in candidate
+    ):
         return default
     parsed = urlparse(candidate)
     if parsed.scheme or parsed.netloc:

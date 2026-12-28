@@ -17,12 +17,6 @@ _ADMIN_ENV = (
     "ADMIN_REQUIRE_AUTH",
     "ADMIN_ALLOWED_PRINCIPALS",
     "FOUNDRY_PROJECT_ENDPOINT",
-    "FOUNDRY_HOSTED_AGENT_NAME",
-    "FOUNDRY_COORDINATOR_AGENT_NAME",
-    "FOUNDRY_RESOURCE_GRAPH_AGENT_NAME",
-    "FOUNDRY_AZURE_API_AGENT_NAME",
-    "FOUNDRY_REPORT_WRITER_AGENT_NAME",
-    "FOUNDRY_QUALITY_REVIEWER_AGENT_NAME",
 )
 
 
@@ -165,29 +159,6 @@ class TestRequireAdmin:
 
 
 class TestAdminPage:
-    def test_offline_preview_uses_validated_synthetic_archive_and_no_live_runs(self):
-        from scripts.preview_web import create_app
-        from src.archive.models import ArchiveDocumentV1, ArchivePage
-
-        with TestClient(create_app()) as client:
-            for path in ("/admin", "/archive"):
-                response = client.get(path)
-                assert response.status_code == 200
-                assert "SYNTHETIC PREVIEW" in response.text
-                assert "default-src 'none'" in response.headers["content-security-policy"]
-            listing = ArchivePage.model_validate(client.get("/api/archive/analyses").json())
-            assert len(listing.items) == 25
-            assert listing.has_more
-            detail = client.get("/api/archive/analyses/" + listing.items[0].archive_id).json()
-            assert ArchiveDocumentV1.model_validate(detail).report_language == "en"
-            assert "job_relevance" not in str(detail)
-            assert (
-                client.post(
-                    "/api/admin/runs", json={"mode": "recent", "recent_count": 1}
-                ).status_code
-                == 409
-            )
-
     def test_shared_control_surface_design_uses_accessible_light_tokens(self):
         assert "--canvas: #f4f6f7" in CONTROL_SURFACE_BASE_CSS
         assert "--surface: #ffffff" in CONTROL_SURFACE_BASE_CSS
@@ -272,22 +243,22 @@ class TestAdminPage:
         html = render_admin_page(nonce="n", profile="enterprise", user="admin")
 
         assert "main { width: 100%; max-width: 1180px; margin: 0 auto;" in html
-        assert html.count('class="panel ') == 6
-        assert html.count('class="panel-header"') == 6
+        assert html.count('class="panel ') == 7
+        assert html.count('class="panel-header"') == 7
         assert "function initializeCollapsiblePanels()" in html
         assert "document.querySelectorAll('section.panel')" in html
         assert "button.setAttribute('aria-expanded', 'true')" in html
         assert "button.setAttribute('aria-controls', body.id)" in html
         assert "body.hidden = collapsed; caption.hidden = !collapsed;" in html
         assert "initializeCollapsiblePanels(); updateRunFields();" in html
-        assert html.count("setPanelCaption(") == 7
+        assert html.count("setPanelCaption(") == 8
         assert "'status', data.ready" in html
         assert "setPanelCaption('run'" in html
         assert "setPanelCaption('subscriber'" in html
         assert "setPanelCaption('administrator'" in html
         assert "'schedule'," in html
         assert "setPanelCaption('updates'" in html
-        assert html.count('action-surface"') == 5
+        assert html.count('action-surface"') == 6
         assert html.count('action-table"') == 5
         assert ".action-table th:first-child, .action-table td:first-child" in html
         assert "<thead><tr><th>Details</th><th>Run ID</th>" in html
@@ -363,7 +334,7 @@ class TestAdminPage:
         page = render_admin_page("nonce", "enterprise", "admin")
 
         assert 'aria-label="Console sections"' in page
-        assert page.count('data-section="') == 6
+        assert page.count('data-section="') == 8  # seven links and one selector
         assert "window.addEventListener('hashchange'" in page
         assert "function filterTable(id)" in page
         assert "tr.dataset.status = r.status" in page
@@ -491,10 +462,10 @@ class TestAdminRoutes:
 
         async def fake_readiness():
             check = ReadinessCheck(
-                id="hosted_agent",
-                name="Hosted Agent",
+                id="foundry_model",
+                name="Model deployment",
                 ok=True,
-                detail="azbrief-analysis-hosted · v11",
+                detail="gpt-6-luna",
             )
             return ReadinessReport(
                 ok=True,
@@ -517,7 +488,7 @@ class TestAdminRoutes:
         payload = client.get("/api/admin/status").json()
         assert payload["ok"] is True
         assert payload["ready"] == payload["total"] == 1
-        assert payload["sections"][0]["checks"][0]["id"] == "hosted_agent"
+        assert payload["sections"][0]["checks"][0]["id"] == "foundry_model"
         serialized = str(payload).lower()
         for forbidden in ("accesskey", "api_key", "connection string=", "secret"):
             assert forbidden not in serialized
@@ -903,7 +874,8 @@ def test_admin_env_names_are_documented():
         "ADMIN_UI_ENABLED",
         "ADMIN_ALLOWED_PRINCIPALS",
         "FOUNDRY_PROJECT_ENDPOINT",
-        "FOUNDRY_HOSTED_AGENT_NAME",
+        "FOUNDRY_MODEL_DEPLOYMENT",
+        "ORGANIZATION_PROFILE",
         "SCHEDULE_CRON_EXPRESSION",
         "SCHEDULE_DISPATCH_ENABLED",
     ):
@@ -912,7 +884,6 @@ def test_admin_env_names_are_documented():
         "LLM_BACKEND",
         "AZURE_OPENAI_ENDPOINT",
         "AZURE_OPENAI_DEPLOYMENT_NAME",
-        "FOUNDRY_PRIMARY_AGENT_NAME",
-        "FOUNDRY_ENRICHMENT_AGENTS",
+        "FOUNDRY_HOSTED_AGENT_NAME",
     ):
         assert f"'{removed}'" not in content

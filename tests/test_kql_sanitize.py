@@ -1,8 +1,8 @@
-"""Tests for KQL sanitization logic in src/agent/tools.py."""
+"""Tests for KQL sanitization logic in src/services/kql.py."""
 
 import pytest
 
-from src.agent.tools import sanitize_kql
+from src.services.kql import sanitize_kql
 
 
 class TestSanitizeKql:

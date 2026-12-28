@@ -632,7 +632,7 @@ $('status-diagnose').addEventListener('click', async () => {
   testMail.checked = false;
   button.disabled = true; testMail.disabled = true;
   lastDiagnostics = null; $('diagnostics-results').hidden = true;
-  message.textContent = 'Running live diagnostics… this may take several minutes.';
+  message.textContent = 'Running live diagnostics… this may take a minute.';
   try {
     const report = await api('/api/admin/diagnostics', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -666,6 +666,17 @@ async function loadRuns() {
     tr.dataset.status = r.status;
     action.appendChild(button); tr.prepend(action); return tr;
   }), 10, 'No runs found.');
+}
+
+async function loadOrganization() {
+  const data = await api('/api/admin/organization');
+  const field = $('organization-text');
+  if (document.activeElement !== field) field.value = data.text;
+  field.maxLength = data.max_chars; field.readOnly = !data.configuration_writable;
+  $('organization-save').disabled = !data.configuration_writable;
+  $('organization-msg').textContent = data.configuration_writable ? ''
+    : 'Read-only. Set ORGANIZATION_PROFILE in the application settings.';
+  setPanelCaption('organization', data.text.length.toLocaleString() + ' characters');
 }
 
 async function loadSubs() {
@@ -832,6 +843,21 @@ $('sub-form').addEventListener('submit', async (event) => {
   finally { button.disabled = false; }
 });
 
+$('organization-form').addEventListener('submit', async (event) => {
+  event.preventDefault(); const button = $('organization-save'); button.disabled = true;
+  $('organization-msg').textContent = 'Saving…';
+  try {
+    const data = await api('/api/admin/organization', {
+      method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: $('organization-text').value})
+    });
+    $('organization-text').value = data.text;
+    $('organization-msg').textContent = 'Saved. New articles use it.';
+    await loadStatus();
+  } catch (e) { $('organization-msg').textContent = 'Save failed: ' + e.message; }
+  finally { button.disabled = false; }
+});
+
 $('schedule-form').addEventListener('submit', async (event) => {
   event.preventDefault(); const button = $('schedule-add'); button.disabled = true;
   $('schedule-msg').textContent = 'Saving…';
@@ -870,7 +896,8 @@ async function refresh() {
 async function refreshAll() {
   $('refresh-all').disabled = true; $('refresh-status').textContent = 'Refreshing...';
   const jobs = [[loadStatus, 'status', null, 0], [loadRuns, 'run', 'runs', 10],
-    [loadSchedules, 'schedule', 'schedules', 5], [loadSubs, 'subscriber', 'subs', 6],
+    [loadSchedules, 'schedule', 'schedules', 5], [loadOrganization, 'organization', null, 0],
+    [loadSubs, 'subscriber', 'subs', 6],
     [loadAdmins, 'administrator', 'admins', 3], [loadUpdates, 'updates', 'updates', 4]];
   const results = await Promise.all(jobs.map(async ([load, key, table, columns]) => {
     try { return (await load()) !== false; }
@@ -879,7 +906,8 @@ async function refreshAll() {
       const caption = document.querySelector('[data-panel-key="' + key + '"] .panel-caption');
       if (caption) caption.textContent = 'Unavailable';
       if (table && !$(table).querySelector('[data-table-row]')) fill($(table), [], columns, message);
-      if (!table) { $('status-summary').className = 'readiness-summary bad'; $('status-summary').textContent = message; }
+      if (key === 'organization') $('organization-msg').textContent = message;
+      if (key === 'status') { $('status-summary').className = 'readiness-summary bad'; $('status-summary').textContent = message; }
       return false;
     }
   }));
@@ -897,7 +925,7 @@ async function refreshAll() {
   }));
   window.addEventListener('hashchange', () => activateSection(location.hash.slice(1), true));
   const initial = location.hash.slice(1);
-  activateSection(['status', 'run', 'schedule', 'subscriber', 'administrator', 'updates'].includes(initial) ? initial : 'status');
+  activateSection(document.querySelector('[data-section="' + CSS.escape(initial) + '"]') ? initial : 'status');
   $('refresh-all').addEventListener('click', refreshAll);
   await refreshAll();
   setInterval(refresh, 10000);

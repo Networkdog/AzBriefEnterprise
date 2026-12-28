@@ -36,8 +36,7 @@ AUTO_DISCOVER_SHARED="false"
 WHAT_IF_ONLY=0
 TARGET_SUBSCRIPTION_IDS=""
 FOUNDRY_ENDPOINT=""
-FOUNDRY_AGENT_NAME="azbrief-analysis-hosted"
-FOUNDRY_AGENT_VERSION=""
+FOUNDRY_MODEL_DEPLOYMENT="gpt-6-luna"
 SCHEDULE_CRON="0 2 * * *"
 ENABLE_MAIL="false"
 EMAIL_SENDER=""
@@ -93,8 +92,7 @@ while [ $# -gt 0 ]; do
     --what-if) WHAT_IF_ONLY=1; shift ;;
     --target-subscriptions) TARGET_SUBSCRIPTION_IDS="$2"; shift 2 ;;
     --foundry-endpoint) FOUNDRY_ENDPOINT="$2"; shift 2 ;;
-    --foundry-agent-name) FOUNDRY_AGENT_NAME="$2"; shift 2 ;;
-    --foundry-agent-version) FOUNDRY_AGENT_VERSION="$2"; shift 2 ;;
+    --foundry-model-deployment) FOUNDRY_MODEL_DEPLOYMENT="$2"; shift 2 ;;
     --schedule-cron) SCHEDULE_CRON="$2"; shift 2 ;;
     --enable-mail) ENABLE_MAIL="true"; shift ;;
     --email-sender) EMAIL_SENDER="$2"; shift 2 ;;
@@ -141,7 +139,7 @@ if [ -n "$CONFIG_FILE" ]; then
   echo "==> Loading configuration from '$CONFIG_FILE'..."
   eval "$("$PY_HELPER" - "$CONFIG_FILE" <<'PY'
 import json, re, shlex, sys
-raw_lines = [ln for ln in open(sys.argv[1], encoding="utf-8").splitlines() if not re.match(r"^\s*//", ln)]
+raw_lines = [ln for ln in open(sys.argv[1], encoding="utf-8").read().splitlines() if not re.match(r"^\s*//", ln)]
 cfg = json.loads("\n".join(raw_lines))
 def s(k, alt=""):
     v = cfg.get(k)
@@ -181,8 +179,7 @@ pairs = {
     "CFG_SCOPED_RBAC": s("resourceScopedDataPlaneRbac"),
     "CFG_TSUBS": s("targetSubscriptionIds"),
     "CFG_FD_EP": s("foundryEndpoint"),
-    "CFG_FD_AG": s("foundryAgentName"),
-    "CFG_FD_VER": s("foundryAgentVersion"),
+    "CFG_FD_MODEL": s("foundryModelDeployment"),
     "CFG_CRON": s("scheduleCronExpression"),
     "CFG_ENABLE_MAIL": s("enableMail"),
     "CFG_MAIL_SENDER": s("emailSenderAddress"),
@@ -232,8 +229,7 @@ PY
   [ -n "$CFG_SCOPED_RBAC" ] && RESOURCE_SCOPED_RBAC="$CFG_SCOPED_RBAC"
   [ -z "$TARGET_SUBSCRIPTION_IDS" ] && TARGET_SUBSCRIPTION_IDS="$CFG_TSUBS"
   [ -z "$FOUNDRY_ENDPOINT" ] && FOUNDRY_ENDPOINT="$CFG_FD_EP"
-  [ -n "$CFG_FD_AG" ] && FOUNDRY_AGENT_NAME="$CFG_FD_AG"
-  [ -z "$FOUNDRY_AGENT_VERSION" ] && FOUNDRY_AGENT_VERSION="$CFG_FD_VER"
+  [ -n "$CFG_FD_MODEL" ] && [ "$FOUNDRY_MODEL_DEPLOYMENT" = "gpt-6-luna" ] && FOUNDRY_MODEL_DEPLOYMENT="$CFG_FD_MODEL"
   [ -n "$CFG_CRON" ] && SCHEDULE_CRON="$CFG_CRON"
   [ -n "$CFG_ENABLE_MAIL" ] && ENABLE_MAIL="$CFG_ENABLE_MAIL"
   [ -z "$EMAIL_SENDER" ] && EMAIL_SENDER="$CFG_MAIL_SENDER"
@@ -565,27 +561,45 @@ if [ "$AUTH_PROVIDER" = "password" ]; then
   fi
 fi
 
-MISSING_ST_GROUPS_JSON="[]"
+CREATE_ST_PE="false"
 CREATE_KV_PE="false"
 DEPLOY_WEBAPP_PE="$ENABLE_WEBAPP_PE"
 PRE_EXISTING_WEBAPP_PE_ID=""
 SKIP_DIAG_SETTINGS="false"
-SITES_DNS_ID=""; BLOB_DNS_ID=""; TABLE_DNS_ID=""; QUEUE_DNS_ID=""; VAULT_DNS_ID=""
+SITES_DNS_ID=""; BLOB_DNS_ID=""; VAULT_DNS_ID=""
 
 ALL_PES_JSON="[]"
 if [ -n "$EXISTING_STORAGE_ID" ] || [ -n "$EXISTING_KV_ID" ] || [ -n "$PE_SUBNET_ID" ]; then
   ALL_PES_JSON="$(az network private-endpoint list -o json 2>/dev/null || echo "[]")"
 fi
 
+# Prints the id of a Private DNS zone that is linked to the VNet of the Private Endpoints. In KT the
+# zones live in a hub subscription and Azure Policy registers the records, so nothing is found here.
+linked_dns_zone() {
+  local zone_id zone_rg linked
+  while IFS=$'\t' read -r zone_id zone_rg; do
+    [ -z "$zone_id" ] && continue
+    linked="$(az network private-dns link vnet list -g "$zone_rg" -z "$1" --query "length([?to_lower(virtualNetwork.id)=='${PE_VNET_ID,,}'])" -o tsv 2>/dev/null | tr -d '\r' || true)"
+    if [ "${linked:-0}" != "0" ]; then printf '%s' "$zone_id"; return 0; fi
+  done < <(az network private-dns zone list --query "[?name=='$1'].[id,resourceGroup]" -o tsv 2>/dev/null | tr -d '\r')
+  return 0
+}
+if [ -n "$PE_SUBNET_ID" ]; then
+  PE_VNET_ID="${PE_SUBNET_ID%%/subnets/*}"
+  SITES_DNS_ID="$(linked_dns_zone privatelink.azurewebsites.net)"
+  BLOB_DNS_ID="$(linked_dns_zone privatelink.blob.core.windows.net)"
+  VAULT_DNS_ID="$(linked_dns_zone privatelink.vaultcore.azure.net)"
+fi
+
 if [ -n "$EXISTING_STORAGE_ID" ] && [ -n "$PE_SUBNET_ID" ] && [ "$CREATE_MISSING_SHARED_PES" = "true" ]; then
-  MISSING_ST_GROUPS_JSON="$(printf '%s' "$ALL_PES_JSON" | "$PY_HELPER" -c '
+  CREATE_ST_PE="$(printf '%s' "$ALL_PES_JSON" | "$PY_HELPER" -c '
 import json, sys
 target = sys.argv[1].lower()
 pes = json.load(sys.stdin) or []
 have = {str(g).lower() for pe in pes if pe.get("provisioningState") in (None, "Succeeded")
         for c in (pe.get("privateLinkServiceConnections") or []) + (pe.get("manualPrivateLinkServiceConnections") or [])
         if str(c.get("privateLinkServiceId") or "").lower() == target for g in (c.get("groupIds") or [])}
-print(json.dumps([g for g in ("blob",) if g not in have]))
+print("false" if "blob" in have else "true")
 ' "$EXISTING_STORAGE_ID")"
 fi
 
@@ -675,9 +689,35 @@ json.dump(body, open(sys.argv[6], "w", encoding="utf-8"))
       if az rest --method put --url "$FD_PROJ_URL" --body "@$FD_PROJ_BODY" -o none >/dev/null 2>&1; then
         echo "    Created Foundry project '$FD_PROJECT_NAME'."
       else
-        echo "[WARN] Could not create Foundry project '$FD_PROJECT_NAME' under '$FD_ACCOUNT_NAME' with current permissions. Run ./scripts/deploy_kt_foundry.ps1 or ask the AI RG owner." >&2
+        echo "[WARN] Could not create Foundry project '$FD_PROJECT_NAME' under '$FD_ACCOUNT_NAME' with current permissions. Ask the AI RG owner to create it." >&2
       fi
       rm -f "$FD_PROJ_BODY"
+    fi
+
+    if FD_MODEL="$(az cognitiveservices account deployment show -g "$FD_ACCOUNT_RG" -n "$FD_ACCOUNT_NAME" --deployment-name "$FOUNDRY_MODEL_DEPLOYMENT" --query "[properties.model.name, properties.model.version, sku.name, to_string(sku.capacity)] | join(' ', @)" -o tsv 2>/dev/null | tr -d '\r')" && [ -n "$FD_MODEL" ]; then
+      FD_CAPACITY="${FD_MODEL##* }"
+      echo "==> Model deployment '$FOUNDRY_MODEL_DEPLOYMENT' exists (${FD_MODEL% *}, capacity=$FD_CAPACITY)."
+      if [[ "$FD_MODEL" != *Provisioned* ]] && [ "$FD_CAPACITY" -lt 100 ] 2>/dev/null; then
+        echo "[WARN] Raise the capacity of '$FOUNDRY_MODEL_DEPLOYMENT' to at least 100 (100,000 tokens per minute). Updates with long documents fail below that." >&2
+      fi
+    elif [ "$FOUNDRY_MODEL_DEPLOYMENT" != "gpt-6-luna" ]; then
+      echo "[WARN] Model deployment '$FOUNDRY_MODEL_DEPLOYMENT' was not found under '$FD_ACCOUNT_NAME'. Create it or set 'foundryModelDeployment' to an existing deployment." >&2
+    elif [ "$WHAT_IF_ONLY" -eq 1 ]; then
+      echo "==> [What-If] Model deployment '$FOUNDRY_MODEL_DEPLOYMENT' does not exist yet; will create it on deployment."
+    else
+      # A deployment below 100,000 tokens per minute rejects updates with long documents.
+      FD_MODEL_CREATED=0
+      for capacity in 200 100; do
+        echo "==> Creating model deployment '$FOUNDRY_MODEL_DEPLOYMENT' (2026-09-22, GlobalStandard, capacity=$capacity) under '$FD_ACCOUNT_NAME'..."
+        if az cognitiveservices account deployment create -g "$FD_ACCOUNT_RG" -n "$FD_ACCOUNT_NAME" --deployment-name "$FOUNDRY_MODEL_DEPLOYMENT" \
+          --model-name gpt-6-luna --model-version 2026-09-22 --model-format OpenAI --sku-name GlobalStandard --sku-capacity "$capacity" -o none; then
+          FD_MODEL_CREATED=1
+          break
+        fi
+      done
+      if [ "$FD_MODEL_CREATED" -eq 0 ]; then
+        echo "[WARN] Could not create the model deployment (permission or quota). Ask the AI RG owner to create '$FOUNDRY_MODEL_DEPLOYMENT' with a capacity of at least 100, or set 'foundryModelDeployment' to an existing deployment." >&2
+      fi
     fi
   fi
 fi
@@ -757,24 +797,23 @@ trap cleanup_all EXIT
 DO_RBAC="false"
 [ "$ASSIGN_RBAC" -eq 1 ] && [ "$SKIP_RBAC" -eq 0 ] && DO_RBAC="true"
 
-"$PY_HELPER" - "$PARAM_FILE" "$RG_TAGS_JSON" "$EXTRA_TAGS_JSON" "$MISSING_ST_GROUPS_JSON" "$ALLOWED_IP_CIDRS" \
+"$PY_HELPER" - "$PARAM_FILE" "$RG_TAGS_JSON" "$EXTRA_TAGS_JSON" "$CREATE_ST_PE" "$ALLOWED_IP_CIDRS" \
   "$LOCATION" "$NAME" "$PYTHON_VERSION" "$PLAN_SKU" "$ENABLE_ALWAYS_ON" \
   "$EXISTING_PLAN_ID" "$EXISTING_STORAGE_ID" "$EXISTING_KV_ID" "$EXISTING_LAW_ID" \
   "$STORAGE_NAMESPACE" "$ARM_WEBAPP_PUBLIC_ACCESS" "$([ "$ORYX_BUILD" -eq 1 ] && echo true || echo false)" \
   "$([ "$PUBLIC_STORAGE" -eq 1 ] && echo false || echo true)" "$AUTH_PROVIDER" "$USE_KV_SECRET" "$ADMIN_USERNAME" "$ADMIN_PASSWORD_HASH" "$ADMIN_PASSWORD" \
   "${ENTRA_TENANT_ID:-$TENANT_ID}" "$ENTRA_CLIENT_ID" "$OPERATOR_OBJECT_IDS" \
-  "$TARGET_SUBSCRIPTION_IDS" "$FOUNDRY_ENDPOINT" "$FOUNDRY_AGENT_NAME" "$FOUNDRY_AGENT_VERSION" \
+  "$TARGET_SUBSCRIPTION_IDS" "$FOUNDRY_ENDPOINT" "$FOUNDRY_MODEL_DEPLOYMENT" \
   "$SCHEDULE_CRON" "$ENABLE_MAIL" "$EMAIL_SENDER" "$EMAIL_RECIPIENT" "$MAIL_LOGIC_SECRET" \
   "$VNET_SUBNET_ID" "$VNET_ROUTE_ALL" "$PE_SUBNET_ID" "$PE_RESOURCE_GROUP" "$DEPLOY_WEBAPP_PE" "$CREATE_KV_PE" \
-  "$SITES_DNS_ID" "$BLOB_DNS_ID" "$TABLE_DNS_ID" "$QUEUE_DNS_ID" "$VAULT_DNS_ID" \
+  "$SITES_DNS_ID" "$BLOB_DNS_ID" "$VAULT_DNS_ID" \
   "$DO_RBAC" "$RESOURCE_SCOPED_RBAC" "$SKIP_DIAG_SETTINGS" "$APP_SLUG" "$MANAGED_IDENTITY_NAME" "$EXISTING_MI_ID" "$DEDICATED_KV_NAME" <<'PY'
 import json, sys
 a = sys.argv[1:]
 rg_tags = json.loads(a[1] or "{}") or {}
 extra_tags = json.loads(a[2] or "{}") or {}
-missing_groups = json.loads(a[3] or "[]")
 allowed_ips = [x.strip() for x in a[4].split(",") if x.strip()]
-tags = {"Application": a[49], "HostingPlatform": "app-service"}
+tags = {"Application": a[46], "HostingPlatform": "app-service"}
 for k, v in rg_tags.items():
     if not str(k).startswith("hidden-"):
         tags[str(k)] = str(v)
@@ -793,13 +832,13 @@ params = {
         "appServicePlanSku": {"value": a[8]},
         "enableAlwaysOn": {"value": b(a[9])},
         "existingAppServicePlanId": {"value": a[10]},
-        "managedIdentityName": {"value": a[50]},
-        "existingManagedIdentityId": {"value": a[51]},
+        "managedIdentityName": {"value": a[47]},
+        "existingManagedIdentityId": {"value": a[48]},
         "existingStorageAccountId": {"value": a[11]},
         "existingKeyVaultId": {"value": a[12]},
-        "dedicatedKeyVaultName": {"value": a[52]},
+        "dedicatedKeyVaultName": {"value": a[49]},
         "existingLogAnalyticsWorkspaceId": {"value": a[13]},
-        "skipDiagnosticSettings": {"value": b(a[48])},
+        "skipDiagnosticSettings": {"value": b(a[45])},
         "storageNamespaceOverride": {"value": a[14]},
         "webAppPublicNetworkAccess": {"value": a[15]},
         "allowedIpCidrs": {"value": allowed_ips},
@@ -815,27 +854,24 @@ params = {
         "operatorObjectIds": {"value": a[25]},
         "targetSubscriptionIds": {"value": a[26]},
         "foundryEndpoint": {"value": a[27]},
-        "foundryAgentName": {"value": a[28]},
-        "foundryAgentVersion": {"value": a[29]},
-        "scheduleCronExpression": {"value": a[30]},
-        "enableMail": {"value": b(a[31])},
-        "emailSenderAddress": {"value": a[32]},
-        "emailRecipientAddress": {"value": a[33]},
-        "mailLogicAppSecretName": {"value": a[34]},
-        "vnetIntegrationSubnetId": {"value": a[35]},
-        "vnetRouteAllEnabled": {"value": b(a[36])},
-        "privateEndpointSubnetId": {"value": a[37]},
-        "privateEndpointResourceGroup": {"value": a[38]},
-        "enableWebAppPrivateEndpoint": {"value": b(a[39])},
-        "storagePrivateEndpointGroups": {"value": missing_groups},
-        "createKeyVaultPrivateEndpoint": {"value": b(a[40])},
-        "sitesPrivateDnsZoneId": {"value": a[41]},
-        "blobPrivateDnsZoneId": {"value": a[42]},
-        "tablePrivateDnsZoneId": {"value": a[43]},
-        "queuePrivateDnsZoneId": {"value": a[44]},
-        "vaultPrivateDnsZoneId": {"value": a[45]},
-        "assignDataPlaneRbac": {"value": b(a[46])},
-        "resourceScopedDataPlaneRbac": {"value": b(a[47])},
+        "foundryModelDeployment": {"value": a[28]},
+        "scheduleCronExpression": {"value": a[29]},
+        "enableMail": {"value": b(a[30])},
+        "emailSenderAddress": {"value": a[31]},
+        "emailRecipientAddress": {"value": a[32]},
+        "mailLogicAppSecretName": {"value": a[33]},
+        "vnetIntegrationSubnetId": {"value": a[34]},
+        "vnetRouteAllEnabled": {"value": b(a[35])},
+        "privateEndpointSubnetId": {"value": a[36]},
+        "privateEndpointResourceGroup": {"value": a[37]},
+        "enableWebAppPrivateEndpoint": {"value": b(a[38])},
+        "createStoragePrivateEndpoint": {"value": b(a[3])},
+        "createKeyVaultPrivateEndpoint": {"value": b(a[39])},
+        "sitesPrivateDnsZoneId": {"value": a[40]},
+        "blobPrivateDnsZoneId": {"value": a[41]},
+        "vaultPrivateDnsZoneId": {"value": a[42]},
+        "assignDataPlaneRbac": {"value": b(a[43])},
+        "resourceScopedDataPlaneRbac": {"value": b(a[44])},
         "tags": {"value": tags},
     },
 }
@@ -879,6 +915,19 @@ HOST_NAME="$(printf '%s' "$DEPLOY_JSON" | "$PY_HELPER" -c 'import json,sys; prin
 WEBAPP_PE_ID="$(printf '%s' "$DEPLOY_JSON" | "$PY_HELPER" -c 'import json,sys; o=json.load(sys.stdin); print(o.get("webAppPrivateEndpointId",{}).get("value","") or sys.argv[1])' "$PRE_EXISTING_WEBAPP_PE_ID")"
 
 az rest --method post --url "https://management.azure.com/subscriptions/$CURRENT_SUB/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Web/sites/$NAME/config/configreferences/appsettings/refresh?api-version=2023-12-01" -o none >/dev/null 2>&1 || true
+
+FOUNDRY_USER_ROLE_ID="53ca6127-db72-4b80-b1b0-d745d6d5456d"
+READER_ROLE_ID="acdd72a7-3385-48ef-bd42-f606fba81ae7"
+if [ "$DO_RBAC" = "true" ]; then
+  echo "==> Assigning Reader and Foundry User to the managed identity..."
+  assign_role() {
+    az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal --role "$1" --scope "$2" -o none \
+      || echo "[WARN] Could not assign role $1 on $2." >&2
+  }
+  READER_SUBSCRIPTIONS="${TARGET_SUBSCRIPTION_IDS:-$CURRENT_SUB}"
+  for reader_sub in ${READER_SUBSCRIPTIONS//,/ }; do assign_role "$READER_ROLE_ID" "/subscriptions/$reader_sub"; done
+  if [ -n "${FD_ACCOUNT_ID:-}" ]; then assign_role "$FOUNDRY_USER_ROLE_ID" "$FD_ACCOUNT_ID"; fi
+fi
 
 [ "$GENERATED_PASSWORD" -eq 1 ] && echo "==> Generated admin password (stored in dedicated Key Vault, shown once): $ADMIN_PASSWORD"
 
@@ -992,11 +1041,13 @@ if [ -n "$PACKAGE_URI" ] && [ "$USE_DISABLED_SANDWICH" = "true" ]; then
 fi
 echo "Deployment succeeded: https://$HOST_NAME (Managed ID: $PRINCIPAL_ID)"
 if [ "$DO_RBAC" = "false" ]; then
-  echo "[Next Step for RBAC & M365 Administrator] Grant permissions to Managed Identity ($PRINCIPAL_ID) then restart '$NAME':"
-  echo "  1. Storage: Storage Blob Data Contributor (azbrief container)"
-  echo "  2. Shared Microsoft Foundry Account: Azure AI User (53ca6127-db72-4b80-b1b0-d745d6d5456d)"
-  if [ "$ENABLE_MAIL" = "true" ] && [ -z "$MAIL_LOGIC_SECRET" ]; then
-    echo "  3. Microsoft Graph (00000003-0000-0000-c000-000000000000): Application permission Mail.Send (b633e1c5-b582-4048-a93e-9f11b44c7e96) on principalId '$PRINCIPAL_ID'"
-  fi
-  echo "  4. Foundry Agents: run pwsh ./scripts/deploy_kt_foundry.ps1 from a Private-Link-connected host to deploy 5 Prompt Agents + '$FOUNDRY_AGENT_NAME'"
+  echo "[For the RBAC and Microsoft 365 administrators] Grant the managed identity (principalId=$PRINCIPAL_ID):"
+  echo "  - Reader ($READER_ROLE_ID) on ${TARGET_SUBSCRIPTION_IDS:-the management group or every subscription to inspect}"
+  echo "  - Foundry User, formerly Azure AI User ($FOUNDRY_USER_ROLE_ID), on the Foundry account (the app publishes and calls its own agents)"
+  echo "  - Storage Blob Data Contributor on the Storage Account (container 'azbrief')"
 fi
+if [ "$ENABLE_MAIL" = "true" ] && [ -z "$MAIL_LOGIC_SECRET" ]; then
+  echo "  - Microsoft Graph application permission Mail.Send (b633e1c5-b582-4048-a93e-9f11b44c7e96) for principalId=$PRINCIPAL_ID"
+fi
+if [ "$DO_RBAC" = "false" ]; then echo "  Then restart the app: az webapp restart -g $RESOURCE_GROUP -n $NAME"; fi
+echo "Open https://$HOST_NAME/admin and select 'Run diagnostics' to publish the agents and verify every connection."

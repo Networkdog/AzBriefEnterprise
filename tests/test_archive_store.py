@@ -5,16 +5,9 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from src.agent.analyzer import AnalysisResult, RelevanceStatus, UrgencyLevel
-from src.archive.models import (
-    ArchiveAnalysisResultV1,
-    ArchiveDocumentV1,
-    ArchiveQuery,
-    ArchiveSource,
-)
+from src.archive.models import ArchiveDocument, ArchiveQuery, ArchiveSource
 from src.archive.service import ArchiveService, create_archive_id
 from src.config import Settings
-from src.rss.parser import AzureUpdate
 from src.services.archive import (
     ArchiveConflictError,
     ArchiveIntegrityError,
@@ -26,6 +19,7 @@ from src.services.archive import (
     _summary_from_metadata,
     build_archive_store,
 )
+from tests.conftest import make_report, make_update
 
 UTC = timezone.utc
 
@@ -33,57 +27,22 @@ UTC = timezone.utc
 def _settings(**overrides) -> Settings:
     values = {
         "azure_tenant_id": "00000000-0000-0000-0000-000000000000",
-        "foundry_hosted_agent_name": "azbrief-analysis-hosted",
         "report_language": "ko",
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
 
 
-def _update(update_id: str = "570120", service: str = "Azure Kubernetes Service") -> AzureUpdate:
-    return AzureUpdate(
-        id=update_id,
-        title=f"Update {update_id}",
-        description="Description",
-        link=f"https://azure.microsoft.com/updates?id={update_id}",
-        published_date=datetime(2026, 8, 29, tzinfo=UTC),
-        categories=["Compute"],
-        azure_services=[service],
-        update_type="General Availability",
-        status=None,
+def _document(archive_id: str, update_id: str = "570120") -> ArchiveDocument:
+    update = make_update(
+        update_id, title=f"Update {update_id}", azure_services=["Azure Kubernetes Service"]
     )
-
-
-def _result(update_id: str = "570120", importance: str = "high") -> AnalysisResult:
-    return AnalysisResult(
-        update_id=update_id,
-        update_title=f"Update {update_id}",
-        relevance=RelevanceStatus.RELEVANT,
-        urgency=UrgencyLevel.HIGH,
-        importance=importance,
-        impact_level="medium",
-        job_relevance="high",
-        one_line_summary=f"Summary {update_id}",
-        relevance_reason="Relevant to the current environment.",
-        affected_resources=[],
-        impact_summary="Review required.",
-        recommendations=[],
-        reference_docs=[],
-        should_notify=True,
-    )
-
-
-def _document(archive_id: str, update_id: str = "570120") -> ArchiveDocumentV1:
-    return ArchiveDocumentV1(
+    return ArchiveDocument(
         archive_id=archive_id,
         analyzed_at=datetime(2026, 8, 30, 12, tzinfo=UTC),
         source=ArchiveSource.API_ANALYZE,
-        update=_update(update_id).to_dict(),
-        result=ArchiveAnalysisResultV1.model_validate(
-            _result(update_id).model_dump(
-                mode="json", exclude={"job_relevance", "visual_assets", "resource_queries"}
-            )
-        ),
+        update=update.to_dict(),
+        report=make_report(update_id, summary=f"Summary {update_id}"),
     )
 
 
@@ -142,13 +101,10 @@ class TestFileArchiveStore:
         store = FileArchiveStore(str(tmp_path))
         document = _document("8211694095999-0123456789abcdef0123456789abcdef")
         await store.put(document)
-        changed = ArchiveDocumentV1.model_validate(
+        changed = ArchiveDocument.model_validate(
             {
                 **document.model_dump(mode="json"),
-                "result": {
-                    **document.result.model_dump(mode="json"),
-                    "one_line_summary": "Changed",
-                },
+                "report": {**document.report.model_dump(mode="json"), "summary": "Changed"},
             }
         )
 
@@ -180,7 +136,7 @@ class TestFileArchiveStore:
         sql_document = _document(second_id, update_id="sql")
         sql_payload = sql_document.model_dump(mode="json")
         sql_payload["update"]["azure_services"] = ["Azure SQL Database"]
-        await store.put(ArchiveDocumentV1.model_validate(sql_payload))
+        await store.put(ArchiveDocument.model_validate(sql_payload))
 
         page = await store.list(ArchiveQuery(q="sql", service="SQL"))
 
@@ -208,67 +164,22 @@ class TestFileArchiveStore:
 
 class TestArchiveService:
     @pytest.mark.asyncio
-    async def test_service_builds_canonical_document_without_subscriber_data(self, tmp_path):
-        store = FileArchiveStore(str(tmp_path))
-        moment = datetime(2026, 8, 30, 12, tzinfo=UTC)
+    async def test_a_report_is_stored_with_its_announcement_and_run(self, tmp_path):
         service = ArchiveService(
-            store=store,
+            store=FileArchiveStore(str(tmp_path)),
             settings=_settings(),
-            clock=lambda: moment,
+            clock=lambda: datetime(2026, 8, 30, 12, tzinfo=UTC),
             id_factory=lambda: "a" * 32,
         )
-
-        result = _result()
-        result.visual_assets = [
-            {
-                "url": "https://learn.microsoft.com/azure/media/example.png",
-                "alt": "Example screenshot",
-            }
-        ]
-        receipt = await service.archive_analysis(
-            _update(),
-            result,
-            ArchiveSource.SCHEDULED_DIGEST,
-            run_id="run-1",
+        update, report = make_update(), make_report()
+        receipt = await service.archive_report(
+            update, report, ArchiveSource.SCHEDULED_DIGEST, run_id="run-1"
         )
         document = await service.get(receipt.archive_id)
 
         assert receipt.archived is True
-        assert document is not None
-        assert document.run_id == "run-1"
-        assert document.hosted_agent_name == "azbrief-analysis-hosted"
-        assert not ({"subscriber", "recipient", "email"} & set(document.model_dump()))
-        assert "visual_assets" not in document.result.model_dump()
-
-    @pytest.mark.asyncio
-    async def test_query_sets_archive_every_resource_without_changing_v1(self, tmp_path):
-        from src.agent.resource_evidence import (
-            register_resource_query,
-            resolve_resource_queries,
-            resource_evidence_context,
-        )
-        from tests.test_resource_evidence import query_result
-
-        result = _result()
-        with resource_evidence_context():
-            query = register_resource_query(query_result())
-            result.affected_resources, result.resource_queries = resolve_resource_queries(
-                [{"reference": query["resource_query_ref"], "reason": "Verified reason"}], []
-            )
-        service = ArchiveService(store=FileArchiveStore(str(tmp_path)), settings=_settings())
-        receipt = await service.archive_analysis(_update(), result, ArchiveSource.API_ANALYZE)
-        document = await service.get(receipt.archive_id)
-
-        assert document.schema_version == "1"
-        assert len(document.result.affected_resources) == 327
-        assert document.result.affected_resources[-1].name == "account326"
-        payload = document.model_dump_json()
-        assert "resource_queries" not in payload
-        assert "query_refs" not in payload
-        assert "portal_query" not in payload
-        assert query["resource_query_ref"] not in payload
-        page = await service.list(ArchiveQuery())
-        assert page.items[0].affected_resource_count == 327
+        assert (document.run_id, document.report) == ("run-1", report)
+        assert document.update.description == update.detail_description
 
     def test_detail_url_requires_the_archive_ui_to_be_enabled(self):
         disabled = ArchiveService(
@@ -301,9 +212,11 @@ class TestBlobMetadata:
         assert summary.archive_id == document.archive_id
         assert summary.title == document.update.title
         assert summary.azure_services == document.update.azure_services
-        assert summary.one_line_summary == document.result.one_line_summary
-        assert "job_relevance" not in metadata
-        assert "job_relevance" not in summary.model_dump()
+        assert summary.one_line_summary == document.report.summary
+        assert summary.headline == document.report.headline
+        assert summary.affected_resource_count == 1
+        # 이전 형식으로 저장된 항목도 목록에 계속 나타나야 한다.
+        assert _summary_from_metadata({**metadata, "schema_version": "1"}).title == summary.title
 
     def test_services_metadata_remains_valid_json_when_projection_is_truncated(self):
         document = _document("8211694095999-0123456789abcdef0123456789abcdef")
@@ -311,7 +224,7 @@ class TestBlobMetadata:
         payload["update"]["azure_services"] = [
             f"Service {index} " + "x" * 100 for index in range(30)
         ]
-        document = ArchiveDocumentV1.model_validate(payload)
+        document = ArchiveDocument.model_validate(payload)
 
         metadata = _metadata_from_document(document, document.model_dump_json().encode("utf-8"))
         summary = _summary_from_metadata(metadata)
@@ -379,7 +292,7 @@ class TestBlobArchiveStore:
         ]
         sql_payload = documents[1].model_dump(mode="json")
         sql_payload["update"]["azure_services"] = ["Azure SQL Database"]
-        documents[1] = ArchiveDocumentV1.model_validate(sql_payload)
+        documents[1] = ArchiveDocument.model_validate(sql_payload)
         listed = [
             _BlobListItem(
                 name=f"entries/{document.archive_id}.json",
@@ -408,7 +321,7 @@ class TestBlobArchiveStore:
         )
         payload = document.model_dump(mode="json")
         payload["update"]["title"] = "x" * 900 + " hidden-needle"
-        document = ArchiveDocumentV1.model_validate(payload)
+        document = ArchiveDocument.model_validate(payload)
         raw = document.model_dump_json().encode("utf-8")
         metadata = _metadata_from_document(document, raw)
         get_calls = []

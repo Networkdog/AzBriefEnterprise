@@ -2,20 +2,17 @@
 
 import pytest
 
-from src.agent.prompts import build_system_prompt, get_language_guide, get_translation_notes
-from src.agent.prompts.languages import has_curated_guide
+from src.agent.instructions import language_rules
 from src.config import Subscriber
+from src.email.digest import DigestItem, build_digest
 from src.i18n import (
     DEFAULT_LANGUAGE,
     LanguageSpec,
     fallback_chain,
     get_language,
     is_supported,
-    language_display,
-    language_name,
     normalize_language,
     register_language,
-    resolve,
     supported_language_codes,
 )
 from src.i18n.labels import get_labels, label_keys, missing_label_keys
@@ -49,11 +46,7 @@ class TestRegistry:
         assert is_supported("fr") is False
 
     def test_iso_name_is_used_for_unregistered_code(self):
-        assert language_name("vi") == "Vietnamese"
-
-    def test_display_name_includes_native_form(self):
-        assert language_display("ko") == "Korean (한국어)"
-        assert language_display("en") == "English"
+        assert get_language("vi").english_name == "Vietnamese"
 
     def test_default_language_is_the_chain_root(self):
         assert get_language(DEFAULT_LANGUAGE).fallback is None
@@ -67,17 +60,6 @@ class TestRegistry:
         assert get_language("ja").lang_attr == "ja"
 
 
-class TestResolve:
-    def test_picks_the_requested_language(self):
-        assert resolve({"ko": "가", "en": "a"}, "en") == "a"
-
-    def test_falls_through_to_default(self):
-        assert resolve({"ko": "가"}, "ja") == "가"
-
-    def test_returns_default_when_nothing_matches(self):
-        assert resolve({"de": "x"}, "fr", default="fallback") == "fallback"
-
-
 class TestLabels:
     def test_curated_languages_translate_every_key(self):
         for code in CURATED:
@@ -86,53 +68,31 @@ class TestLabels:
     def test_unknown_language_gets_a_complete_bundle(self):
         labels = get_labels("fr")
         assert set(labels) == set(label_keys())
-        assert labels["update_type"] == get_labels(DEFAULT_LANGUAGE)["update_type"]
+        assert labels["section_actions"] == get_labels(DEFAULT_LANGUAGE)["section_actions"]
 
     def test_regional_tag_resolves_to_base_bundle(self):
         assert get_labels("ja-JP") == get_labels("ja")
 
 
-class TestStyleGuides:
-    def test_curated_languages_ship_their_own_guide(self):
-        for code in CURATED:
-            assert has_curated_guide(code)
+class TestWritingRules:
+    def test_curated_languages_have_their_own_rules(self):
+        rules = {code: language_rules(code) for code in CURATED}
+        assert len(set(rules.values())) == len(CURATED)
+        assert "합쇼체" in rules["ko"]
 
-    def test_unknown_language_gets_a_synthesized_guide(self):
-        assert not has_curated_guide("fr")
-        guide = get_language_guide("fr")
-        assert "French" in guide
-        assert "Style Guide" in guide
-
-    def test_guide_is_never_empty(self):
-        for code in (*CURATED, "fr", "zz"):
-            assert get_language_guide(code).strip()
-
-    def test_report_phase_embeds_the_language_guide(self):
-        prompt = build_system_prompt(phase="report", language="ja")
-        assert get_language_guide("ja") in prompt
-
-    def test_planning_phase_omits_the_language_guide(self):
-        prompt = build_system_prompt(phase="planning", language="ja")
-        assert get_language_guide("ja") not in prompt
-
-    def test_translation_notes_are_optional(self):
-        assert get_translation_notes("ko")
-        assert get_translation_notes("fr") == ""
+    def test_an_unregistered_language_gets_general_rules_under_its_name(self):
+        assert "Write natural French as a native senior engineer would." in language_rules("fr")
 
 
 class TestRuntimeRegistration:
     def test_registering_a_language_invalidates_caches(self):
         code = "xq"
         assert not is_supported(code)
-        before = get_language_guide(code)
+        assert get_labels(code)
         try:
-            register_language(
-                LanguageSpec(code=code, english_name="Testish", native_name="Tëstish")
-            )
+            register_language(LanguageSpec(code=code, english_name="Testish", native_name="T"))
             assert is_supported(code)
-            after = get_language_guide(code)
-            assert after != before
-            assert "Testish (Tëstish)" in after
+            assert "Testish" in language_rules(code)
         finally:
             from src.i18n import _REGISTRY
 
@@ -143,14 +103,11 @@ class TestRuntimeRegistration:
 class TestRendersWithNewLanguage:
     """A language nobody has translated yet must still render, not crash."""
 
-    def test_template_helpers_accept_an_unregistered_language(self):
-        from src.email.templates import (
-            format_additional_checks_html,
-            get_relevance_colors,
-        )
-
-        assert get_relevance_colors("relevant", "fr")["label"]
-        assert "check" in format_additional_checks_html(["check"], "fr")
+    def test_a_digest_renders_in_an_unregistered_language(self, factory):
+        report = factory.report(language="fr", headline="TLS 1.0 n'est plus accepté")
+        message = build_digest([DigestItem(factory.update(), report)], language="fr")
+        assert 'lang="fr"' in message.html
+        assert "TLS 1.0 n&#x27;est plus accepté" in message.html
 
     def test_html_lang_attribute_uses_the_registry(self):
         assert get_language("ja-JP").lang_attr == "ja"

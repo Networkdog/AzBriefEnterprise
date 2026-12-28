@@ -5,19 +5,17 @@ Adding a language
 1. Add one :func:`register_language` call below.
 2. Add ``src/i18n/labels/<code>.py`` with a ``LABELS`` dict (optional — missing
    keys fall back through the chain, so a partial translation is safe).
-3. Add ``src/agent/prompts/languages/<code>.py`` with a ``STYLE_GUIDE`` string
-   (optional — a generic guide is generated from the registry entry otherwise).
+3. Add writing rules to ``src/agent/instructions.py`` (optional — general rules are used
+   with the registered language name otherwise).
 
-Nothing else in the codebase enumerates language codes: labels, prompt style
-guides, action-item findings and the config validator all read this registry.
+Nothing else in the codebase enumerates language codes: labels, writing rules, and the
+config validator all read this registry.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional, TypeVar
+from typing import Callable, Optional
 
 DEFAULT_LANGUAGE = "ko"
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -159,16 +157,6 @@ def supported_language_codes() -> tuple[str, ...]:
     return tuple(_REGISTRY.keys())
 
 
-def language_name(language: str) -> str:
-    """English name of a language, for LLM prompts."""
-    return get_language(language).english_name
-
-
-def language_display(language: str) -> str:
-    """Prompt-facing name including the native form, e.g. ``Korean (한국어)``."""
-    return get_language(language).display_name
-
-
 def fallback_chain(language: str) -> tuple[str, ...]:
     """Codes to try in order when resolving a per-language value.
 
@@ -186,35 +174,15 @@ def fallback_chain(language: str) -> tuple[str, ...]:
     return tuple(chain)
 
 
-def resolve(bundle: Mapping[str, T], language: str, default: Optional[T] = None) -> Optional[T]:
-    """Pick a language's entry from a ``{code: value}`` bundle via the fallback chain.
-
-    Args:
-        bundle: Per-language values, e.g. finding message templates.
-        language: Requested language code.
-        default: Returned when no code in the chain is present.
-
-    Returns:
-        The first matching entry, or ``default``.
-    """
-    for code in fallback_chain(language):
-        if code in bundle:
-            return bundle[code]
-    return default
-
-
 __all__ = [
     "DEFAULT_LANGUAGE",
     "LanguageSpec",
     "fallback_chain",
     "get_language",
     "is_supported",
-    "language_display",
-    "language_name",
     "normalize_language",
     "register_cache_clearer",
     "register_language",
-    "resolve",
     "supported_language_codes",
     "supported_languages",
 ]

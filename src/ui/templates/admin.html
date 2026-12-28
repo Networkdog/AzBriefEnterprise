@@ -38,9 +38,10 @@ __WEB_ICONS__
     <a href="#status" data-section="status" aria-current="location"><span class="nav-index">01</span>Overview</a>
     <a href="#run" data-section="run"><span class="nav-index">02</span>Manual runs</a>
     <a href="#schedule" data-section="schedule"><span class="nav-index">03</span>Schedules</a>
-    <a href="#subscriber" data-section="subscriber"><span class="nav-index">04</span>Subscribers</a>
-    <a href="#administrator" data-section="administrator"><span class="nav-index">05</span>Access</a>
-    <a href="#updates" data-section="updates"><span class="nav-index">06</span>Azure updates</a>
+    <a href="#organization" data-section="organization"><span class="nav-index">04</span>Organization</a>
+    <a href="#subscriber" data-section="subscriber"><span class="nav-index">05</span>Subscribers</a>
+    <a href="#administrator" data-section="administrator"><span class="nav-index">06</span>Access</a>
+    <a href="#updates" data-section="updates"><span class="nav-index">07</span>Azure updates</a>
   </nav>
   <div class="workspace-content">
   <section class="panel panel-status" aria-labelledby="status-title">
@@ -55,7 +56,7 @@ __WEB_ICONS__
       <div id="status-sections"></div>
       <div class="diagnostics-surface action-surface" aria-labelledby="diagnostics-title">
         <div class="subsection-heading"><h3 id="diagnostics-title">Live connectivity diagnostics</h3></div>
-        <p class="diagnostics-note">Check Foundry, Storage, Key Vault, mail and RSS from this app. This may take several minutes, start billed Hosted Agent compute and overwrite the diagnostics probe blob. No model call or email by default.</p>
+        <p class="diagnostics-note">Check Foundry, the Azure environment, Storage, Key Vault, mail and RSS from this app. This may take a minute, makes one short model call and overwrites the diagnostics probe blob. No email by default.</p>
         <label class="inline-check"><input id="diagnostics-send-email" type="checkbox" autocomplete="off" disabled aria-describedby="diagnostics-email-note">Send one test email via Logic App</label>
         <p class="diagnostics-note" id="diagnostics-email-note">Requires an enabled Logic App relay and one default recipient (EMAIL_RECIPIENT_ADDRESS).</p>
         <div class="action-row">
@@ -96,6 +97,22 @@ __WEB_ICONS__
         <thead><tr><th>Actions</th><th id="schedule-run-time">Run time (Local)</th><th>Cron (UTC)</th><th id="schedule-next-time">Next run (Local)</th><th>Source</th></tr></thead>
         <tbody id="schedules"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
       </table></div>
+    </div>
+  </section>
+
+  <section class="panel panel-organization" aria-labelledby="organization-title">
+    <div class="panel-header"><h2 id="organization-title">Organization</h2></div>
+    <div class="panel-body">
+      <form id="organization-form" class="action-surface">
+        <p class="diagnostics-note" id="organization-note">Every article explains an update for this organization. Describe the business, the main workloads, how subscriptions are named and assigned to teams, and the design rules that matter. The text is sent to the model, so leave out secrets and personal data.</p>
+        <label class="organization-field"><span class="field-heading"><span>Description</span><span class="field-requirement">Optional</span></span>
+          <textarea id="organization-text" rows="12" aria-describedby="organization-note" placeholder="e.g. We run managed Azure environments for 40 customers. Each workload has its own subscription named customer-workload-stage. All traffic leaves through hub firewalls and public endpoints are not allowed."></textarea>
+        </label>
+        <div class="action-row">
+          <span id="organization-msg" class="msg" role="status"></span>
+          <button id="organization-save" type="submit">Save</button>
+        </div>
+      </form>
     </div>
   </section>
 

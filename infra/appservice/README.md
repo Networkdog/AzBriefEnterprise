@@ -1,88 +1,65 @@
-# Azure App Service (Linux) Deployment — Dev GitHub Actions & KT Customer `.ZIP` Kit
+# `infra/appservice`
 
-AzBrief Enterprise runs natively on a single **Azure App Service (Linux)** Web App (including the singleton triggered WebJob `azbrief-digest-dispatcher`) with **Azure Blob Storage**, **Azure Key Vault**, **Microsoft Foundry Hosted Agent**, an optional **Shared Logic App Standard Mail Relay** ([`logicapp/`](../../logicapp/README.md)), and a dedicated **User-Assigned Managed Identity** (`System-Assigned` disabled) — **no Azure Container Apps, no Azure Container Registry (ACR), and no Docker runtime are required**.
+[프로젝트 README](../../README.ko.md) > [`infra`](../README.md) > `appservice`
 
-This directory supports two operational deployment tracks:
-
-1. **Developer Subscription CI/CD (GitHub Actions)**: Push to `main` (or trigger `workflow_dispatch`) in [`.github/workflows/deploy-appservice.yml`](../../.github/workflows/deploy-appservice.yml) to verify imports/tests, vendor Linux wheels, and deploy automatically via passwordless OIDC (`scripts/setup_github_actions.ps1`).
-2. **KT Customer Site `.ZIP` Delivery Kit**: Build once (`.\infra\appservice\Build-Package.ps1 -PythonVersion 3.12 -IncludeDeployKit`), transfer `artifacts/appservice/azbrief-customer-kit.zip` (and optional `shared-mail-logicapp-kit.zip`) to the customer workstation/jumpbox, and run `Deploy-AppService.ps1` / `deploy-appservice.sh` using **only Azure CLI (`az`)** — no Node.js, Python, Docker, Bicep CLI, or PyPI access needed at the customer site.
-
----
-
-## Files in `infra/appservice/`
-
-| File | Purpose |
-| --- | --- |
-| `Build-Package.ps1` / `build-package.sh` | Cross-platform builders creating `artifacts/appservice/azbrief.zip` (control plane + triggered WebJob + vendored Linux `manylinux` wheels + LF `startup.sh` + `.sha256`), pre-compiling `azuredeploy.json`, and producing `azbrief-customer-kit.zip` + `shared-mail-logicapp-kit.zip` (`-IncludeDeployKit`). |
-| `Deploy-AppService.ps1` / `deploy-appservice.sh` | **Track 2 (KT Customer `.ZIP` Deploy)**: Idempotent PowerShell / Bash deployment scripts supporting zero-argument `./deploy.config.json` execution, KT Azure Policy-compliant private App Service (`publicNetworkAccess: Disabled`), User-Assigned Managed Identity provisioning, zero deployer Storage writes, and 3-tier direct Kudu `.ZIP` streaming (`kudu_direct` → `kudu_resolve` → `kudu_temp_scm_ip`). |
-| `Recreate-KtFoundry.ps1` + `foundry-prompt-agents.json` | **Standalone KT Foundry Infrastructure & Agent Onboarding** (bundled inside `azbrief-customer-kit.zip` alongside `azbrief-hosted-source.pkg` and `recreate_kt_foundry.ps1`): Audits/recreates `aif-az01-stg-cloudwiz-msp-01` with `/27` VNet Injection (`sbn-az01-og084902-cloudwiz-msp-foundry-01`), guarantees Private Endpoint Private DNS Zones are linked to `vnet-az01-og084902-cloudwiz-msp-01`, configures `Selected Networks and Private Endpoints` IP allowlist for operator access, and deploys clean Capability Host + `proj-az01-stg-cloudwiz-msp-azbrief-01` + 5 Specialist Prompt Agents + `azbrief-analysis-hosted` using only `az` + `curl` (no `.venv`, `git`, or `azd` required). |
-| `deploy.config.example.json` | Canonical single-file JSON configuration template pre-filled for KT CloudWiz MSP shared infrastructure (`/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa`, `rg-az01-og084902-stg-cloudwiz-msp-azbrief-01`, initial built-in operator `admin` / `password` salted `pbkdf2_sha256` verifier, dedicated Key Vault only when needed). |
-| `CUSTOMER_DEPLOY_KO.md` | Korean 3-step customer-site deployment & RBAC handoff guide bundled inside `azbrief-customer-kit.zip`. |
-| `azuredeploy.json` / `main.json` | Pre-compiled ARM JSON built from `main.bicep` so closed-network jumpboxes never need to download the `az bicep` binary. |
-| `main.bicep` / `shared-private-endpoints.bicep` / `storage-setup.bicep` / `keyvault-setup.bicep` | Declarative Bicep templates for shared-infrastructure or standalone App Service + User-Assigned Managed Identity + Private Endpoints + Log Analytics `allLogs` diagnostic settings. |
-| `startup.sh` | LF-normalized Linux startup script placing `.python_packages/lib/site-packages` ahead of `$PYTHONPATH`, ensuring WebJob executability, and starting single-process Uvicorn. |
-| `platform.bicep` | Dev/POC shared-foundation bootstrapper (`scripts/provision_appservice_platform.ps1`). |
-
----
-
-## Verifying the deployed configuration
-
-Use **Admin → Overview → Run diagnostics** from the deployed site. `main.bicep` derives
-`AZBRIEF_KEY_VAULT_REFERENCES` from the same reference strings as the app settings. Never put
-secret values in this map. A code-only upgrade of an older site relies on ARM reference discovery;
-if the identity cannot read the site configuration, redeploy the current template. A site without
-vault references needs no extra role. The optional Logic App submission test requires one
-`emailRecipientAddress` (`EMAIL_RECIPIENT_ADDRESS`); the default diagnostic sends no mail.
-
-## Track 1: Developer Azure Subscription via GitHub Actions
-
-1. Bootstrap OIDC and GitHub Actions repository variables once (`./scripts/setup_github_actions.ps1 -ApplyGitHubVariables`).
-2. Pushing to `main` runs `import` and `pytest` verification, builds the vendored App Service + WebJob `.ZIP` package, and deploys via passwordless OIDC.
-
----
-
-## Track 2: KT Customer Site `.ZIP` Deployment
-
-### 1. Build the Customer Delivery Kits
+설정 파일 하나와 스크립트 하나로 AzBrief를 배포합니다. 개발 구독과 고객 환경이 같은 경로를 씁니다.
 
 ```powershell
-.\infra\appservice\Build-Package.ps1 -PythonVersion 3.12 -IncludeDeployKit
-```
-
-```bash
-./infra/appservice/build-package.sh --python-version 3.12 --include-deploy-kit
-```
-
-Produces:
-- `artifacts/appservice/azbrief-customer-kit.zip` — AzBrief App Service + WebJob turnkey deployment kit for dedicated RG `rg-az01-og084902-stg-cloudwiz-msp-azbrief-01` (reusing shared `asp-az01-stg-cloudwiz-msp-web-01`, `staz01stgcloudwizmsp01`, `law-az01-stg-cloudwiz-msp`, and shared Foundry `aif-az01-stg-cloudwiz-msp-01` with dedicated project `proj-az01-stg-cloudwiz-msp-azbrief-01`; sending email directly via **Microsoft Graph `sendMail` (`GraphMailTransport`)** with KT M365 E5 mailboxes and **zero Key Vault / zero Logic App required by default**, while provisioning a dedicated Key Vault + Private Endpoint in `rg-az01-og084902-stg-cloudwiz-msp-azbrief-01` only when secrets are explicitly enabled).
-- `artifacts/appservice/shared-mail-logicapp-kit.zip` — Shared multi-tool Logic App Standard email relay kit (`logic-az01-stg-cloudwiz-msp-sendbot-01` + `pe-sites-logic-az01-stg-cloudwiz-msp-sendbot-01` + `send-mail` workflow) deployed into shared RG `rg-az01-og084902-stg-cloudwiz-msp-common-01` on `asp-az01-stg-cloudwiz-msp-logic-01` + `staz01stgcloudwizmsprt01`, usable by AzBrief, `azfirewallagent`, `armbackup`, and internal scripts; see [`logicapp/README.md`](../../logicapp/README.md).
-
-### 2. Deploy at the Customer Site (Zero Config Edits + Zero CLI Flags)
-
-#### Scenario A: Existing KT Shared Plan, Storage, Foundry & Log Analytics (Recommended)
-
-```powershell
-Copy-Item .\deploy.config.example.json .\deploy.config.json
+Copy-Item deploy.config.example.json deploy.config.json   # 필요한 값만 수정
+.\Deploy-AppService.ps1 -WhatIfPreview                    # 변경 사항만 확인
 .\Deploy-AppService.ps1
 ```
 
-```bash
-cp ./deploy.config.example.json ./deploy.config.json
-chmod +x deploy-appservice.sh && ./deploy-appservice.sh
+## 파일
+
+| 파일 | 역할 |
+|---|---|
+| `Deploy-AppService.ps1`, `deploy-appservice.sh` | 배포 스크립트. 기능이 같으며 Azure CLI만 있으면 됩니다 |
+| `deploy.config.example.json` | KT 공용 환경의 값이 들어 있는 설정 예시. 항목 설명은 파일 끝의 `_fieldReference`에 있습니다 |
+| `main.bicep` | 웹 앱과 관리 ID. 지정하지 않은 Plan과 Storage, 비밀을 쓸 때의 Key Vault, Private Endpoint |
+| `azuredeploy.json` | `main.bicep`을 컴파일한 ARM 템플릿. Bicep CLI가 없는 환경에서도 배포하도록 함께 보관합니다 |
+| `storage-setup.bicep`, `keyvault-setup.bicep`, `shared-private-endpoints.bicep` | 모듈. `storage-setup`과 `shared-private-endpoints`는 [메일 Logic App](../../logicapp/README.md)도 씁니다 |
+| `Build-Package.ps1`, `build-package.sh` | 배포 패키지를 만듭니다. `-IncludeDeployKit`을 주면 고객용 키트도 만듭니다 |
+| `CUSTOMER_DEPLOY_KO.md` | 키트에 들어가는 고객 안내 |
+| `platform.bicep` | 고객의 플랫폼팀이 갖고 있을 VNet, Plan, 사설 Storage와 Key Vault를 개발 구독에 만듭니다. `scripts/provision_appservice_platform.ps1`이 사용합니다 |
+
+## 배포 스크립트가 하는 일
+
+1. 설정과 공용 리소스를 확인합니다. 비워 둔 VNet 통합 서브넷은 쓰지 않는 `/27`을 고르거나 새로 만듭니다.
+2. Foundry 프로젝트와 모델 배포가 없으면 만듭니다. 권한이나 할당량이 부족하면 경고하고 계속합니다.
+3. what-if 결과를 보여 준 뒤 템플릿을 배포합니다. 구성을 바꾸는 동안 공용 접근을 끄고, 끝나면 설정한 IP 규칙으로
+   되돌립니다(KT Azure Policy).
+4. ZIP 패키지를 Kudu에 바로 올립니다. 직접 연결, Private Endpoint IP 지정 순서로 시도합니다. 둘 다 안 되면
+   허용된 구독에서만 배포하는 PC의 IP를 잠시 열었다가 닫습니다.
+5. 남은 권한을 안내합니다. `-AssignRoleAssignments`(`--assign-rbac`)를 주면 Reader, Foundry User, Blob, Key Vault
+   역할을 직접 할당합니다.
+
+중간에 끊겨도 같은 명령을 다시 실행하면 이어서 진행합니다.
+
+## 패키지
+
+`scripts/package_appservice.py`가 `src/`, `requirements.txt`, `startup.sh`, WebJob, Linux용 Python 휠을 ZIP 하나로
+묶습니다.
+
+- App Service에서 빌드하지 않습니다. Oryx 빌드는 앱을 `/tmp`로 옮겨 실행하므로 WebJob이 `wwwroot`에서 코드를 찾지
+  못합니다.
+- 휠은 `.python_packages/lib/site-packages`에 있고, `startup.sh`와 `run.sh`가 이 경로를 `PYTHONPATH` 맨 앞에 둡니다.
+  플랫폼에 미리 설치된 패키지와 섞이지 않게 하려는 것입니다.
+- ZIP 안의 수정 시각은 파일 내용의 SHA-256에서 계산합니다. Kudu는 크기와 시각만 비교하므로, 시각이 고정되어 있으면
+  크기가 같은 변경을 건너뜁니다.
+- `.sh` 파일은 LF 줄바꿈과 실행 권한을 갖습니다. Windows에서 만든 ZIP은 둘 다 잃기 쉽습니다.
+
+## 템플릿을 고칠 때
+
+`main.bicep`이 원본입니다. 고친 뒤 컴파일한 파일을 함께 커밋합니다. CI가 둘을 비교합니다.
+
+```powershell
+az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azuredeploy.json
+python -m pytest tests/test_appservice_deployment.py -o "addopts="
 ```
 
-- **KT Policy & Governance Principles Compliant**: Creates `app-az01-stg-cloudwiz-msp-azbrief-01` inside its dedicated RG (`rg-az01-og084902-stg-cloudwiz-msp-azbrief-01`) reusing shared compute/storage/Foundry/VNet (no VMs, no Container PaaS/Docker, no Database services, and never using the shared hosting Key Vault), running all configuration changes under `publicNetworkAccess: 'Disabled'` and restoring `Select Virtual Network and IP Addresses` (`211.47.20.25/32`, `211.47.20.26/32`) afterward inside `sub-az01-og084902-stg-cloudwiz` (`85917d52-02ad-493b-a2f7-d6180b0750aa`).
-- **User-Assigned Managed Identity Only (`SystemAssigned` Disabled) & `Contributor`-Safe**: Attaches `umi-az01-stg-cloudwiz-msp-azbrief-01` (`keyVaultReferenceIdentity` + `AZURE_CLIENT_ID`), performs **zero** `Microsoft.Authorization/*` Role Assignments and **zero** Storage Account writes during deployment, and lazily creates its isolated Blob container (`azbrief`) on first runtime write.
-- **Built-In Initial Operator Sign-In (`admin` / `password`) & Direct Graph Mail**: Initial sign-in at `/login` (`/admin`, `/archive`) uses `admin` / `password` verified against a salted PBKDF2-SHA256 / `scrypt` hash in app settings, and `enableMail: true` (`mailLogicAppSecretName: ""`) calls Microsoft Graph `sendMail` directly via `umi-az01-stg-cloudwiz-msp-azbrief-01` — requiring **zero Key Vault** by default (a dedicated per-app Key Vault is created only when `-UseKeyVaultSecret $true` or `mailLogicAppSecretName` is set).
-- **Shared Foundry Project & Agents (`Recreate-KtFoundry.ps1` / `recreate_kt_foundry.ps1`)**: Bundled inside `azbrief-customer-kit.zip` (`foundry-prompt-agents.json` + `azbrief-hosted-source.pkg`), `pwsh ./recreate_kt_foundry.ps1` ensures `/27` VNet Injection (`sbn-az01-og084902-cloudwiz-msp-foundry-01`), links the Private Endpoint's 3 Private DNS Zones specifically to `vnet-az01-og084902-cloudwiz-msp-01`, configures Foundry Networking as `Selected Networks and Private Endpoints` (`defaultAction: Deny`, preserving allowed operator IPs + KT outbound IPs + current deployer IP), and deploys the clean Capability Host, `proj-az01-stg-cloudwiz-msp-azbrief-01`, all 5 Specialist Prompt Agents, and `azbrief-analysis-hosted` (`codeConfiguration: remote_build`, zero ACR/Docker/Python/`.venv`/`azd`) directly via allowed operator IPs.
-
-  The kit reuses a ready online `gpt-6-luna` deployment, including an alias, preferring the
-  exact deployment name. Otherwise it attempts to create `gpt-6-luna` version `2026-09-22`
-  (`GlobalStandard`, initial capacity `50`). Check subscription quota first. A conflicting name
-  is not overwritten. To switch only the Prompt Agents, use `scripts/deploy_kt_foundry.ps1
-  -PromptsOnly` from the repository instead of recreating infrastructure. It requires an existing
-  Luna deployment unless you explicitly select another deployment with `-ModelDeployment <name>`.
-
-#### Scenario B: Standalone Provisioning (New Plan + Storage + Key Vault)
-
-Clear the shared resource IDs in `deploy.config.json` (adding `-AssignRoleAssignments` / `--assign-rbac` when running as `Owner`).
+- 앱 설정 이름은 `Settings`의 필드와 같아야 합니다(테스트가 확인).
+- 매개변수를 추가하면 두 배포 스크립트와 `deploy.config.example.json`의 `_fieldReference`도 고칩니다.
+- `numberOfWorkers`는 1입니다. 실행 기록, 로그인 세션, 요청 제한이 프로세스 메모리에 있습니다.
+- `entra` 로그인에서 API 키를 쓰는 경로는 Easy Auth의 `excludedPaths`에 넣고, 브라우저 화면 경로는 넣지 않습니다.
+- 공용 리소스는 `existing`으로만 참조합니다. 역할은 `assignDataPlaneRbac`를 켰을 때만 할당합니다.

@@ -1,7 +1,7 @@
 """Lightweight operational readiness report for the Admin console.
 
-Evaluates control-plane settings, durable Blob storage, Foundry Hosted Agent
-configuration, email delivery, and schedules without requiring management-plane
+Evaluates application settings, durable Blob storage, Foundry agent names,
+email delivery, and schedules without requiring management-plane
 ARM ``Reader`` permissions or Base64 inventory environment variables.
 
 Every check also reports the *effective configured value* so an operator can
@@ -165,15 +165,7 @@ class AdminReadinessCollector:
             await self._load_admin_configuration()
         )
 
-        identity_missing = [
-            name
-            for name, value in (
-                ("tenant", settings.azure_tenant_id),
-                ("subscription", settings.azure_subscription_id),
-            )
-            if not value
-        ]
-        identity_ok = not identity_missing
+        identity_ok = bool(settings.azure_tenant_id)
         checkpoint_ok = bool(settings.checkpoint_blob_url or settings.checkpoint_file_path)
         archive_ok = settings.archive_enabled and settings.archive_ui_enabled
         single_recipient = has_test_recipient(settings)
@@ -237,25 +229,17 @@ class AdminReadinessCollector:
                 else "No local metadata · run diagnostics to discover App Service references"
             )
 
-        hosted_value = _join(
-            settings.foundry_hosted_agent_name or "",
-            (
-                f"version {settings.foundry_hosted_agent_version}"
-                if settings.foundry_hosted_agent_version
-                else ("active version" if settings.foundry_hosted_agent_name else "")
-            ),
-            (
-                f"timeout {settings.foundry_hosted_agent_timeout_s:g}s"
-                if settings.foundry_hosted_agent_name
-                else ""
-            ),
-        )
+        targets = settings.target_subscriptions
+        try:
+            organization = await self.configuration.get_organization()
+        except Exception:
+            organization = ""
         identity_value = _join(
             f"tenant {settings.azure_tenant_id}" if settings.azure_tenant_id else "",
             (
-                f"subscription {settings.azure_subscription_id}"
-                if settings.azure_subscription_id
-                else ""
+                f"limited to {len(targets)} subscription(s)"
+                if targets
+                else "every readable subscription"
             ),
             (
                 f"managed identity {settings.effective_managed_identity_client_id}"
@@ -339,24 +323,32 @@ class AdminReadinessCollector:
                         safe_url(settings.foundry_project_endpoint),
                     ),
                     _check(
-                        "hosted_agent",
-                        "Hosted Agent target",
-                        bool(settings.use_hosted_agent),
-                        settings.foundry_hosted_agent_name or "Not configured",
-                        "Set FOUNDRY_HOSTED_AGENT_NAME to the deployed Hosted Agent name.",
-                        hosted_value,
+                        "foundry_model",
+                        "Model deployment",
+                        True,
+                        "Used by the agents this app publishes; run diagnostics to verify it",
+                        "",
+                        settings.foundry_model_deployment,
                     ),
                     _check(
                         "orchestrator_runtime",
-                        "Control-plane runtime",
+                        "Analysis runtime",
                         self.runtime_ready(),
+                        "Initialized" if self.runtime_ready() else "Services not initialized",
+                        "Check the web app startup log stream.",
+                        f"{settings.max_concurrent_analyses} update(s) at a time",
+                    ),
+                    _check(
+                        "organization_profile",
+                        "Organization profile",
+                        True,
                         (
-                            "Analysis proxy initialized"
-                            if self.runtime_ready()
-                            else "Services not initialized"
+                            "Used by the writer to explain what an update means here"
+                            if organization
+                            else "Optional. Without it, articles know only the resources"
                         ),
-                        "Check the web app startup log stream and Hosted Agent settings.",
-                        "HostedAgentAnalyzer (no local fallback)",
+                        "",
+                        f"{len(organization):,} characters" if organization else "Not described",
                     ),
                 ],
             ),
@@ -366,14 +358,14 @@ class AdminReadinessCollector:
                 [
                     _check(
                         "azure_identity",
-                        "Azure tenant and subscription",
+                        "Azure identity and scope",
                         identity_ok,
                         (
                             f"Managed identity {settings.effective_managed_identity_client_id or 'default'}"
                             if identity_ok
-                            else f"Missing: {', '.join(identity_missing)}"
+                            else "AZURE_TENANT_ID is not set"
                         ),
-                        "Set AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID.",
+                        "Set AZURE_TENANT_ID.",
                         identity_value,
                     ),
                     _check(

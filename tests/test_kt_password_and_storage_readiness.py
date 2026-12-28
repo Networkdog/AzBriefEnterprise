@@ -51,7 +51,9 @@ def _clean_auth_state(monkeypatch):
 
 
 class TestKtDefaultAdminCredentials:
-    def test_deploy_config_example_verifies_kt_initial_admin_password_and_dedicated_keyvault_policy(self):
+    def test_deploy_config_example_verifies_kt_initial_admin_password_and_dedicated_keyvault_policy(
+        self,
+    ):
         cfg = json.loads(DEPLOY_CONFIG_EXAMPLE.read_text(encoding="utf-8"))
         assert cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-azbrief-01"
         assert cfg["subscriptionId"] == "85917d52-02ad-493b-a2f7-d6180b0750aa"
@@ -173,7 +175,9 @@ class TestKtDefaultAdminCredentials:
         for _ in range(5):
             r = client.post("/api/auth/login", json={"username": "admin", "password": "bad"})
             assert r.status_code == 401
-        locked = client.post("/api/auth/login", json={"username": "admin", "password": "StrongPass!1"})
+        locked = client.post(
+            "/api/auth/login", json={"username": "admin", "password": "StrongPass!1"}
+        )
         assert locked.status_code == 429
         assert "Retry-After" in locked.headers
 
@@ -187,13 +191,17 @@ class TestAppServiceUamiAndLazyBlobProvisioning:
         with pytest.raises(RuntimeError, match="AZURE_CLIENT_ID"):
             get_azure_credential()
 
-        monkeypatch.setenv("AZBRIEF_MANAGED_IDENTITY_CLIENT_ID", "11111111-2222-3333-4444-555555555555")
+        monkeypatch.setenv(
+            "AZBRIEF_MANAGED_IDENTITY_CLIENT_ID", "11111111-2222-3333-4444-555555555555"
+        )
         get_settings.cache_clear()
         cred = get_azure_credential()
         assert cred.__class__.__name__ == "ManagedIdentityCredential"
 
     @pytest.mark.asyncio
-    async def test_blob_put_lazily_creates_missing_container_and_never_caches_403(self, monkeypatch):
+    async def test_blob_put_lazily_creates_missing_container_and_never_caches_403(
+        self, monkeypatch
+    ):
         calls: list[tuple[str, str]] = []
         state = {"container_created": False, "allow_rbac": False}
         real_async_client = httpx.AsyncClient
@@ -228,16 +236,24 @@ class TestAppServiceUamiAndLazyBlobProvisioning:
         # Before RBAC: container creation gets 403 -> NOT cached as ready
         first = await blob.put_block_blob(blob_url, b"{}")
         assert first.status_code == 404
-        assert "https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts" not in blob._ready_containers
+        assert (
+            "https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts"
+            not in blob._ready_containers
+        )
 
         # After RBAC propagates: lazy container creation succeeds (201) and PUT retries automatically
         state["allow_rbac"] = True
         second = await blob.put_block_blob(blob_url, b"{}")
         assert second.status_code == 201
-        assert "https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts" in blob._ready_containers
+        assert (
+            "https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts"
+            in blob._ready_containers
+        )
 
     @pytest.mark.asyncio
-    async def test_archive_list_returns_empty_page_when_container_not_yet_created(self, monkeypatch):
+    async def test_archive_list_returns_empty_page_when_container_not_yet_created(
+        self, monkeypatch
+    ):
         real_async_client = httpx.AsyncClient
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -254,7 +270,9 @@ class TestAppServiceUamiAndLazyBlobProvisioning:
             return real_async_client(*args, **kwargs)
 
         monkeypatch.setattr(blob_module.httpx, "AsyncClient", client_factory)
-        store = BlobArchiveStore("https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts")
+        store = BlobArchiveStore(
+            "https://staz01stgcloudwizmsp01.blob.core.windows.net/azbrief-artifacts"
+        )
         cred = MagicMock()
         cred.get_token.return_value = MagicMock(token="storage-tok")
         store._blob = BlobHttpClient(credential_factory=lambda: cred)

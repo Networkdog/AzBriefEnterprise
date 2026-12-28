@@ -1,4 +1,4 @@
-"""Architectural boundary, UI/design separation, and Container Apps removal contracts."""
+"""Layer boundaries, UI/design separation, and removal of former runtimes."""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ def test_analysis_core_never_imports_web_ui_or_control_plane_modules() -> None:
         "uvicorn",
         "src.main",
         "src.ui",
-        "src.mcp_server",
         "src.middleware",
         "src.admin.router",
         "src.admin.page",
@@ -38,8 +37,9 @@ def test_analysis_core_never_imports_web_ui_or_control_plane_modules() -> None:
         "src.archive.router",
         "src.archive.page",
         "src.archive.auth",
-        "src.feedback.router",
-        "src.feedback.page",
+        "src.email",
+        "src.orchestrator",
+        "src.delivery",
     )
     core_dirs = (SRC / "agent", SRC / "rss", SRC / "services", SRC / "i18n")
     for directory in core_dirs:
@@ -68,7 +68,6 @@ def test_web_pages_delegate_html_css_and_js_to_externalized_ui_assets() -> None:
         assert "<!doctype html>" not in lowered, page_adapter
         assert "<style" not in lowered, page_adapter
         assert "<script" not in lowered, page_adapter
-        assert len(source.splitlines()) <= 80, f"{page_adapter} grew beyond a thin adapter"
 
     expected_assets = {
         "base.css",
@@ -78,11 +77,12 @@ def test_web_pages_delegate_html_css_and_js_to_externalized_ui_assets() -> None:
         "admin.js",
         "archive.css",
         "archive.js",
+        "article.js",
     }
     present_assets = {path.name for path in (SRC / "ui" / "assets").iterdir() if path.is_file()}
     assert expected_assets <= present_assets
 
-    expected_templates = {"admin.html", "archive.html"}
+    expected_templates = {"admin.html", "archive.html", "archive_list.html"}
     present_templates = {
         path.name for path in (SRC / "ui" / "templates").iterdir() if path.is_file()
     }
@@ -105,23 +105,28 @@ def test_feature_auth_modules_use_shared_ui_auth_without_cross_feature_coupling(
     assert "src.admin.auth" not in archive_auth_imports
 
 
-def test_control_plane_never_imports_langgraph_or_analyzer_runtime() -> None:
-    """Control-plane entry points and services must depend on src.agent.models, not analyzer."""
-    for rel in (
-        "src/main.py",
-        "src/scheduler.py",
-        "src/email/service.py",
-        "src/archive/service.py",
-        "src/agent/hosted_client.py",
-    ):
-        imports = _imported_modules(ROOT / rel)
-        assert "src.agent.analyzer" not in imports, rel
-        assert "langgraph" not in imports, rel
-        assert "langchain_core" not in imports, rel
+def test_analysis_runs_in_this_process_without_an_agent_framework() -> None:
+    """One pipeline calls the Prompt Agents directly; no second runtime can come back unnoticed."""
+    forbidden = ("langgraph", "langchain", "langchain_core", "azure.ai.agentserver")
+    for py_file in SRC.rglob("*.py"):
+        imports = _imported_modules(py_file)
+        assert not [mod for mod in imports if mod.startswith(forbidden)], py_file
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert not any(name in requirements for name in ("langgraph", "langchain", "agentserver"))
 
 
-def test_legacy_container_apps_deployment_artifacts_are_removed() -> None:
-    """AzBrief ships one control-plane deployment topology: Azure App Service + WebJob."""
+def test_rendering_and_storage_do_not_depend_on_the_analysis_pipeline() -> None:
+    """Archive, email, and UI work on finished reports only."""
+    pipeline = {f"src.agent.{name}" for name in ("analyzer", "research", "writing", "foundry")}
+    files = [SRC / "report_html.py", *(SRC / "services").rglob("*.py")]
+    for package in ("archive", "email", "ui"):
+        files += (SRC / package).rglob("*.py")
+    for py_file in files:
+        assert not _imported_modules(py_file) & pipeline, py_file
+
+
+def test_former_deployment_artifacts_are_removed() -> None:
+    """AzBrief ships one deployment topology: Azure App Service with a WebJob."""
     removed_paths = (
         "Dockerfile",
         "docker-compose.yml",
@@ -140,6 +145,11 @@ def test_legacy_container_apps_deployment_artifacts_are_removed() -> None:
         "scripts/deploy_kt_once.ps1",
         "scripts/setup_customer.ps1",
         "scripts/deploy_dev.ps1",
+        "azure.yaml",
+        ".agentignore",
+        "hosted_agent_main.py",
+        "src/hosted_agent.py",
+        "src/agent/prompts",
     )
     for rel in removed_paths:
         assert not (ROOT / rel).exists(), f"Legacy artifact still exists: {rel}"

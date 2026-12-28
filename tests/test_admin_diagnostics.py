@@ -34,12 +34,15 @@ from src.admin.diagnostics import (
     token_roles,
     worst_status,
 )
+from src.agent.definitions import AGENT_ROLES, agent_definition
 from src.config import Settings, get_settings
 
 ENDPOINT = "https://acct.services.ai.azure.com/api/projects/proj"
 FOUNDRY_HOST = "acct.services.ai.azure.com"
-AGENT_PATH = "/api/projects/proj/agents/azbrief-hosted"
-RESPONSES_PATH = f"{AGENT_PATH}/endpoint/protocols/openai/responses"
+AGENTS_PATH = "/api/projects/proj/agents"
+WRITER_PATH = f"{AGENTS_PATH}/azbrief-writer"
+RESPONSES_PATH = "/api/projects/proj/openai/v1/responses"
+ARM = "https://management.azure.com"
 BLOB_HOST = "stazb.blob.core.windows.net"
 CHECKPOINT_URL = f"https://{BLOB_HOST}/azbrief/state/checkpoint.json"
 ADMIN_CONFIG_URL = f"https://{BLOB_HOST}/azbrief/state/admin-config.json"
@@ -66,13 +69,7 @@ def _settings(**overrides: Any) -> Settings:
         "azure_client_id": "11111111-1111-1111-1111-111111111111",
         "azbrief_managed_identity_client_id": None,
         "foundry_project_endpoint": ENDPOINT,
-        "foundry_hosted_agent_name": "azbrief-hosted",
-        "foundry_hosted_agent_version": None,
-        "foundry_coordinator_agent_name": None,
-        "foundry_resource_graph_agent_name": None,
-        "foundry_azure_api_agent_name": None,
-        "foundry_report_writer_agent_name": None,
-        "foundry_quality_reviewer_agent_name": None,
+        "azbrief_subscription_ids": None,
         "checkpoint_blob_url": CHECKPOINT_URL,
         "admin_config_blob_url": None,
         "archive_blob_container_url": None,
@@ -166,40 +163,39 @@ class FakeAzure:
         return next(r for r in self.requests if r.method == method and r.url.path == path)
 
 
-def _agent_payload(status: str = "active", kind: str = "hosted", version: str = "3") -> dict:
+def _agent_payload(role: str, **changes: Any) -> dict:
+    """Published agent whose definition matches this application version unless changed."""
+    definition = {**agent_definition(role, "gpt-6-luna"), **changes}
     return {
-        "object": "agent",
-        "name": "azbrief-hosted",
-        "versions": {
-            "latest": {"version": version, "status": status, "definition": {"kind": kind}}
-        },
-    }
-
-
-def _contract_reply(trace_id: str = "invalid-request") -> dict:
-    wire = {
-        "operation": "analyze_update",
-        "status": "failed",
-        "trace_id": trace_id,
-        "error": "Invalid Hosted Agent request",
-    }
-    return {
-        "status": "completed",
-        "output": [
-            {"type": "message", "content": [{"type": "output_text", "text": json.dumps(wire)}]}
-        ],
+        "name": f"azbrief-{role}",
+        "versions": {"latest": {"version": "3", "definition": definition}},
     }
 
 
 def _healthy_azure() -> FakeAzure:
+    azure = FakeAzure()
+    for role in AGENT_ROLES:
+        azure.on(
+            "GET",
+            f"https://{FOUNDRY_HOST}{AGENTS_PATH}/azbrief-{role}",
+            json_body=_agent_payload(role),
+        )
     return (
-        FakeAzure()
-        .on("GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}", json_body=_agent_payload())
-        .on(
+        azure.on(
             "POST",
             f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
-            json_body=_contract_reply(),
-            headers={"x-agent-session-id": "sess-123", "apim-request-id": "req-abc"},
+            json_body={"status": "completed", "model": "gpt-6-luna", "output": []},
+            headers={"apim-request-id": "req-abc"},
+        )
+        .on(
+            "GET",
+            f"{ARM}/subscriptions",
+            json_body={"value": [{"subscriptionId": SUBSCRIPTION}, {"subscriptionId": "other"}]},
+        )
+        .on(
+            "POST",
+            f"{ARM}/providers/Microsoft.ResourceGraph/resources",
+            json_body={"data": [{"resources": 100123}]},
         )
         .on(
             "HEAD",
@@ -279,7 +275,12 @@ class TestHelpers:
         assert len(safe_text("x" * 500, limit=40)) == 40
 
     def test_blob_error_code_reads_header_then_xml_body(self):
-        assert blob_error_code(httpx.Response(403, headers={"x-ms-error-code": "AuthorizationFailure"})) == "AuthorizationFailure"
+        assert (
+            blob_error_code(
+                httpx.Response(403, headers={"x-ms-error-code": "AuthorizationFailure"})
+            )
+            == "AuthorizationFailure"
+        )
         xml = "<?xml version='1.0'?><Error><Code>ContainerNotFound</Code></Error>"
         assert blob_error_code(httpx.Response(404, text=xml)) == "ContainerNotFound"
         assert blob_error_code(httpx.Response(500)) == ""
@@ -302,6 +303,7 @@ class TestHealthyDeployment:
         assert [group.id for group in report.groups] == [
             "identity",
             "foundry",
+            "environment",
             "storage",
             "key_vault",
             "mail",
@@ -309,14 +311,13 @@ class TestHealthyDeployment:
         ]
         assert results["identity_foundry"].status == "ok"
         assert results["identity_storage"].status == "ok"
-        assert results["foundry_agent"].message == "Agent found · kind hosted · latest version 3"
-        assert results["foundry_version"].status == "ok"
-        assert results["foundry_specialists"].status == "skipped"
+        assert results["foundry_writer"].message == "version 3 · model gpt-6-luna"
         roundtrip = results["foundry_roundtrip"]
         assert roundtrip.status == "ok"
-        assert "no model call" in roundtrip.message
-        assert "session sess-123" in roundtrip.message
+        assert roundtrip.message == "The agent answered · gpt-6-luna"
         assert roundtrip.request_id == "req-abc"
+        assert results["environment_reader"].message == "2 subscription(s) readable"
+        assert results["environment_graph"].message == "100,123 resources visible"
         assert results["storage_checkpoint"].status == "ok"
         assert results["storage_checkpoint"].error_code == "BlobNotFound"
         admin_config = results["storage_admin_config"]
@@ -330,18 +331,40 @@ class TestHealthyDeployment:
         assert results["mail_transport"].status == "skipped"
         assert results["network_rss"].status == "ok"
         assert all(result.hint == "" for result in results.values() if result.status == "ok")
-        assert set(credential.scopes) == {FOUNDRY_SCOPE, "https://storage.azure.com/.default"}
+        assert set(credential.scopes) == {
+            FOUNDRY_SCOPE,
+            f"{ARM}/.default",
+            "https://storage.azure.com/.default",
+        }
         assert credential.closed is True
 
-    async def test_roundtrip_sends_an_invalid_contract_payload_without_storing_it(self):
+    @pytest.mark.parametrize(
+        ("limit", "status"), [("300000", "ok"), ("50000", "warning"), ("", "ok")]
+    )
+    async def test_a_deployment_too_small_for_long_updates_is_reported(self, limit, status):
+        azure = _healthy_azure().on(
+            "POST",
+            f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
+            json_body={"status": "completed", "model": "gpt-6-luna", "output": []},
+            headers={"x-ratelimit-limit-tokens": limit},
+        )
+        _, results = await _run(_settings(), azure)
+        result = results["foundry_roundtrip"]
+
+        assert result.status == status
+        assert ("50,000 tokens per minute" in result.message) is (limit == "50000")
+        assert ("at least 100,000" in result.hint) is (status == "warning")
+
+    async def test_the_model_call_is_short_and_not_stored(self):
         azure = _healthy_azure()
 
         await _run(_settings(), azure)
 
         body = json.loads(azure.find("POST", RESPONSES_PATH).content)
-        assert body["model"] == "azbrief-hosted"
+        assert body["agent_reference"] == {"name": "azbrief-reviewer", "type": "agent_reference"}
         assert body["store"] is False
-        assert json.loads(body["input"]) == {"operation": "connectivity_probe"}
+        assert len(body["input"]) < 200
+        assert "json" in body["input"].lower()  # required by the json_object format
 
     async def test_write_probe_overwrites_one_fixed_blob(self):
         azure = _healthy_azure()
@@ -355,173 +378,134 @@ class TestHealthyDeployment:
 
 
 class TestFoundry:
-    async def test_rbac_denial_points_to_azure_ai_user(self):
+    async def test_rbac_denial_names_the_missing_role(self):
         error = {"error": {"code": "PermissionDenied", "message": "lacks agents/read"}}
         azure = (
             _healthy_azure()
-            .on("GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}", 403, json_body=error,
-                headers={"apim-request-id": "apim-1"})
+            .on(
+                "GET",
+                f"https://{FOUNDRY_HOST}{WRITER_PATH}",
+                403,
+                json_body=error,
+                headers={"apim-request-id": "apim-1"},
+            )
             .on("POST", f"https://{FOUNDRY_HOST}{RESPONSES_PATH}", 403, json_body=error)
         )
 
         report, results = await _run(_settings(), azure)
 
-        agent = results["foundry_agent"]
+        writer = results["foundry_writer"]
         assert report.ok is False
-        assert agent.status == "failed"
-        assert agent.message == "HTTP 403 (PermissionDenied)"
-        assert agent.hint == HINT_FOUNDRY_RBAC
-        assert agent.request_id == "apim-1"
-        assert results["foundry_version"].status == "skipped"
+        assert (writer.status, writer.message) == ("failed", "HTTP 403 (PermissionDenied)")
+        assert (writer.hint, writer.request_id) == (HINT_FOUNDRY_RBAC, "apim-1")
+        assert results["foundry_researcher"].status == "ok"
         assert results["foundry_roundtrip"].hint == HINT_FOUNDRY_RBAC
         assert "Azure AI User" in HINT_FOUNDRY_RBAC
 
     @pytest.mark.parametrize(
         ("status", "code", "expected"),
         [
-            (403, "AgentDisabled", "disabled"),
-            (404, "NotFound", "FOUNDRY_HOSTED_AGENT_NAME"),
+            (404, "NotFound", "FOUNDRY_MODEL_DEPLOYMENT"),
             (401, "Unauthorized", "AZURE_TENANT_ID"),
-            (429, "TooManyRequests", "Throttled"),
+            (429, "TooManyRequests", "MAX_CONCURRENT_ANALYSES"),
         ],
     )
-    async def test_agent_failures_have_distinct_hints(self, status, code, expected):
-        azure = _healthy_azure().on(
-            "GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}", status,
-            json_body={"error": {"code": code}},
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        assert results["foundry_agent"].status == "failed"
-        assert results["foundry_agent"].error_code == code
-        assert expected in results["foundry_agent"].hint
-
-    @pytest.mark.parametrize(
-        ("state", "expected"),
-        [("active", "ok"), ("creating", "warning"), ("failed", "failed"), ("", "skipped")],
-    )
-    async def test_latest_version_status_is_classified(self, state, expected):
-        azure = _healthy_azure().on(
-            "GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}", json_body=_agent_payload(status=state)
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        assert results["foundry_version"].status == expected
-
-    async def test_configured_version_that_does_not_exist_fails(self):
-        azure = _healthy_azure().on(
-            "GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}/versions/7", 404,
-            json_body={"error": {"code": "NotFound"}},
-        )
-
-        _, results = await _run(_settings(foundry_hosted_agent_version="7"), azure)
-
-        version = results["foundry_version"]
-        assert version.status == "failed"
-        assert version.message == "Configured version 7 does not exist (latest is 3)."
-
-    async def test_configured_older_version_reports_its_own_status(self):
-        azure = _healthy_azure().on(
-            "GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}/versions/2",
-            json_body={"version": "2", "status": "active"},
-        )
-
-        _, results = await _run(_settings(foundry_hosted_agent_version="2"), azure)
-
-        assert results["foundry_version"].status == "ok"
-        assert results["foundry_version"].message == "version 2 (latest is 3) is active"
-
-    async def test_non_hosted_agent_kind_fails(self):
-        azure = _healthy_azure().on(
-            "GET", f"https://{FOUNDRY_HOST}{AGENT_PATH}", json_body=_agent_payload(kind="prompt")
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        assert results["foundry_agent"].status == "failed"
-        assert "expected kind 'hosted'" in results["foundry_agent"].message
-
-    async def test_trace_marker_alone_does_not_confirm_the_hosted_contract(self):
+    async def test_failures_have_distinct_hints(self, status, code, expected):
         azure = _healthy_azure().on(
             "POST",
             f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
-            json_body={
-                "status": "completed",
-                "output_text": json.dumps({"trace_id": "invalid-request", "error": "private"}),
-            },
+            status,
+            json_body={"error": {"code": code}},
         )
+        _, results = await _run(_settings(), azure)
+        assert results["foundry_roundtrip"].error_code == code
+        assert expected in results["foundry_roundtrip"].hint
+
+    @pytest.mark.parametrize("present", [True, False])
+    async def test_a_missing_or_outdated_agent_is_published_before_the_answer(self, present):
+        url = f"https://{FOUNDRY_HOST}{WRITER_PATH}"
+        azure = _healthy_azure().on("POST", f"{url}/versions", json_body={"version": "4"})
+        if present:
+            outdated = _agent_payload("writer", instructions="Old instructions")
+            azure.on("GET", url, json_body=outdated)
+        else:
+            azure.on("GET", url, 404, json_body={"error": {"code": "NotFound"}})
+
         report, results = await _run(_settings(), azure)
+
+        assert report.ok is True
+        assert results["foundry_writer"].message == "version 4 published now · model gpt-6-luna"
+        published = json.loads(azure.find("POST", f"{WRITER_PATH}/versions").content)
+        assert published == {"definition": agent_definition("writer", "gpt-6-luna")}
+        order = [request.url.path for request in azure.requests]
+        assert order.index(f"{WRITER_PATH}/versions") < order.index(RESPONSES_PATH)
+
+    async def test_an_identity_that_cannot_publish_is_told_which_role_it_needs(self):
+        url = f"https://{FOUNDRY_HOST}{WRITER_PATH}"
+        denied = {"error": {"code": "PermissionDenied"}}
+        azure = (
+            _healthy_azure()
+            .on("GET", url, 404, json_body={"error": {"code": "NotFound"}})
+            .on("POST", f"{url}/versions", 403, json_body=denied)
+        )
+        _, results = await _run(_settings(), azure)
+        assert results["foundry_writer"].status == "failed"
+        assert results["foundry_writer"].hint == HINT_FOUNDRY_RBAC
+
+    async def test_a_proxy_page_or_failed_answer_is_not_treated_as_healthy(self):
+        azure = (
+            _healthy_azure()
+            .on("GET", f"https://{FOUNDRY_HOST}{WRITER_PATH}", text="<html/>")
+            .on("POST", f"https://{FOUNDRY_HOST}{WRITER_PATH}/versions", text="<html/>")
+            .on(
+                "POST",
+                f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
+                json_body={"status": "failed", "error": {"code": "server_error", "message": "x"}},
+            )
+        )
+        _, results = await _run(_settings(), azure)
+        assert results["foundry_writer"].status == "failed"
         assert results["foundry_roundtrip"].status == "failed"
-        assert "private" not in report.model_dump_json()
+        assert results["foundry_roundtrip"].error_code == "server_error"
 
-    async def test_configured_specialists_are_checked_individually(self):
-        names = {
-            "foundry_coordinator_agent_name": "coord",
-            "foundry_resource_graph_agent_name": "rg",
-            "foundry_azure_api_agent_name": "api",
-            "foundry_report_writer_agent_name": "writer",
-            "foundry_quality_reviewer_agent_name": "reviewer",
-        }
-        azure = _healthy_azure()
-        for name in ("coord", "rg", "api", "writer"):
-            azure.on("GET", f"{ENDPOINT}/agents/{name}", json_body={"name": name})
-        azure.on("GET", f"{ENDPOINT}/agents/reviewer", 404, json_body={"error": {"code": "NotFound"}})
-
-        _, results = await _run(_settings(**names), azure)
-
-        specialists = results["foundry_specialists"]
-        assert specialists.status == "failed"
-        assert specialists.message == "Missing: quality_reviewer=reviewer"
-
-    async def test_container_start_failure_reports_the_session(self):
-        azure = _healthy_azure().on(
-            "POST", f"https://{FOUNDRY_HOST}{RESPONSES_PATH}", 424,
-            json_body={"error": {"code": "session_not_ready"}},
-            headers={"x-agent-session-id": "sess-9"},
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        roundtrip = results["foundry_roundtrip"]
-        assert roundtrip.status == "failed"
-        assert roundtrip.message == "HTTP 424 (session_not_ready) · session sess-9"
-        assert "container" in roundtrip.hint
-
-    async def test_runtime_failure_inside_the_container_is_reported(self):
-        azure = _healthy_azure().on(
-            "POST", f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
-            json_body={"status": "failed", "error": {"code": "server_error", "message": "boom"}},
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        roundtrip = results["foundry_roundtrip"]
-        assert roundtrip.status == "failed"
-        assert roundtrip.error_code == "server_error"
-        assert "AZBRIEF_PROMPT_*" in roundtrip.hint
-
-    async def test_unexpected_reply_text_is_not_treated_as_healthy(self):
-        azure = _healthy_azure().on(
-            "POST", f"https://{FOUNDRY_HOST}{RESPONSES_PATH}",
-            json_body={"status": "completed", "output_text": "hello"},
-        )
-
-        _, results = await _run(_settings(), azure)
-
-        assert results["foundry_roundtrip"].status == "failed"
-        assert results["foundry_roundtrip"].message.startswith("Unexpected Hosted Agent reply")
-
-    async def test_unconfigured_hosted_agent_fails_closed(self):
-        _, results = await _run(
-            _settings(foundry_project_endpoint=None, foundry_hosted_agent_name=None),
-            _healthy_azure(),
-        )
-
-        assert results["foundry_agent"].status == "failed"
-        assert "no local analysis fallback" in results["foundry_agent"].hint
+    async def test_an_unconfigured_project_fails_closed(self):
+        _, results = await _run(_settings(foundry_project_endpoint=None), _healthy_azure())
+        assert results["foundry_agents"].status == "failed"
         assert results["foundry_roundtrip"].status == "skipped"
+
+
+class TestEnvironment:
+    async def test_an_identity_without_reader_role_is_a_failure(self):
+        azure = _healthy_azure().on("GET", f"{ARM}/subscriptions", json_body={"value": []})
+        report, results = await _run(_settings(), azure)
+        assert results["environment_reader"].status == "failed"
+        assert "Grant 'Reader'" in results["environment_reader"].hint
+        assert "environment_graph" not in results
+        assert report.ok is False
+
+    async def test_configured_subscriptions_that_are_not_readable_are_counted(self):
+        azure = _healthy_azure()
+        settings = _settings(azbrief_subscription_ids=f"{SUBSCRIPTION},missing-1,missing-2")
+        _, results = await _run(settings, azure)
+        assert results["environment_reader"].status == "warning"
+        assert results["environment_reader"].message == (
+            "1 subscription(s) readable; 2 of 3 configured subscriptions are not"
+        )
+        query = json.loads(
+            azure.find("POST", "/providers/Microsoft.ResourceGraph/resources").content
+        )
+        assert query["subscriptions"] == [SUBSCRIPTION, "missing-1", "missing-2"]
+
+    async def test_resource_graph_errors_keep_their_code(self):
+        azure = _healthy_azure().on(
+            "POST",
+            f"{ARM}/providers/Microsoft.ResourceGraph/resources",
+            403,
+            json_body={"error": {"code": "AuthorizationFailed"}},
+        )
+        _, results = await _run(_settings(), azure)
+        assert results["environment_graph"].status == "failed"
+        assert results["environment_graph"].message == "HTTP 403 (AuthorizationFailed)"
 
 
 class TestStorage:
@@ -568,22 +552,62 @@ class TestStorage:
             assert results[probe_id].hint == hint
         assert report.ok is False
 
-    async def test_missing_container_fails_the_write_probe(self):
+    async def test_a_missing_container_is_created_before_anything_is_read(self):
+        missing = httpx.Response(404, headers={"x-ms-error-code": "ContainerNotFound"})
+        present: list[bool] = []
+
+        def create(request: httpx.Request) -> httpx.Response:
+            assert request.url.params["restype"] == "container"
+            present.append(True)
+            return httpx.Response(201)
+
+        azure = (
+            _healthy_azure()
+            .on(
+                "HEAD",
+                CHECKPOINT_URL,
+                handler=lambda _: (
+                    httpx.Response(200, headers={"x-ms-blob-type": "BlockBlob"})
+                    if present
+                    else missing
+                ),
+            )
+            .on("PUT", f"https://{BLOB_HOST}/azbrief", handler=create)
+            .on(
+                "PUT",
+                f"https://{BLOB_HOST}{PROBE_PATH}",
+                handler=lambda _: (
+                    httpx.Response(201, headers={"ETag": "1"}) if present else missing
+                ),
+            )
+        )
+
+        _, results = await _run(_settings(), azure)
+
+        assert results["storage_write"].status == "ok"
+        assert "Created the container" in results["storage_write"].message
+        assert results["storage_checkpoint"].status == "ok"
+
+    async def test_a_container_that_cannot_be_created_names_the_missing_role(self):
         missing = {"x-ms-error-code": "ContainerNotFound"}
+        denied = {"x-ms-error-code": "AuthorizationPermissionMismatch"}
         azure = (
             _healthy_azure()
             .on("HEAD", CHECKPOINT_URL, 404, headers=missing)
             .on("PUT", f"https://{BLOB_HOST}{PROBE_PATH}", 404, headers=missing)
+            .on("PUT", f"https://{BLOB_HOST}/azbrief", 403, headers=denied)
         )
 
         _, results = await _run(_settings(), azure)
 
         assert results["storage_checkpoint"].status == "warning"
         assert results["storage_write"].status == "failed"
-        assert results["storage_write"].error_code == "ContainerNotFound"
+        assert results["storage_write"].hint == HINT_STORAGE_RBAC
 
     async def test_archive_container_is_listed(self):
-        azure = _healthy_azure().on("GET", f"https://{BLOB_HOST}/azbrief", text="<EnumerationResults/>")
+        azure = _healthy_azure().on(
+            "GET", f"https://{BLOB_HOST}/azbrief", text="<EnumerationResults/>"
+        )
 
         _, results = await _run(
             _settings(archive_blob_container_url=f"https://{BLOB_HOST}/azbrief"), azure
@@ -742,6 +766,11 @@ class TestKeyVault:
         assert results["key_vault_app_service"].status == "warning"
         assert results["key_vault_app_service"].status_code == 403
 
+        declared = _settings(azbrief_key_vault_references='{"API_KEY":"","ADMIN_PASSWORD":""}')
+        _, results = await _run(declared, azure, environ=environ)
+        assert "key_vault_app_service" not in results
+        assert results["key_vault_references"].status == "skipped"
+
     async def test_non_vault_reference_is_not_contacted(self):
         azure = _healthy_azure()
         _, results = await _run(
@@ -790,7 +819,8 @@ class TestKeyVault:
         azure = (
             _healthy_azure()
             .on(
-                "GET", f"https://management.azure.com{site_path}",
+                "GET",
+                f"https://management.azure.com{site_path}",
                 json_body={
                     "value": [
                         {
@@ -804,8 +834,12 @@ class TestKeyVault:
                 },
             )
             .on(
-                "GET", f"https://{KV_HOST}/secrets/mail-url", 403,
-                json_body={"error": {"code": "Forbidden", "innererror": {"code": "ForbiddenByRbac"}}},
+                "GET",
+                f"https://{KV_HOST}/secrets/mail-url",
+                403,
+                json_body={
+                    "error": {"code": "Forbidden", "innererror": {"code": "ForbiddenByRbac"}}
+                },
             )
         )
         environ = {
@@ -844,7 +878,9 @@ class TestMail:
     async def test_logic_app_probe_is_classified_without_sending_mail(
         self, status, expected, fragment
     ):
-        azure = _healthy_azure().on("POST", LOGIC_APP_URL, status, json_body={"error": {"code": "x"}})
+        azure = _healthy_azure().on(
+            "POST", LOGIC_APP_URL, status, json_body={"error": {"code": "x"}}
+        )
 
         report, results = await _run(
             _settings(mail_enabled=True, mail_logic_app_url=LOGIC_APP_URL), azure
@@ -1001,13 +1037,13 @@ class TestMail:
     async def test_unresolved_logic_app_reference_is_not_called(self):
         reference = f"@Microsoft.KeyVault(SecretUri=https://{KV_HOST}/secrets/mail-url)"
         azure = _healthy_azure().on(
-            "GET", f"https://{KV_HOST}/secrets/mail-url", 403,
+            "GET",
+            f"https://{KV_HOST}/secrets/mail-url",
+            403,
             json_body={"error": {"code": "Forbidden"}},
         )
 
-        _, results = await _run(
-            _settings(mail_enabled=True, mail_logic_app_url=reference), azure
-        )
+        _, results = await _run(_settings(mail_enabled=True, mail_logic_app_url=reference), azure)
 
         assert results["mail_logic_app"].status == "failed"
         assert "unresolved Key Vault reference" in results["mail_logic_app"].message
@@ -1043,7 +1079,7 @@ class TestIdentityAndRunner:
 
         assert results["identity_credential"].status == "failed"
         assert "AZURE_CLIENT_ID" in results["identity_credential"].hint
-        assert results["foundry_agent"].status == "skipped"
+        assert results["foundry_agents"].status == "skipped"
         assert results["foundry_roundtrip"].status == "skipped"
         assert results["storage_checkpoint"].status == "skipped"
         assert results["storage_write"].status == "skipped"
@@ -1059,7 +1095,7 @@ class TestIdentityAndRunner:
         assert "https://login" not in token.message
         assert "client_secret" not in token.message
         assert results["storage_write"].status == "skipped"
-        assert results["foundry_agent"].status == "ok"
+        assert results["foundry_writer"].status == "ok"
 
     async def test_slow_dependency_times_out_with_a_clear_message(self):
         async def stalled(_request: httpx.Request) -> httpx.Response:
@@ -1069,7 +1105,6 @@ class TestIdentityAndRunner:
         azure = FakeAzure().on("GET", f"https://{RSS_HOST}{RSS_PATH}", handler=stalled)
         settings = _settings(
             foundry_project_endpoint=None,
-            foundry_hosted_agent_name=None,
             checkpoint_blob_url=None,
         )
 
@@ -1077,7 +1112,7 @@ class TestIdentityAndRunner:
 
         assert results["network_rss"].status == "failed"
         assert results["network_rss"].message == "No answer within 0.2s"
-        assert results["identity_tokens"].status == "skipped"
+        assert results["identity_arm"].status == "ok"
 
     async def test_blocked_internet_egress_is_reported(self):
         azure = _healthy_azure().on("GET", f"https://{RSS_HOST}{RSS_PATH}", 403, text="denied")
@@ -1096,7 +1131,9 @@ class TestIdentityAndRunner:
     async def test_report_never_contains_tokens_or_secret_values(self):
         credential = FakeCredential(tokens={GRAPH_SCOPE: _jwt({"roles": []})})
         azure = _healthy_azure().on(
-            "GET", f"https://{KV_HOST}/secrets/api-key", 403,
+            "GET",
+            f"https://{KV_HOST}/secrets/api-key",
+            403,
             json_body={"error": {"code": "Forbidden"}},
         )
 
@@ -1191,9 +1228,9 @@ class TestDiagnosticsRoute:
         async def fake_run(*, send_test_email: bool) -> DiagnosticsReport:
             assert send_test_email is bool(body and body["send_test_email"])
             result = DiagnosticResult(
-                id="foundry_agent",
+                id="foundry_writer",
                 group="foundry",
-                name="Hosted Agent definition",
+                name="Prompt Agent: writer",
                 status="failed",
                 message="HTTP 403 (PermissionDenied)",
                 hint=HINT_FOUNDRY_RBAC,
@@ -1206,7 +1243,9 @@ class TestDiagnosticsRoute:
                 counts={"ok": 0, "warning": 0, "failed": 1, "skipped": 0},
                 groups=[
                     DiagnosticGroup(
-                        id="foundry", title="Microsoft Foundry", status="failed",
+                        id="foundry",
+                        title="Microsoft Foundry",
+                        status="failed",
                         results=[result],
                     )
                 ],

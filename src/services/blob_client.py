@@ -8,14 +8,13 @@ and transient error retry logic without pulling in ``azure-storage-blob``.
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import uuid
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 import httpx
-
-from src.agent.resilience import calculate_backoff
 
 BLOB_API_VERSION = "2023-11-03"
 STORAGE_SCOPE = "https://storage.azure.com/.default"
@@ -29,6 +28,13 @@ AZURE_BLOB_HOST_SUFFIXES = (
 )
 _STORAGE_ACCOUNT_RE = re.compile(r"^[a-z0-9]{3,24}$")
 _BLOB_CONTAINER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$")
+
+
+def calculate_backoff(attempt: int, retry_after: Optional[float] = None) -> float:
+    """Delay before the next try: the server's wish, or doubling seconds with jitter."""
+    if retry_after is not None and retry_after > 0:
+        return retry_after
+    return min(2.0**attempt, 32.0) * random.uniform(1.0, 1.25)
 
 
 def validate_blob_container_url(value: str) -> str:

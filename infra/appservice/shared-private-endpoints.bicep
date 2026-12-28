@@ -15,13 +15,10 @@ param webAppId string = ''
 param webAppName string = ''
 param sitesPrivateDnsZoneId string = ''
 
-@description('Subset of Storage sub-resources (blob, table, queue) that still need Private Endpoints.')
-param storageGroupsToCreate array = []
+param createStoragePrivateEndpoint bool = false
 param storageAccountId string = ''
 param storageAccountName string = ''
 param blobPrivateDnsZoneId string = ''
-param tablePrivateDnsZoneId string = ''
-param queuePrivateDnsZoneId string = ''
 
 param createKeyVaultPrivateEndpoint bool = false
 param keyVaultId string = ''
@@ -29,17 +26,13 @@ param keyVaultName string = ''
 param vaultPrivateDnsZoneId string = ''
 
 var deployWebAppPe = createWebAppPrivateEndpoint && !empty(privateEndpointSubnetId) && !empty(webAppId) && !empty(webAppName)
-var deployStoragePe = !empty(privateEndpointSubnetId) && !empty(storageAccountId) && !empty(storageAccountName) && !empty(storageGroupsToCreate)
+var deployStoragePe = createStoragePrivateEndpoint && !empty(privateEndpointSubnetId) && !empty(storageAccountId) && !empty(storageAccountName)
 var deployKeyVaultPe = createKeyVaultPrivateEndpoint && !empty(privateEndpointSubnetId) && !empty(keyVaultId) && !empty(keyVaultName)
-
-var storageDnsZoneMap = {
-  blob: blobPrivateDnsZoneId
-  table: tablePrivateDnsZoneId
-  queue: queuePrivateDnsZoneId
-}
 
 var webAppPeName = take('pe-sites-${webAppName}', 80)
 var webAppPeTags = contains(tags, 'Name') ? union(tags, { Name: webAppPeName }) : tags
+var storagePeName = take('pe-blob-${storageAccountName}', 80)
+var storagePeTags = contains(tags, 'Name') ? union(tags, { Name: storagePeName }) : tags
 var kvPeName = take('pe-vault-${keyVaultName}', 80)
 var kvPeTags = contains(tags, 'Name') ? union(tags, { Name: kvPeName }) : tags
 
@@ -80,46 +73,42 @@ resource webAppPeDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGrou
   }
 }
 
-resource storagePes 'Microsoft.Network/privateEndpoints@2024-05-01' = [
-  for group in storageGroupsToCreate: if (deployStoragePe) {
-    name: take('pe-${group}-${storageAccountName}', 80)
-    location: location
-    tags: contains(tags, 'Name') ? union(tags, { Name: take('pe-${group}-${storageAccountName}', 80) }) : tags
-    properties: {
-      subnet: {
-        id: privateEndpointSubnetId
+resource storagePe 'Microsoft.Network/privateEndpoints@2024-05-01' = if (deployStoragePe) {
+  name: storagePeName
+  location: location
+  tags: storagePeTags
+  properties: {
+    subnet: {
+      id: privateEndpointSubnetId
+    }
+    privateLinkServiceConnections: [
+      {
+        name: take('${storagePeName}-conn', 80)
+        properties: {
+          privateLinkServiceId: storageAccountId
+          groupIds: [
+            'blob'
+          ]
+        }
       }
-      privateLinkServiceConnections: [
-        {
-          name: take('pe-${group}-${storageAccountName}-conn', 80)
-          properties: {
-            privateLinkServiceId: storageAccountId
-            groupIds: [
-              group
-            ]
-          }
-        }
-      ]
-    }
+    ]
   }
-]
+}
 
-resource storagePeDnsGroups 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = [
-  for (group, idx) in storageGroupsToCreate: if (deployStoragePe && !empty(storageDnsZoneMap[group])) {
-    parent: storagePes[idx]
-    name: 'default'
-    properties: {
-      privateDnsZoneConfigs: [
-        {
-          name: group
-          properties: {
-            privateDnsZoneId: storageDnsZoneMap[group]
-          }
+resource storagePeDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = if (deployStoragePe && !empty(blobPrivateDnsZoneId)) {
+  parent: storagePe
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'blob'
+        properties: {
+          privateDnsZoneId: blobPrivateDnsZoneId
         }
-      ]
-    }
+      }
+    ]
   }
-]
+}
 
 resource keyVaultPe 'Microsoft.Network/privateEndpoints@2024-05-01' = if (deployKeyVaultPe) {
   name: kvPeName

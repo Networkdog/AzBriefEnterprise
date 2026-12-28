@@ -12,7 +12,6 @@ on:
       - "scripts/**"
       - "requirements.txt"
       - "pyproject.toml"
-      - "azure.yaml"
       - "infra/**"
   pull_request:
     branches: [main]
@@ -24,7 +23,6 @@ on:
       - "scripts/**"
       - "requirements.txt"
       - "pyproject.toml"
-      - "azure.yaml"
       - "infra/**"
 
 permissions:
@@ -63,13 +61,12 @@ jobs:
         run: mypy src/ --ignore-missing-imports --no-error-summary || true
 
       - name: Import check (must pass)
-        run: python -c "import src, src.main, src.scheduler, src.hosted_agent"
+        run: python -c "import src, src.main, src.scheduler"
 
       - name: Run tests with coverage
         env:
           AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000000"
           AZBRIEF_SKIP_DOTENV: "1"
-          AZBRIEF_VERBOSE: "false"
           OTEL_SDK_DISABLED: "true"
         run: pytest tests/ -v --tb=short -x --cov=src --cov-report=term-missing --cov-fail-under=75
 
@@ -90,17 +87,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: App Service Bicep templates compile and match main.json
+      - name: App Service Bicep templates compile and match azuredeploy.json
         run: |
-          az bicep build --file infra/appservice/main.bicep --outfile /tmp/main.json
+          az bicep build --file infra/appservice/main.bicep --outfile /tmp/azuredeploy.json
           python -c '
           import json
           from pathlib import Path
-          a = json.loads(Path("/tmp/main.json").read_text(encoding="utf-8"))
-          b = json.loads(Path("infra/appservice/main.json").read_text(encoding="utf-8"))
+          a = json.loads(Path("/tmp/azuredeploy.json").read_text(encoding="utf-8"))
+          b = json.loads(Path("infra/appservice/azuredeploy.json").read_text(encoding="utf-8"))
           a.get("metadata", {}).pop("_generator", None)
           b.get("metadata", {}).pop("_generator", None)
-          assert a == b, "infra/appservice/main.json is out of sync with infra/appservice/main.bicep"
+          assert a == b, "azuredeploy.json is out of sync with main.bicep, compile it again"
           '
           az bicep build --file infra/appservice/platform.bicep --stdout > /dev/null
 

@@ -9,7 +9,7 @@ from typing import Callable, Literal, Optional
 from croniter import croniter
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from src.config import Subscriber, get_settings
+from src.config import ORGANIZATION_PROFILE_MAX_CHARS, Subscriber, get_settings
 from src.services.admin_config import (
     AdminConfigConflictError,
     AdminConfigNotConfiguredError,
@@ -108,6 +108,7 @@ class ManagedAdminConfiguration(BaseModel):
     subscribers: list[Subscriber] = Field(default_factory=list)
     admin_principals: list[str] = Field(default_factory=list)
     automatic_run_times_utc: list[str] = Field(default_factory=list)
+    organization_profile: str = Field(default="", max_length=ORGANIZATION_PROFILE_MAX_CHARS)
     automatic_run_last_occurrences: dict[str, datetime] = Field(default_factory=dict)
     automatic_run_active: Optional[AutomaticRunLease] = None
     updated_at: Optional[datetime] = None
@@ -342,6 +343,24 @@ class AdminConfigurationManager:
                 )
             )
         return min(due, key=lambda item: item.scheduled_for) if due else None
+
+    async def get_organization(self) -> str:
+        """Description of the organization given to the agents.
+
+        A text saved in the console replaces the one supplied by the deployment.
+        """
+        managed = (await self._load()).organization_profile
+        return (managed or get_settings().organization_profile or "").strip()
+
+    async def set_organization(self, text: str) -> str:
+        """Save the description; an empty text restores the deployment value."""
+
+        def change(configuration: ManagedAdminConfiguration) -> ManagedAdminConfiguration:
+            configuration.organization_profile = text.strip()
+            return configuration
+
+        await self._mutate_settings(change)
+        return await self.get_organization()
 
     async def get_subscribers(self) -> list[Subscriber]:
         """Return bootstrap and managed subscribers, rejecting shadowed profiles."""

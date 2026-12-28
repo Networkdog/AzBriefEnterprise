@@ -1,6 +1,6 @@
 """FastAPI application entry point for AzBrief Enterprise."""
 
-import os
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Optional
 from urllib.parse import urlparse
@@ -15,17 +15,18 @@ from structlog.contextvars import bound_contextvars
 from src.admin.auth_routes import router as auth_router
 from src.admin.configuration import get_admin_configuration
 from src.admin.router import router as admin_router
-from src.agent.hosted_client import HostedAgentAnalyzer
+from src.agent.analyzer import UpdateAnalyzer
 from src.agent.telemetry import flush_telemetry
-from src.archive.models import ArchiveReceipt, ArchiveSource
+from src.archive.models import ArchiveSource
 from src.archive.router import router as archive_router
 from src.archive.service import ArchiveService
-from src.config import get_settings
+from src.config import get_azure_credential, get_settings
+from src.delivery import deliver_digest
 from src.email.service import EmailService
 from src.logging_config import setup_logging
 from src.middleware import verify_api_key
-from src.orchestrator import register_services
-from src.rss.parser import AzureUpdate, AzureUpdateParser
+from src.orchestrator import ArchiveWriteError, explain_update, register_services
+from src.rss.parser import AzureUpdateParser
 
 # Allowed domains for update URLs (SSRF prevention)
 _ALLOWED_URL_DOMAINS = {
@@ -35,17 +36,13 @@ _ALLOWED_URL_DOMAINS = {
     "azure.com",
 }
 
-# Suppress verbose console output in App Service mode
-os.environ.setdefault("AZBRIEF_VERBOSE", "false")
-os.environ.setdefault("AZBRIEF_RUNTIME", "app-service")
-
 # Configure structured logging (centralized)
 setup_logging(file_enabled=False)  # App Service: stdout only, no file
 
 logger = get_logger()
 
 # Global instances
-analyzer: Optional[HostedAgentAnalyzer] = None
+analyzer: Optional[UpdateAnalyzer] = None
 email_service: Optional[EmailService] = None
 rss_parser: Optional[AzureUpdateParser] = None
 archive_service: Optional[ArchiveService] = None
@@ -58,10 +55,8 @@ async def lifespan(app: FastAPI):
 
     logger.info("Initializing AzBrief application")
 
-    # The App Service web app owns the control plane only. All model-mediated analysis
-    # and subscriber customization execute in the Foundry Hosted Agent.
     settings = get_settings()
-    analyzer = HostedAgentAnalyzer(settings)
+    analyzer = UpdateAnalyzer(settings, organization=get_admin_configuration().get_organization)
     email_service = EmailService()
     rss_parser = AzureUpdateParser()
     archive_service = ArchiveService(settings=settings)
@@ -71,7 +66,7 @@ async def lifespan(app: FastAPI):
 
     logger.info(
         "AzBrief application started",
-        foundry_hosted_agent=settings.foundry_hosted_agent_name,
+        foundry_configured=settings.use_foundry,
         admin_ui=settings.admin_ui_enabled,
     )
 
@@ -150,16 +145,17 @@ class AnalyzeRequest(BaseModel):
 
 
 class AnalyzeResponse(BaseModel):
-    """Response model for analyze endpoint."""
+    """Summary of one finished explainer."""
 
     status: str
     update_id: str
     update_title: str
+    headline: str
+    summary: str
     is_relevant: bool
     relevance: str
-    relevance_reason: str
     affected_resources_count: int
-    recommendations_count: int
+    action_count: int
     email_sent: bool
     archive_id: str = ""
     archive_url: str = ""
@@ -180,26 +176,21 @@ async def health_check():
     """Health check endpoint with dependency verification (pre-RBAC safe HTTP 200)."""
     checks: dict[str, str] = {}
 
-    # Check Azure credential
-    try:
-        from src.config import get_azure_credential
+    def acquire_token() -> None:
+        get_azure_credential().get_token("https://management.azure.com/.default")
 
-        cred = get_azure_credential()
-        cred.get_token("https://management.azure.com/.default")
+    try:
+        await asyncio.to_thread(acquire_token)
         checks["azure_credential"] = "ok"
     except Exception as e:
         logger.warning("health_credential_failed", error_type=type(e).__name__)
         checks["azure_credential"] = f"error: {str(e)[:80]}"
 
-    # Check the full-analysis Hosted Agent configuration. The control plane no
-    # longer initializes Prompt Agent SDK clients or a local LangGraph runtime.
-    settings = get_settings()
-    if settings.use_hosted_agent:
-        checks["hosted_agent"] = f"configured ({settings.foundry_hosted_agent_name})"
-    else:
-        checks["hosted_agent"] = (
-            "error: FOUNDRY_PROJECT_ENDPOINT and FOUNDRY_HOSTED_AGENT_NAME are required"
-        )
+    checks["foundry"] = (
+        "configured"
+        if get_settings().use_foundry
+        else "error: FOUNDRY_PROJECT_ENDPOINT is required"
+    )
 
     has_errors = any("error" in v for v in checks.values())
     status = "degraded" if has_errors else "healthy"
@@ -231,131 +222,57 @@ async def analyze_update(
     request: AnalyzeRequest,
     background_tasks: BackgroundTasks,
     _api_key: str = Depends(verify_api_key),
-):
-    """Analyze through the public API and persist the canonical result."""
-    return await _analyze_update(request, background_tasks, ArchiveSource.API_ANALYZE)
-
-
-async def _analyze_update(
-    request: AnalyzeRequest,
-    background_tasks: BackgroundTasks,
-    source: ArchiveSource,
 ) -> AnalyzeResponse:
-    """Analyze an Azure Update and optionally send email notification.
-
-    Args:
-        request: Analysis request containing update URL
-        background_tasks: FastAPI background tasks
-
-    Returns:
-        Analysis result summary
-    """
-    global analyzer, archive_service, email_service, rss_parser
-
+    """Explain one update, archive the report, and optionally send it by email."""
     if not analyzer or not rss_parser:
         raise HTTPException(status_code=500, detail="Services not initialized")
 
-    logger.info("Received analyze request", update_url=request.update_url)
-
+    logger.info("analyze_requested", update_url=request.update_url)
     try:
-        # Fetch update details
-        update = await rss_parser.get_update_by_url(request.update_url)
-
-        if not update:
-            # Try to fetch details directly from URL
-            details = await rss_parser.fetch_update_details(request.update_url)
-            update = AzureUpdate(
-                id=request.update_url,
-                title=details.get("title", "Unknown Update"),
-                description=details.get("content", ""),
-                link=request.update_url,
-                published_date=None,
-                categories=[],
-                azure_services=[],
-                update_type=None,
-                status=None,
-            )
-
-        # Analyze the update
-        result = await analyzer.analyze_update(update)
-        receipt = ArchiveReceipt(archived=False)
-        if archive_service is not None:
-            try:
-                receipt = await archive_service.archive_analysis(update, result, source)
-                if archive_service.configured and not receipt.archived:
-                    raise RuntimeError("configured archive did not persist the analysis")
-            except Exception as exc:
-                logger.error(
-                    "analysis_archive_failed",
-                    update_id=update.id,
-                    source=source.value,
-                    error=str(exc),
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail="Analysis completed but archive persistence failed.",
-                )
-
-        # Send email in background if requested
-        email_sent = False
-        archive_url = (
-            archive_service.detail_url(receipt.archive_id)
-            if archive_service is not None and receipt.archived
-            else ""
+        update = await rss_parser.find_update(request.update_url)
+        item, receipt = await explain_update(
+            update,
+            analyzer=analyzer,
+            archive_service=archive_service,
+            source=ArchiveSource.API_ANALYZE,
         )
-        if (
-            request.send_email
-            and (result.should_notify or not get_settings().report_filtering_enabled)
-            and email_service
-        ):
-            subscribers = await get_admin_configuration().get_subscribers()
-            selected_subscribers = subscribers
-            if request.recipient_email:
-                recipient_key = request.recipient_email.strip().casefold()
-                selected_subscribers = [
-                    subscriber
-                    for subscriber in subscribers
-                    if subscriber.email.strip().casefold() == recipient_key
-                ]
-            if selected_subscribers:
-                # Send personalized reports per subscriber
-                background_tasks.add_task(
-                    email_service.send_to_subscribers,
-                    update,
-                    result,
-                    analyzer,
-                    selected_subscribers,
-                    archive_url,
-                )
-            else:
-                # Single recipient (explicitly specified or existing default)
-                background_tasks.add_task(
-                    email_service.send_analysis_report,
-                    update,
-                    result,
-                    request.recipient_email,
-                    archive_url=archive_url,
-                )
-            email_sent = True
-
-        return AnalyzeResponse(
-            status="success",
-            update_id=result.update_id,
-            update_title=result.update_title,
-            is_relevant=result.should_notify,
-            relevance=result.relevance.value,
-            relevance_reason=result.relevance_reason[:200],
-            affected_resources_count=len(result.affected_resources),
-            recommendations_count=len(result.recommendations),
-            email_sent=email_sent,
-            archive_id=receipt.archive_id,
-            archive_url=archive_url,
+    except ArchiveWriteError as exc:
+        logger.error("analysis_archive_failed", error=str(exc))
+        raise HTTPException(
+            status_code=503, detail="Analysis completed but archive persistence failed."
+        ) from exc
+    except Exception as exc:
+        logger.error(
+            "analyze_failed",
+            error=str(exc),
+            error_type=type(exc).__name__,
+            update_url=request.update_url,
         )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Analysis failed", error=str(e), update_url=request.update_url)
         raise HTTPException(
             status_code=500, detail="Analysis failed. Check server logs for details."
+        ) from exc
+
+    send = request.send_email and email_service is not None
+    if send:
+        background_tasks.add_task(
+            deliver_digest,
+            [item],
+            analyzer=analyzer,
+            email_service=email_service,
+            recipient=request.recipient_email or "",
         )
+    report = item.report
+    return AnalyzeResponse(
+        status="success",
+        update_id=report.update_id,
+        update_title=report.update_title,
+        headline=report.headline,
+        summary=report.summary,
+        is_relevant=report.applies,
+        relevance=report.relevance.value,
+        affected_resources_count=report.resource_count,
+        action_count=len(report.actions),
+        email_sent=send,
+        archive_id=receipt.archive_id,
+        archive_url=item.archive_url,
+    )

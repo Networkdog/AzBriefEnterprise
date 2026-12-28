@@ -5,41 +5,25 @@ import os
 
 import pytest
 
-from src.config import SPECIALIST_AGENT_ROLES, Settings, Subscriber
+from src.config import Settings, Subscriber
 
 
-class TestFoundryAgentRoles:
-    """Per-role Foundry Agent Service name resolution."""
+class TestFoundrySettings:
+    """The project endpoint is the only required Foundry setting."""
 
-    def _settings(self, **overrides) -> Settings:
-        base = {
-            "azure_tenant_id": "00000000-0000-0000-0000-000000000000",
-            "foundry_coordinator_agent_name": "azbrief-coordinator",
-            "foundry_resource_graph_agent_name": "azbrief-resource-graph",
-            "foundry_azure_api_agent_name": "azbrief-azure-api",
-            "foundry_report_writer_agent_name": "azbrief-report-writer",
-            "foundry_quality_reviewer_agent_name": "azbrief-quality-reviewer",
-        }
-        base.update(overrides)
-        return Settings(_env_file=None, **base)
+    @staticmethod
+    def _settings(**overrides) -> Settings:
+        return Settings(_env_file=None, azure_tenant_id="tenant", **overrides)
 
-    def test_every_specialist_resolves_to_its_explicit_agent(self):
-        settings = self._settings()
-        assert settings.foundry_agent_for_role("coordinator") == "azbrief-coordinator"
-        assert settings.foundry_agent_for_role("resource_graph") == "azbrief-resource-graph"
-        assert settings.foundry_agent_for_role("azure_api") == "azbrief-azure-api"
-        assert settings.foundry_agent_for_role("report_writer") == "azbrief-report-writer"
-        assert settings.foundry_agent_for_role("quality_reviewer") == ("azbrief-quality-reviewer")
+    def test_only_the_project_endpoint_is_needed(self):
+        endpoint = "https://r.services.ai.azure.com/api/projects/p"
+        assert self._settings(foundry_project_endpoint=endpoint).use_foundry
+        assert not self._settings(foundry_project_endpoint=" ").use_foundry
 
-    def test_unknown_role_is_rejected(self):
-        with pytest.raises(ValueError, match="Unknown specialist role"):
-            self._settings().foundry_agent_for_role("writer")
-
-    def test_specialist_roster_contains_all_explicit_roles(self):
-        settings = self._settings()
-        assert {spec.role for spec in settings.get_foundry_specialist_agents()} == set(
-            SPECIALIST_AGENT_ROLES
-        )
+    def test_a_blank_model_deployment_means_the_default(self):
+        assert self._settings(foundry_model_deployment=" ").foundry_model_deployment == "gpt-6-luna"
+        named = self._settings(foundry_model_deployment=" luna-msp ")
+        assert named.foundry_model_deployment == "luna-msp"
 
 
 class TestSubscriberModel:

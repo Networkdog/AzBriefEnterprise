@@ -1,460 +1,223 @@
-"""Serve synthetic control surfaces on loopback without Azure calls or email delivery."""
+"""Serve the web app on loopback with synthetic data, without Azure calls or email.
+
+    python -m scripts.preview_web --port 8765
+
+The real application runs against a temporary directory: the Archive holds the sample reports,
+the Admin console can be edited, and analysis, diagnostics, and the feed are replaced.
+"""
 
 from __future__ import annotations
 
 import argparse
-import secrets
-from dataclasses import asdict
+import asyncio
+import os
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from pydantic import ValidationError
-from structlog import get_logger
 
-from scripts.preview_email import build_demo_items
-from src.admin.page import render_admin_page
-from src.admin.router import DiagnosticsRequest
-from src.archive.models import (
-    ArchiveAnalysisResultV1,
-    ArchiveDocumentV1,
-    ArchiveQuery,
-    ArchiveSummary,
-    ArchiveUpdateV1,
-)
-from src.archive.page import render_archive_page
-from src.report_presentation import report_presentation
-
-logger = get_logger()
-_NOW = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
+_NOW = datetime.now(timezone.utc)
 
 
-def _documents() -> list[ArchiveDocumentV1]:
-    examples = {language: build_demo_items(language)[:3] for language in ("en", "ko", "ja")}
-    documents = []
-    for index in range(30):
-        language = ("en", "ko", "ja")[index % 3]
-        example = examples[language][(index // 3) % 3]
-        raw = example["result"].model_dump(mode="json")
-        analyzed_at = _NOW - timedelta(hours=index * 6)
-        documents.append(
-            ArchiveDocumentV1(
-                archive_id=f"{int(analyzed_at.timestamp() * 1000):013d}-{index + 1:032x}",
-                analyzed_at=analyzed_at,
-                source="admin_run" if index % 2 else "scheduled_digest",
-                report_language=language,
-                update=ArchiveUpdateV1.model_validate(
-                    {
-                        key: value
-                        for key, value in asdict(example["update"]).items()
-                        if key in ArchiveUpdateV1.model_fields
-                    }
-                ),
-                result=ArchiveAnalysisResultV1.model_validate(
-                    {
-                        key: value
-                        for key, value in raw.items()
-                        if key in ArchiveAnalysisResultV1.model_fields
-                    }
-                ),
-            )
+def _configure(root: Path) -> None:
+    """Point every setting at the temporary directory before the application is imported."""
+    os.environ.update(
+        AZBRIEF_SKIP_DOTENV="1",
+        OTEL_SDK_DISABLED="true",
+        LOG_LEVEL="WARNING",
+        AZURE_TENANT_ID="00000000-0000-4000-8000-000000000000",
+        FOUNDRY_PROJECT_ENDPOINT="https://contoso-ai.services.ai.azure.com/api/projects/azbrief",
+        ADMIN_UI_ENABLED="true",
+        ADMIN_REQUIRE_AUTH="false",
+        ARCHIVE_UI_ENABLED="true",
+        ARCHIVE_REQUIRE_AUTH="false",
+        ARCHIVE_FILE_PATH=str(root / "archive"),
+        CHECKPOINT_FILE_PATH=str(root / "checkpoint.json"),
+        SUBSCRIBERS=(
+            '[{"email": "operations@example.com", "name": "Deployment subscriber", '
+            '"role": "Operations", "language": "ja"}]'
+        ),
+    )
+
+
+async def _seed(resources: Optional[int]) -> list[Any]:
+    """Store the sample reports and a few Admin entries; return the updates."""
+    from scripts.sample_environment import ORGANIZATION
+    from scripts.sample_reports import ENTERPRISE_RESOURCES, sample_reports
+    from src.admin.configuration import get_admin_configuration
+    from src.archive.models import ArchiveSource
+    from src.archive.service import ArchiveService
+    from src.config import Subscriber
+
+    samples = await sample_reports(resources=resources or ENTERPRISE_RESOURCES)
+    for index in range(max(30, len(samples))):
+        update, report = samples[index % len(samples)]
+        archive = ArchiveService(clock=lambda hours=index * 7: _NOW - timedelta(hours=hours))
+        source = ArchiveSource.ADMIN_RUN if index % 2 else ArchiveSource.SCHEDULED_DIGEST
+        await archive.archive_report(update, report, source)
+    configuration = get_admin_configuration()
+    await configuration.set_organization(ORGANIZATION)
+    await configuration.add_automatic_run_time("09:00")
+    await configuration.add_subscriber(
+        Subscriber(
+            email="platform@example.com",
+            name="Platform team",
+            role="Cloud Architect",
+            focus_services=["AKS", "Storage"],
         )
-    return documents
+    )
+    return [update for update, _ in samples]
 
 
-def _matches(document: ArchiveDocumentV1, query: ArchiveQuery) -> bool:
-    summary = ArchiveSummary.from_document(document)
-    searchable = " ".join([summary.title, summary.one_line_summary, *summary.azure_services])
-    if query.q.casefold() not in searchable.casefold():
-        return False
-    if query.service.casefold() not in ", ".join(summary.azure_services).casefold():
-        return False
-    for field in ("importance", "impact_level", "relevance", "source"):
-        if getattr(query, field) and getattr(query, field) != getattr(summary, field):
-            return False
-    if query.category and query.category != summary.update_category:
-        return False
-    if query.analyzed_after and document.analyzed_at < query.analyzed_after:
-        return False
-    return not (query.analyzed_before and document.analyzed_at > query.analyzed_before)
+def _sample_runs() -> None:
+    """Fill the run history with one run per status."""
+    from src.orchestrator import RunSelection, get_run_store
+
+    for index, status in enumerate(("partial", "failed", "completed", "running")):
+        record = get_run_store().create(
+            since=None, selection=RunSelection(mode="recent", recent_count=10)
+        )
+        record.source = "admin_run"
+        record.status = status
+        record.started_at = _NOW - timedelta(hours=4 - index)
+        record.finished_at = (
+            None if status == "running" else record.started_at + timedelta(minutes=6)
+        )
+        record.total, record.analyzed, record.relevant = 10, 4 if status == "running" else 9, 3
+        if status in ("partial", "failed"):
+            record.failed = 1
+            record.error = "Analysis incomplete: 9 analyzed, 1 failed, 0 pending, 0 deferred"
+            record.add_issue(
+                "analysis",
+                "Foundry agent 'azbrief-writer' request failed: RateLimitError",
+                update_id="568586",
+                update_title="Retirement: Support for Java 8, 11 and 17 in Azure Functions",
+                error_type="FoundryAgentError",
+                status_code=429,
+                trace_id="4f0d2c1b9a8e4e53",
+            )
 
 
-def _synthetic_diagnostics(send_test_email: bool = False) -> dict:
-    """Return a mixed live-diagnostics report so every result state renders."""
+def _sample_diagnostics() -> Any:
+    """One result per state, as the Admin page has to show them."""
     from src.admin.diagnostics import (
         GROUP_TITLES,
         HINT_FOUNDRY_RBAC,
-        HINT_KV_RBAC,
-        HINT_STORAGE_NETWORK,
+        HINT_READER,
         DiagnosticGroup,
         DiagnosticResult,
         DiagnosticsReport,
         worst_status,
     )
 
-    foundry = "contoso-ai.services.ai.azure.com"
-    blob = "stazbrief.blob.core.windows.net"
-    rows = [
-        ("identity", "identity_foundry", "Token for Microsoft Foundry", "ok", "",
-         "Token acquired for user-assigned 3f2a…9c1d.", "", None, "", "", 412),
-        ("identity", "identity_storage", "Token for Azure Storage", "ok", "",
-         "Token acquired for user-assigned 3f2a…9c1d.", "", None, "", "", 38),
-        ("foundry", "foundry_agent", "Hosted Agent definition", "failed", foundry,
-         "Foundry denied access to agent 'azbrief-analysis-hosted'.", HINT_FOUNDRY_RBAC,
-         403, "PermissionDenied", "6b1f0c2e-8d4a-4b7e-9f3c-1a2b3c4d5e6f", 286),
-        ("foundry", "foundry_roundtrip", "Hosted Agent round trip", "failed", foundry,
-         "HTTP 403 (PermissionDenied)", HINT_FOUNDRY_RBAC, 403, "PermissionDenied",
-         "req-hosted-1", 135),
-        ("storage", "storage_checkpoint", "Digest checkpoint blob", "ok", blob,
-         "Reachable; the blob is created after the first scheduled digest.", "", 404,
-         "BlobNotFound", "", 74),
-        ("storage", "storage_archive", "Archive container", "failed", blob,
-         "The storage account rejected the request.", HINT_STORAGE_NETWORK, 403,
-         "AuthorizationFailure", "a1b2c3d4-0000-4000-8000-000000000001", 61),
-        ("key_vault", "key_vault_api_key", "API_KEY reference", "failed",
-         "kv-azbrief.vault.azure.net/secrets/api-key",
-         "The identity lacks secret read permission.", HINT_KV_RBAC, 403,
-         "ForbiddenByRbac", "req-vault-1", 75),
-        ("mail", "mail_logic_app", "Logic App trigger", "ok",
-         "contoso-mail.azurewebsites.net",
-         "Trigger reached. It rejected the missing mail fields as expected.",
-         "", 400, "TriggerInputSchemaMismatch", "req-trigger-1", 512),
-        ("mail", "mail_delivery", "Test email submission",
-         "failed" if send_test_email else "skipped", "contoso-mail.azurewebsites.net",
-         "Synthetic workflow failure: mail backend HTTP 403." if send_test_email
-         else "Not tested. Trigger validation does not verify sender policy or delivery.",
-         "Check the Office 365 connection." if send_test_email else "Select Send one test email.",
-         502 if send_test_email else None, "", "run-mail-1" if send_test_email else "",
-         614 if send_test_email else None),
-        ("network", "network_rss", "Azure Update RSS feed", "ok", "www.microsoft.com",
-         "Feed reachable.", "", 200, "", "", 233),
+    rows: list[dict[str, Any]] = [
+        dict(
+            group="identity",
+            id="identity_foundry",
+            name="Token: Microsoft Foundry",
+            status="ok",
+            message="Token acquired (valid for 59 min)",
+            latency_ms=412,
+        ),
+        dict(
+            group="foundry",
+            id="foundry_writer",
+            name="Prompt Agent: writer",
+            status="failed",
+            message="HTTP 403 (PermissionDenied)",
+            hint=HINT_FOUNDRY_RBAC,
+            status_code=403,
+            error_code="PermissionDenied",
+            request_id="6b1f0c2e-8d4a",
+            latency_ms=286,
+            target="contoso-ai.services.ai.azure.com · agent azbrief-writer",
+        ),
+        dict(
+            group="environment",
+            id="environment_reader",
+            name="Readable subscriptions",
+            status="warning",
+            message="698 subscription(s) readable; 22 of 720 configured subscriptions are not",
+            hint=HINT_READER,
+            status_code=200,
+            latency_ms=530,
+            target="https://management.azure.com",
+        ),
+        dict(
+            group="mail",
+            id="mail_delivery",
+            name="Test email submission",
+            status="skipped",
+            message="Not tested. Trigger validation does not verify delivery.",
+        ),
+        dict(
+            group="network",
+            id="network_rss",
+            name="Azure Update RSS feed",
+            status="ok",
+            message="Parsed 200 updates",
+            status_code=200,
+            latency_ms=233,
+        ),
     ]
-    results = [
-        DiagnosticResult(
-            group=group, id=probe_id, name=name, status=status, target=target,
-            message=message, hint=hint, status_code=code, error_code=error_code,
-            request_id=request_id, latency_ms=latency,
-        )
-        for (group, probe_id, name, status, target, message, hint, code, error_code,
-             request_id, latency) in rows
-    ]
+    results = [DiagnosticResult(**row) for row in rows]
     groups = [
         DiagnosticGroup(
-            id=group_id,
+            id=key,
             title=title,
-            status=worst_status(result.status for result in members),
-            results=members,
+            status=worst_status(item.status for item in results if item.group == key),
+            results=[item for item in results if item.group == key],
         )
-        for group_id, title in GROUP_TITLES.items()
-        if (members := [result for result in results if result.group == group_id])
+        for key, title in GROUP_TITLES.items()
+        if any(item.group == key for item in results)
     ]
-    counts = {status: 0 for status in ("ok", "warning", "failed", "skipped")}
-    for result in results:
-        counts[result.status] += 1
+    counts = {
+        status: sum(item.status == status for item in results)
+        for status in ("ok", "warning", "failed", "skipped")
+    }
     return DiagnosticsReport(
-        ok=counts["failed"] == 0,
-        checked_at=_NOW,
-        duration_ms=4218,
-        counts=counts,
-        groups=groups,
-    ).model_dump(mode="json")
+        ok=False, checked_at=_NOW, duration_ms=4218, counts=counts, groups=groups
+    )
 
 
-def create_app() -> FastAPI:
-    """Create a disposable preview with schema-validated reports and in-memory edits."""
-    app = FastAPI(title="AzBrief synthetic web preview", docs_url=None, redoc_url=None)
-    documents = _documents()
-    subscribers = [
-        {
-            "email": "platform@example.com",
-            "name": "Platform team",
-            "role": "Cloud Architect",
-            "language": "ko",
-            "alert_level": "all",
-            "managed": True,
-            "focus_services": ["AKS", "Storage"],
-        },
-        {
-            "email": "security@example.com",
-            "name": "Security operations",
-            "role": "Security Engineer",
-            "language": "en",
-            "alert_level": "important_and_above",
-            "managed": True,
-        },
-        {
-            "email": "operations@example.com",
-            "name": "Deployment subscriber",
-            "role": "Operations",
-            "language": "ja",
-            "alert_level": "all",
-            "managed": False,
-        },
-    ]
-    administrators = [
-        {"principal": "owner@example.com", "managed": False},
-        {"principal": "platform-admin@example.com", "managed": True},
-    ]
-    schedules = [
-        {
-            "time_utc": "00:00",
-            "cron_expression": "0 0 * * *",
-            "managed": False,
-            "next_run_at": "2026-09-11T00:00:00Z",
-        },
-        {
-            "time_utc": "09:00",
-            "cron_expression": "0 9 * * *",
-            "managed": True,
-            "next_run_at": "2026-09-11T09:00:00Z",
-        },
-    ]
-    runs = []
-    partial_issues = [
-        {
-            "at": (_NOW - timedelta(hours=3, minutes=4)).isoformat(),
-            "stage": "analysis",
-            "message": "HostedAgentError: Hosted Agent request failed with HTTP 424 (code: "
-            "upstream_timeout)",
-            "update_id": "update-504312",
-            "update_title": "Retirement: Azure Storage TLS 1.0 and 1.1 support",
-            "error_type": "HostedAgentError",
-            "status_code": 424,
-            "trace_id": "4f0d2c1b9a8e4e53",
-            "request_id": "9b8e6c2a-3d41-4f6b-9a71-0f1e2d3c4b5a",
-            "week_range": "",
-        },
-        {
-            "at": (_NOW - timedelta(hours=3, minutes=1)).isoformat(),
-            "stage": "delivery",
-            "message": "Digest was not delivered to recipient #2: MailTransportError: "
-            "Microsoft Graph sendMail returned HTTP 403",
-            "update_id": "",
-            "update_title": "",
-            "error_type": "MailTransportError",
-            "status_code": 403,
-            "trace_id": "",
-            "request_id": "",
-            "week_range": "",
-        },
-    ]
-    for index, status in enumerate(("running", "completed", "failed", "partial")):
-        runs.append(
-            {
-                "run_id": f"{index + 1:032x}",
-                "status": status,
-                "source": "admin_run",
-                "selection": {"mode": "recent", "recent_count": 10},
-                "total": 10,
-                "analyzed": 4 if status == "running" else 9,
-                "failed": int(status in ("failed", "partial")),
-                "deferred": 0,
-                "pending": 6 if status == "running" else 0,
-                "relevant": 6,
-                "archived": 4 if status == "running" else 9,
-                "archive_failed": 0,
-                "elapsed_seconds": 128 + index * 50,
-                "started_at": (_NOW - timedelta(hours=index)).isoformat(),
-                "finished_at": None if status == "running" else _NOW.isoformat(),
-                "dry_run": False,
-                "send_email": status == "partial",
-                "email_sent": False,
-                "commit_checkpoint": False,
-                "checkpoint_committed": False,
-                "watermark": None,
-                "error": {
-                    "failed": "Synthetic upstream timeout",
-                    "partial": "1 of 10 update(s) failed analysis; first issue: [analysis] "
-                    "update-504312: HostedAgentError: Hosted Agent request failed with HTTP 424",
-                }.get(status),
-                "issues": partial_issues if status == "partial" else [],
-                "issues_dropped": 0,
-            }
-        )
+def create_app(root: Path, resources: Optional[int] = None) -> Any:
+    """Build the application over a directory with synthetic data."""
+    _configure(root)
+    updates = asyncio.run(_seed(resources))
+    _sample_runs()
 
-    @app.get("/")
-    async def root():
-        return RedirectResponse("/admin")
+    from fastapi import HTTPException
 
-    @app.get("/admin")
-    @app.get("/archive")
-    @app.get("/archive/{archive_id}")
-    async def page(request: Request):
-        nonce = secrets.token_urlsafe(16)
-        language = request.query_params.get("lang", "en")
-        if request.url.path == "/admin":
-            content = render_admin_page(nonce, "SYNTHETIC PREVIEW", "operator@example.com", True)
-        else:
-            content = render_archive_page(
-                nonce, "SYNTHETIC PREVIEW", "reader@example.com", language, True
-            )
-        return HTMLResponse(
-            content,
-            headers={
-                "Cache-Control": "no-store",
-                "Content-Security-Policy": (
-                    f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; "
-                    "connect-src 'self'; font-src 'self'; "
-                    "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-                ),
-            },
-        )
+    import src.admin.router as admin_router
+    from src.main import app
+    from src.rss.parser import AzureUpdateParser
 
-    @app.get("/api/archive/analyses")
-    async def archive_list(request: Request):
-        try:
-            query = ArchiveQuery.model_validate(dict(request.query_params))
-            offset = int(query.cursor or "0")
-            if offset < 0:
-                raise ValueError("Negative cursor")
-        except (ValidationError, ValueError) as error:
-            raise HTTPException(422, "Invalid preview query") from error
-        matches = [document for document in documents if _matches(document, query)]
-        items = matches[offset : offset + query.limit]
-        more = offset + len(items) < len(matches)
-        return {
-            "items": [
-                ArchiveSummary.from_document(document).model_dump(mode="json") for document in items
-            ],
-            "has_more": more,
-            "next_cursor": str(offset + len(items)) if more else "",
-            "scanned": len(items),
-        }
+    async def feed(_: AzureUpdateParser) -> list[Any]:
+        return updates
 
-    @app.get("/api/archive/analyses/{archive_id}")
-    async def archive_detail(archive_id: str, view: str = "document"):
-        document = next((item for item in documents if item.archive_id == archive_id), None)
-        if not document:
-            raise HTTPException(404, "Synthetic record not found")
-        payload = document.model_dump(mode="json")
-        if view == "report":
-            payload["presentation"] = report_presentation(payload["result"])
-        return payload
+    async def diagnostics(**_: Any) -> Any:
+        return _sample_diagnostics()
 
-    @app.post("/api/preview/report-presentation")
-    async def presentation_fixture(result: ArchiveAnalysisResultV1):
-        return report_presentation(result.model_dump(mode="json"))
+    def no_run(**_: Any) -> Any:
+        raise HTTPException(409, "Synthetic preview: analysis and email delivery are disabled.")
 
-    @app.get("/api/admin/{area}")
-    async def admin_data(area: str):
-        if area == "status":
-            groups = {
-                "Runtime": {
-                    "Hosted analysis": "https://contoso-ai.services.ai.azure.com/api/projects/"
-                    "azbrief · agent azbrief-analysis-hosted",
-                    "Specialist roster": "5 distinct agents (in Hosted Agent sandbox)",
-                    "Model deployment": "gpt-6-luna",
-                },
-                "Access & evidence": {
-                    "Entra identity": "user-assigned 3f2a…9c1d",
-                    "Key Vault bindings": "kv-azbrief.vault.azure.net · API_KEY",
-                    "Azure API": "Hosted Agent identity",
-                },
-                "Delivery & storage": {
-                    "Email transport": "Logic App relay contoso-mail.azurewebsites.net",
-                    "Archive storage": "https://stazbrief.blob.core.windows.net/azbrief",
-                    "Checkpoint": "https://stazbrief.blob.core.windows.net/azbrief/"
-                    "state/checkpoint.json",
-                },
-                "Scheduling": {
-                    "Dispatcher": "enabled · 0 */5 * * * *",
-                    "Daily schedule": "0 23 * * * (UTC)",
-                    "Subscriber configuration": "3 subscribers",
-                },
-            }
-            return {
-                "ok": True,
-                "ready": 12,
-                "total": 12,
-                "mail_test_available": True,
-                "sections": [
-                    {
-                        "title": title,
-                        "checks": [
-                            {
-                                "name": name,
-                                "ok": True,
-                                "detail": "Configured (synthetic)",
-                                "action": "",
-                                "value": value,
-                            }
-                            for name, value in names.items()
-                        ],
-                    }
-                    for title, names in groups.items()
-                ],
-            }
-        data = {
-            "runs": runs,
-            "subscribers": subscribers,
-            "administrators": administrators,
-            "schedules": schedules,
-            "updates": [document.update.model_dump(mode="json") for document in documents[:8]],
-        }
-        if area not in data:
-            raise HTTPException(404)
-        return {area: data[area], "configuration_writable": True}
-
-    @app.get("/api/admin/runs/{run_id}")
-    async def run_detail(run_id: str):
-        result = next((run for run in runs if run["run_id"] == run_id), None)
-        if result is None:
-            raise HTTPException(404)
-        return result
-
-    @app.post("/api/admin/diagnostics")
-    async def diagnostics_preview(options: DiagnosticsRequest | None = None):
-        return _synthetic_diagnostics(send_test_email=bool(options and options.send_test_email))
-
-    @app.api_route("/api/admin/{area}", methods=["POST"])
-    @app.api_route("/api/admin/{area}/{identifier:path}", methods=["PUT", "DELETE"])
-    async def edit_preview(area: str, request: Request, identifier: str = ""):
-        if area == "runs":
-            raise HTTPException(
-                409, "Synthetic preview: live analyses and email delivery are disabled."
-            )
-        targets = {
-            "subscribers": (subscribers, "email"),
-            "administrators": (administrators, "principal"),
-            "schedules": (schedules, "time_utc"),
-        }
-        if area not in targets:
-            raise HTTPException(404)
-        collection, key = targets[area]
-        existing = next((item for item in collection if item[key] == identifier), None)
-        if existing and not existing["managed"]:
-            raise HTTPException(403, "Deployment entries are immutable.")
-        if request.method in {"PUT", "DELETE"} and existing is None:
-            raise HTTPException(404)
-        if request.method == "DELETE":
-            collection.remove(existing)
-            return {"deleted": True}
-        data = await request.json()
-        if not data.get(key):
-            raise HTTPException(422, "Required value missing")
-        if existing:
-            collection.remove(existing)
-        item = {**data, "managed": True}
-        if area == "schedules":
-            hour, minute = item["time_utc"].split(":")
-            item.update(
-                cron_expression=f"{int(minute)} {int(hour)} * * *",
-                next_run_at=f"2026-09-11T{item['time_utc']}:00Z",
-            )
-        collection.append(item)
-        return item
-
+    AzureUpdateParser.get_updates = feed  # type: ignore[method-assign]
+    admin_router.run_admin_diagnostics = diagnostics  # type: ignore[assignment]
+    admin_router.start_run = no_run  # type: ignore[assignment]
     return app
 
 
 def main() -> None:
-    """Start the disposable preview on the local interface only."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    """Start the preview on the local interface only."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-    logger.info("synthetic_web_preview", url=f"http://127.0.0.1:{args.port}", live_services=False)
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
+    arguments = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="azbrief-preview-") as directory:
+        app = create_app(Path(directory))
+        print(f"http://127.0.0.1:{arguments.port}/archive  (synthetic data)", flush=True)
+        uvicorn.run(app, host="127.0.0.1", port=arguments.port, log_level="warning")
 
 
 if __name__ == "__main__":

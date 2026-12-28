@@ -16,7 +16,7 @@ feed, 날짜로 제한한 history API, 선택적 local archive, SafeLinks/tracki
 | `parse_feed()` | 이미 받은 RSS XML을 순수 parsing; 단위 테스트에 적합 |
 | `get_update_by_url()` / `fetch_update_by_id()` | 단건 update 조회 |
 | `clean_url()` | 중첩 SafeLinks unwrap과 tracking query parameter 제거 |
-| `AzureUpdate.to_dict()` | Hosted contract에 전달 가능한 직렬화 dict 생성 |
+| `AzureUpdate.to_dict()` | Archive와 샘플 파일에 저장하는 dict 생성 |
 
 ## 사용 예시
 
@@ -50,7 +50,7 @@ live feed 목록은 CLI를 통해 확인합니다.
 - HTML 정리는 BeautifulSoup의 `html.parser`를 사용하고 `lxml` dependency를 추가하지 않습니다.
 - SafeLinks를 재귀적으로 풀되 `view`, `tabs`, fragment 같은 functional URL 요소는 보존합니다.
 - malformed RSS entry 하나가 전체 feed parsing을 중단시키지 않습니다.
-- 외부 content는 untrusted이며 prompt instruction으로 승격하지 않습니다.
+- 공지 내용은 데이터로만 다루며 에이전트에 대한 지시로 취급하지 않습니다.
 
 ## 검증
 

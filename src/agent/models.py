@@ -1,255 +1,288 @@
-"""Shared domain models for Azure Update analysis results and plans.
+"""Domain models of an Azure Update explainer.
 
-Kept separate from ``src.agent.analyzer`` so control-plane runtimes (FastAPI web app,
-WebJob scheduler, Archive, Email) never import ``langgraph``, ``langchain_core``, or
-the Hosted Agent tool layer.
+Shared by the analysis pipeline and the control plane (web app, WebJob, Archive, email).
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import date
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Any, Iterable, Literal, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.agent.resource_evidence import ResourceQueryEvidence
+Level = Literal["high", "medium", "low"]
+UpdateCategory = Literal[
+    "retirement",
+    "feature_change",
+    "new_feature",
+    "new_service",
+    "region_expansion",
+    "preview",
+    "sdk_tooling",
+    "pricing",
+]
+FigureKind = Literal["image", "comparison", "flow", "timeline", "bars"]
+
+FIGURE_MARK = re.compile(r"^[ \t]*\[\[(F\d+)\]\][ \t]*$", re.MULTILINE)
 
 
 class RelevanceStatus(str, Enum):
-    """Update relevance status."""
+    """How the change relates to the administrator's environment."""
 
     RELEVANT = "relevant"
-    NOT_RELEVANT = "not_relevant"
     OPPORTUNITY = "opportunity"
+    NOT_RELEVANT = "not_relevant"
     UNKNOWN = "unknown"
 
 
-class UrgencyLevel(str, Enum):
-    """Update urgency level."""
-
-    CRITICAL = "critical"
-    HIGH = "high"
-    MEDIUM = "medium"
-    LOW = "low"
+class _Model(BaseModel):
+    # 보관된 문서에 지금은 없는 필드가 있어도 읽을 수 있어야 한다.
+    model_config = ConfigDict(extra="ignore")
 
 
-class ActionItem(BaseModel):
-    """Actionable recommendation with safety-verification metadata."""
+class FlowStep(_Model):
+    """One box in a flow figure."""
 
-    step: int = 1
-    priority: int = 1
-    urgency: str = "medium"
+    label: str
+    detail: str = ""
+
+
+class FlowLane(_Model):
+    """One left-to-right path, for example the state before or after the change."""
+
+    name: str = ""
+    steps: list[FlowStep] = Field(default_factory=list)
+
+
+class FigurePoint(_Model):
+    """One dated event of a timeline or one bar of a chart."""
+
+    label: str
+    detail: str = ""
+    value: Optional[float] = None
+
+
+class Figure(_Model):
+    """An illustration placed in the article with a ``[[F1]]`` line."""
+
+    id: str
+    kind: FigureKind
+    title: str
+    caption: str = ""
+    image_url: str = ""
+    image_alt: str = ""
+    source_title: str = ""
+    source_url: str = ""
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+    lanes: list[FlowLane] = Field(default_factory=list)
+    points: list[FigurePoint] = Field(default_factory=list)
+    unit: str = ""
+
+
+class ActionItem(_Model):
+    """One thing the operator has to do; absent when the update asks for nothing."""
+
     task: str
     why: str = ""
-    target_resources: list[str] = []
-    procedure: str = ""
-    cli_command: str = ""
-    estimated_time: str = ""
     deadline: str = ""
-    risk_if_not_done: str = ""
-    precaution: str = ""
+    targets: list[str] = Field(default_factory=list)  # impact group ids, or plain names
+    steps: list[str] = Field(default_factory=list)
+    command: str = ""
+    caution: str = ""
     rollback: str = ""
     reference_url: str = ""
-    verification_status: str = ""
-    verification_notes: list[str] = []
+    command_withheld: bool = False
 
 
-class ImpactSummary(BaseModel):
-    """Structured impact summary."""
+class AffectedResource(_Model):
+    """One Azure resource; owners recognize it by its subscription and name."""
 
-    cost_impact: str = ""
-    security_impact: str = ""
-    performance_impact: str = ""
-    operational_impact: str = ""
+    id: str = ""
+    name: str
+    type: str = ""
+    resource_group: str = ""
+    subscription_id: str = ""
+    subscription_name: str = ""
+    location: str = ""
+    settings: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def display_name(self) -> str:
+        """``subscription / resource``, the form used everywhere in a report."""
+        subscription = self.subscription_name or self.subscription_id
+        return f"{subscription} / {self.name}" if subscription else self.name
 
 
-class AnalysisResult(BaseModel):
-    """Result of Azure Update analysis."""
+class SubscriptionShare(_Model):
+    """How many resources of an impact group one subscription holds."""
+
+    id: str
+    name: str
+    resources: int
+
+
+class ImpactGroup(_Model):
+    """Resources that the change concerns in the same way.
+
+    Counts come from Resource Graph and stay exact when a group is too large to store every
+    resource with the report; ``complete`` is false in that case.
+    """
+
+    id: str
+    label: str
+    resource_count: int
+    subscription_count: int
+    subscriptions: list[SubscriptionShare] = Field(default_factory=list)
+    resources: list[AffectedResource] = Field(default_factory=list)
+    complete: bool = True
+    kql: str = ""
+
+    @property
+    def name_breakdown(self) -> list[tuple[str, int]]:
+        """Resources per part of the subscription name that separates a few kinds.
+
+        Many organizations encode the stage or the business unit in subscription names, as in
+        ``sub-az01-og0001-prd-order``. The first position with two to six different values that
+        every name has is used; the result is empty without such a naming rule.
+        """
+        split = [(re.split(r"[-_ ]+", item.name), item.resources) for item in self.subscriptions]
+        if len(split) < 8:
+            return []
+        for position in range(min(len(names) for names, _ in split)):
+            counts: Counter[str] = Counter()
+            for names, resources in split:
+                counts[names[position]] += resources
+            if 2 <= len(counts) <= 6:
+                return counts.most_common()
+        return []
+
+
+class Reference(_Model):
+    """An official document used for the article."""
+
+    title: str
+    url: str
+    note: str = ""
+
+
+class UpdateReport(_Model):
+    """One finished explainer: what changed, what it means here, and what to do."""
 
     update_id: str
     update_title: str
-    update_category: str = "new_feature"
-    urgency: UrgencyLevel = UrgencyLevel.MEDIUM
-    importance: str = ""
-    impact_level: str = ""
-    job_relevance: str = ""
-    blast_radius_score: int = 0
-    blast_radius_detail: str = ""
-    relevance: RelevanceStatus
-    one_line_summary: str = ""
-    relevance_evidence: str = ""
-    relevance_reason: str
-    affected_resources: list[dict[str, Any]]
-    resource_queries: list[ResourceQueryEvidence] = Field(default_factory=list)
-    impact_summary: str
-    impact_details: Optional[ImpactSummary] = None
-    action_items: list[ActionItem] = []
-    recommendations: list[str]
-    reference_docs: list[dict[str, str]]
-    visual_assets: list[dict[str, str]] = Field(default_factory=list)
-    additional_checks: list[str] = []
-    should_notify: bool
-    _evidence_resource_summary: str = PrivateAttr(default="")
-    _evidence_task_results: dict[str, str] = PrivateAttr(default_factory=dict)
-    _evidence_update_context: str = PrivateAttr(default="")
-    _hosted_trace_id: str = PrivateAttr(default="")
+    language: str = "ko"
+    headline: str
+    summary: str
+    category: UpdateCategory = "new_feature"
+    importance: Level = "medium"
+    impact_level: Level = "low"
+    relevance: RelevanceStatus = RelevanceStatus.UNKNOWN
+    effective_date: str = ""
+    body: str
+    figures: list[Figure] = Field(default_factory=list)
+    environment: str = ""
+    impact_groups: list[ImpactGroup] = Field(default_factory=list)
+    actions: list[ActionItem] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+    references: list[Reference] = Field(default_factory=list)
+    trace_id: str = ""
+
+    @property
+    def applies(self) -> bool:
+        """Whether existing resources are affected by, or can benefit from, the change."""
+        return self.relevance in (RelevanceStatus.RELEVANT, RelevanceStatus.OPPORTUNITY)
+
+    @property
+    def needs_full_text(self) -> bool:
+        """Whether a digest should carry the whole article instead of a summary line."""
+        return bool(self.actions) or self.applies or self.importance == "high"
+
+    @property
+    def resource_count(self) -> int:
+        """Resources concerned by the change; a resource in two groups counts once."""
+        if all(group.complete for group in self.impact_groups):
+            return len(
+                {
+                    (resource.id or resource.display_name).casefold()
+                    for group in self.impact_groups
+                    for resource in group.resources
+                }
+            )
+        return sum(group.resource_count for group in self.impact_groups)
+
+    @property
+    def reading_minutes(self) -> int:
+        """Estimated reading time of the prose, at least one minute."""
+        text = " ".join([self.summary, self.body, self.environment, *self._action_text()])
+        text = re.sub(r"\]\([^)]*\)", "]", text)
+        if self.language in ("ko", "ja"):
+            minutes = len(re.sub(r"\s+", "", text)) / 550
+        else:
+            minutes = len(text.split()) / 220
+        return max(1, round(minutes))
+
+    def _action_text(self) -> Iterable[str]:
+        for action in self.actions:
+            yield " ".join([action.task, action.why, *action.steps, action.caution])
 
 
-class AnalysisTask(BaseModel):
-    """Individual task in the analysis plan."""
+class RoleFit(_Model):
+    """How much one update matters to one subscriber's stated responsibility."""
 
-    task_id: str
-    description: str
-    method: Literal[
-        "kql",
-        "cost_api",
-        "billing_api",
-        "learn_search",
-        "advisor",
-        "service_health",
-        "resource_health",
-        "policy",
-        "azure_rest",
-        "context",
-    ]
-    tool_name: str
-    tool_args: dict[str, Any]
-    purpose: str
-    status: Literal["pending", "running", "completed", "failed", "skipped"] = "pending"
-    result: Optional[str] = None
-    error: Optional[str] = None
-    retry_count: int = 0
-    max_retries: int = 3
+    level: Level
+    note: str = ""
 
 
-class AnalysisPlan(BaseModel):
-    """Full analysis plan."""
-
-    plan_id: str
-    update_summary: str
-    analysis_goal: str
-    tasks: list[AnalysisTask]
-    plan_revision: int = 0
-    max_plan_revisions: int = 2
+_ISO_DATE = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 
 
-class EvaluationResult(BaseModel):
-    """Evaluation of analysis results."""
-
-    verdict: Literal["sufficient", "partial", "insufficient", "model_error"]
-    coverage: dict[str, bool]
-    missing_aspects: list[str]
-    suggestions: list[str]
-    reason: str
-
-
-_ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
-_NUMERIC_DATE_RE = re.compile(r"(?<!\d)(\d{4})[./](\d{1,2})[./](\d{1,2})(?!\d)")
-_LOCALIZED_DATE_RE = re.compile(
-    r"(?<!\d)(\d{4})\s*(?:년|年)\s*(\d{1,2})\s*(?:월|月)\s*(\d{1,2})\s*(?:일|日)"
-)
-_ENGLISH_DATE_RE = re.compile(
-    r"\b("
-    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
-    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|"
-    r"Nov(?:ember)?|Dec(?:ember)?"
-    r")\s+(\d{1,2}),\s+(\d{4})\b",
-    re.IGNORECASE,
-)
-_ISO_MONTH_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})(?!-\d|\d)")
-_MONTH_NUMBERS = {
-    "jan": 1,
-    "feb": 2,
-    "mar": 3,
-    "apr": 4,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "oct": 10,
-    "nov": 11,
-    "dec": 12,
-}
-
-
-def parse_retirement_date(value: Any) -> Optional[datetime]:
-    """Extract a UTC retirement date from free-form deadline text."""
-    if not isinstance(value, str) or not value.strip():
+def parse_effective_date(value: str) -> Optional[date]:
+    """Parse ``YYYY-MM-DD`` or ``YYYY-MM``; a month counts from its first day."""
+    match = _ISO_DATE.fullmatch((value or "").strip())
+    if match is None:
+        return None
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3] or 1))
+    except ValueError:
         return None
 
-    def _utc(year: str | int, month: str | int, day: str | int) -> Optional[datetime]:
-        try:
-            return datetime(int(year), int(month), int(day), tzinfo=timezone.utc)
-        except (TypeError, ValueError):
-            return None
 
-    for pattern in (_ISO_DATE_RE, _NUMERIC_DATE_RE, _LOCALIZED_DATE_RE):
-        match = pattern.search(value)
-        if match:
-            parsed = _utc(*match.groups())
-            if parsed is not None:
-                return parsed
-
-    english_match = _ENGLISH_DATE_RE.search(value)
-    if english_match:
-        month_name, day, year = english_match.groups()
-        parsed = _utc(year, _MONTH_NUMBERS[month_name[:3].lower()], day)
-        if parsed is not None:
-            return parsed
-
-    month_match = _ISO_MONTH_RE.search(value)
-    if month_match:
-        return _utc(month_match.group(1), month_match.group(2), 1)
-
-    return None
+def retirement_countdowns(
+    reports: Iterable[UpdateReport], today: date
+) -> list[tuple[int, UpdateReport]]:
+    """Days left for retirements that affect this environment, most urgent first."""
+    rows = []
+    for report in reports:
+        effective = parse_effective_date(report.effective_date)
+        if (
+            report.category == "retirement"
+            and report.relevance == RelevanceStatus.RELEVANT
+            and effective
+        ):
+            rows.append(((effective - today).days, report))
+    return sorted(rows, key=lambda row: row[0])
 
 
-def extract_retirement_countdowns(
-    items: list[dict[str, Any]],
-    *,
-    now: Optional[datetime] = None,
-) -> list[dict[str, Any]]:
-    """Build sorted D-day countdown rows directly from analyzed digest items."""
-    today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-    countdowns: list[dict[str, Any]] = []
+def strict_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """JSON schema of a model in the strict subset accepted by the Responses API."""
 
-    for entry in items:
-        result = entry.get("result")
-        if result is None or entry.get("skip_reason"):
-            continue
-        if getattr(result, "update_category", "") != "retirement":
-            continue
-        if getattr(result, "relevance", None) != RelevanceStatus.RELEVANT:
-            continue
+    def tighten(node: Any) -> Any:
+        if isinstance(node, list):
+            return [tighten(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        cleaned = {
+            key: tighten(value)
+            for key, value in node.items()
+            if key not in {"default", "title"} or isinstance(value, dict)
+        }
+        if cleaned.get("type") == "object" and "properties" in cleaned:
+            cleaned["additionalProperties"] = False
+            cleaned["required"] = list(cleaned["properties"])
+        return cleaned
 
-        parsed_date: Optional[datetime] = None
-        for action in getattr(result, "action_items", []) or []:
-            parsed_date = parse_retirement_date(getattr(action, "deadline", ""))
-            if parsed_date is not None:
-                break
-        if parsed_date is None:
-            parsed_date = parse_retirement_date(getattr(result, "one_line_summary", ""))
-
-        days_remaining = (parsed_date.date() - today).days if parsed_date is not None else None
-        countdowns.append(
-            {
-                "update_id": result.update_id,
-                "title": result.update_title,
-                "retirement_date": parsed_date.strftime("%Y-%m-%d") if parsed_date else "",
-                "days_remaining": days_remaining,
-                "affected_resource_count": len(getattr(result, "affected_resources", []) or []),
-            }
-        )
-
-    def _sort_key(row: dict[str, Any]) -> tuple[int, int]:
-        days = row["days_remaining"]
-        if days is None:
-            return (2, 0)
-        if days < 0:
-            return (0, days)
-        return (1, days)
-
-    return sorted(countdowns, key=_sort_key)
+    return tighten(model.model_json_schema())

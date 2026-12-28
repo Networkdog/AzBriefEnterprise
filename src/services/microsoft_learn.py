@@ -1,7 +1,8 @@
-"""Microsoft Learn documentation search and bounded article extraction."""
+"""Official documentation search and bounded article extraction."""
 
 import asyncio
 import ipaddress
+import json
 import re
 import time
 from typing import Any, Optional, TypedDict
@@ -20,16 +21,42 @@ ALLOWED_FETCH_DOMAINS = frozenset(
         "www.microsoft.com",
         "techcommunity.microsoft.com",
         "devblogs.microsoft.com",
+        "developer.microsoft.com",
+        "dotnet.microsoft.com",
+        "blog.fabric.microsoft.com",
+        "community.fabric.microsoft.com",
+        "azure.github.io",
+        "microsoft.github.io",
         "github.com",
+        "code.visualstudio.com",
+        "docs.databricks.com",
+        "www.postgresql.org",
     }
 )
+
+LEARN_MCP_URL = "https://learn.microsoft.com/api/mcp"
+LEARN_SEARCH_URL = "https://learn.microsoft.com/api/search"
 
 DOCUMENTATION_REDIRECT_DOMAINS = frozenset({"aka.ms", "go.microsoft.com"})
 MAX_DOCUMENTATION_REDIRECTS = 5
 MAX_DOCUMENTATION_BYTES = 2 * 1024 * 1024
 MAX_DOCUMENTATION_LINKS = 200
+MAX_DOCUMENTATION_VISUALS = 12
 
-_DOCUMENTATION_TRACKING_PARAMETERS = frozenset({"ocid", "ef_id", "msclkid", "wt.mc_id"})
+# Learn UI state (tabs, pivots, branches) selects a view of the same article.
+_DOCUMENTATION_IGNORED_PARAMETERS = frozenset(
+    {
+        "ocid",
+        "ef_id",
+        "msclkid",
+        "wt.mc_id",
+        "tabs",
+        "pivots",
+        "branch",
+        "source",
+        "recommendations",
+    }
+)
 _DOCUMENTATION_UI_TOKENS = frozenset(
     {
         "toc",
@@ -108,6 +135,9 @@ class DocumentationFetchResult(TypedDict):
 def normalize_documentation_url(url: str, base_url: str = "") -> str:
     """Canonicalize a public HTTP(S) link without authorizing a network request.
 
+    Preview links on ``review.learn.microsoft.com`` need a Microsoft sign-in, so they are
+    rewritten to the public article that shares their path.
+
     Args:
         url: Absolute URL or a relative article link.
         base_url: Final article URL used to resolve relative links.
@@ -184,12 +214,14 @@ def _normalize_documentation_url(
                 raise ValueError("SafeLinks destination contains invalid characters")
             continue
 
+        if hostname == "review.learn.microsoft.com":
+            hostname = authority = "learn.microsoft.com"
         query = urlencode(
             [
                 (key, value)
                 for key, value in parse_qsl(parts.query, keep_blank_values=True)
                 if not key.lower().startswith("utm_")
-                and key.lower() not in _DOCUMENTATION_TRACKING_PARAMETERS
+                and key.lower() not in _DOCUMENTATION_IGNORED_PARAMETERS
             ]
         )
         path = quote(parts.path or "/", safe="/:@!$&'()*+,;=-._~%")
@@ -206,7 +238,7 @@ def _validated_documentation_fetch_url(url: str, base_url: str = "") -> str:
     return normalized
 
 
-_EMAIL_VISUAL_EXTENSIONS = frozenset({".gif", ".jpeg", ".jpg", ".png"})
+_VISUAL_EXTENSIONS = frozenset({".gif", ".jpeg", ".jpg", ".png", ".svg"})
 _DECORATIVE_IMAGE_LABELS = frozenset(
     {
         "icon",
@@ -238,8 +270,8 @@ def _is_allowed_url(url: str) -> bool:
         return False
 
 
-def _extract_email_visuals(main: Any, page_url: str, page_title: str) -> list[dict[str, str]]:
-    """Extract bounded, descriptive image candidates from trusted documentation."""
+def _extract_visuals(main: Any, page_url: str) -> list[dict[str, str]]:
+    """Extract descriptive diagrams and screenshots with the section that explains them."""
     visuals: list[dict[str, str]] = []
     seen_urls: set[str] = set()
 
@@ -253,7 +285,7 @@ def _extract_email_visuals(main: Any, page_url: str, page_title: str) -> list[di
             not raw_url
             or parsed.scheme != "https"
             or not _is_allowed_url(image_url)
-            or suffix not in _EMAIL_VISUAL_EXTENSIONS
+            or suffix not in _VISUAL_EXTENSIONS
             or image_url in seen_urls
         ):
             continue
@@ -268,17 +300,17 @@ def _extract_email_visuals(main: Any, page_url: str, page_title: str) -> list[di
         if not label or label.casefold() in _DECORATIVE_IMAGE_LABELS:
             continue
 
+        heading = image.find_previous(["h1", "h2", "h3"])
         visuals.append(
             {
                 "url": image_url,
                 "alt": alt or label,
                 "caption": caption,
-                "source_url": page_url,
-                "source_title": page_title,
+                "section": heading.get_text(" ", strip=True) if heading else "",
             }
         )
         seen_urls.add(image_url)
-        if len(visuals) == 3:
+        if len(visuals) == MAX_DOCUMENTATION_VISUALS:
             break
 
     return visuals
@@ -519,24 +551,25 @@ def _extract_documentation_page(html: str, page_url: str, requested_url: str) ->
         "sections": sections,
         "links": links,
         "code_blocks": code_blocks,
-        "visuals": _extract_email_visuals(main, page_url, title),
+        "visuals": _extract_visuals(main, page_url),
         "links_truncated": links_truncated,
     }
 
 
+def _event_payload(response: httpx.Response) -> dict[str, Any]:
+    """Decode one JSON-RPC reply sent as JSON or as a single server-sent event."""
+    if "text/event-stream" not in response.headers.get("content-type", ""):
+        return response.json()
+    for line in response.text.splitlines():
+        if line.startswith("data:"):
+            return json.loads(line[5:])
+    raise ValueError("Learn MCP Server returned an empty event stream")
+
+
 class MicrosoftLearnService:
-    """Service for searching Microsoft Learn documentation."""
+    """Search Microsoft Learn and read official documentation pages."""
 
-    # Use the newer search API endpoint
-    BASE_URL = "https://learn.microsoft.com/api/search"
-
-    def __init__(self, locale: str = "en-us"):
-        """Initialize the service.
-
-        Args:
-            locale: Locale for search results (default: en-us for better results)
-        """
-        self.locale = locale
+    def __init__(self) -> None:
         self._client: Optional[httpx.AsyncClient] = None
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -546,7 +579,6 @@ class MicrosoftLearnService:
                 timeout=30.0,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "application/json",
                 },
             )
         return self._client
@@ -555,291 +587,94 @@ class MicrosoftLearnService:
         """Close the HTTP client and release resources."""
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
-            self._client = None
+        self._client = None
 
-    async def search_docs(
-        self,
-        query: str,
-        top: int = 5,
-        filter_products: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
-        """Search Microsoft Learn documentation.
+    async def search(self, query: str, top: int = 8) -> list[dict[str, str]]:
+        """Search Microsoft Learn through its MCP Server, falling back to the site search API.
 
         Args:
-            query: Search query
-            top: Maximum number of results
-            filter_products: Optional list of product filters (e.g., ["azure"])
+            query: Natural-language question or feature name.
+            top: Maximum number of distinct articles.
 
         Returns:
-            Search results dictionary
+            ``title``, ``url`` and ``excerpt`` of each article, best match first. An empty
+            list means that neither endpoint returned a result.
         """
-        client = await self._get_client()
-
-        # Clean up the query - remove special characters and limit length
-        clean_query = query.replace("[", "").replace("]", "").replace(":", " ")
-        clean_query = " ".join(clean_query.split())[:180]  # Keep feature name + region terms
-
-        # Build search URL with proper encoding.
-        # NOTE: The Learn search API's server-side OData filter
-        # `$filter=products/any(p: p eq 'azure')` returns ZERO results (the current
-        # response schema no longer exposes a `products` field), which silently
-        # broke ALL documentation search. Product filtering is therefore applied
-        # client-side on the result URL below; over-fetch here so the post-filter
-        # set still yields roughly `top` results.
-        params = {
-            "search": clean_query,
-            "locale": self.locale,
-            "$top": str(top * 3 if filter_products else top),
-        }
-
+        started = time.monotonic()
+        text = " ".join(query.split())[:300]
+        source = "learn_mcp"
         try:
-            import time as _time
+            hits = await self._search_mcp(text)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("learn_mcp_search_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            source = "learn_api"
+            try:
+                hits = await self._search_api(text, top)
+            except (httpx.HTTPError, ValueError) as fallback_exc:
+                logger.warning("learn_search_failed", error=type(fallback_exc).__name__)
+                hits = []
 
-            _t0 = _time.time()
-            logger.info("learn_search_start", query=clean_query, top=top)
+        articles: dict[str, dict[str, str]] = {}
+        for hit in hits:
+            try:
+                url = normalize_documentation_url(hit["url"])
+            except ValueError:
+                continue
+            known = articles.setdefault(url, {"title": hit["title"], "url": url, "excerpt": ""})
+            if hit["excerpt"] and hit["excerpt"] not in known["excerpt"]:
+                known["excerpt"] = f"{known['excerpt']}\n\n{hit['excerpt']}".strip()
+        results = list(articles.values())[:top]
+        logger.info(
+            "learn_search_ok",
+            query=text[:120],
+            source=source,
+            count=len(results),
+            elapsed_s=round(time.monotonic() - started, 2),
+        )
+        return results
 
-            # Build URL manually to avoid encoding issues
-            url = f"{self.BASE_URL}?{urlencode(params)}"
-            response = await client.get(url)
-            _elapsed = _time.time() - _t0
-
-            if response.status_code != 200:
-                logger.warning(
-                    "learn_search_non_200",
-                    status_code=response.status_code,
-                    elapsed_s=round(_elapsed, 2),
-                    query=clean_query,
-                )
-                # Try alternative approach - direct Bing search with site filter
-                return await self._fallback_search(clean_query, top)
-
-            data = response.json()
-            results = data.get("results", [])
-
-            # Client-side product filter (the server-side $filter is broken — see
-            # the note above). Soft filter: prefer results whose URL matches a
-            # product keyword, but fall back to all results when none match so a
-            # valid search never collapses to zero hits.
-            if filter_products:
-                lowered = [p.lower() for p in filter_products]
-                matched = [
-                    r for r in results if any(p in r.get("url", "").lower() for p in lowered)
-                ]
-                if matched:
-                    results = matched
-
-            # Format results
-            formatted_results = []
-            for result in results[:top]:
-                formatted_results.append(
-                    {
-                        "title": result.get("title", ""),
-                        "url": result.get("url", ""),
-                        "description": result.get("description", ""),
-                        "last_updated": result.get("lastUpdatedDate", ""),
-                        "products": result.get("products", []),
-                        "category": result.get("category", ""),
-                    }
-                )
-
-            logger.info(
-                "learn_search_ok",
-                query=clean_query,
-                count=len(formatted_results),
-                elapsed_s=round(_elapsed, 2),
-            )
-            return {
-                "query": query,
-                "count": len(formatted_results),
-                "results": formatted_results,
+    async def _search_mcp(self, query: str) -> list[dict[str, str]]:
+        client = await self._get_client()
+        response = await client.post(
+            LEARN_MCP_URL,
+            headers={"Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "microsoft_docs_search", "arguments": {"query": query}},
+            },
+        )
+        response.raise_for_status()
+        result = _event_payload(response)["result"]
+        if result.get("isError"):
+            raise ValueError("Learn MCP Server reported a tool error")
+        payload = json.loads(result["content"][0]["text"])
+        return [
+            {
+                "title": str(item.get("title") or ""),
+                "url": str(item.get("contentUrl") or ""),
+                "excerpt": str(item.get("content") or ""),
             }
-
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                "learn_search_http_error", status_code=e.response.status_code, query=clean_query
-            )
-            return await self._fallback_search(clean_query, top)
-        except Exception as e:
-            logger.error("learn_search_error", error=str(e), query=clean_query)
-            return await self._fallback_search(clean_query, top)
-
-    async def _fallback_search(self, query: str, top: int = 5) -> dict[str, Any]:
-        """Fallback search using direct URL construction for known documentation patterns."""
-        # Generate estimated relevant URLs based on Azure service names
-        results = []
-
-        # Extract key terms
-        terms = query.lower().split()
-        azure_terms = [
-            t
-            for t in terms
-            if t
-            in [
-                "storage",
-                "blob",
-                "sftp",
-                "vm",
-                "virtual",
-                "machine",
-                "container",
-                "function",
-                "app",
-                "service",
-                "database",
-                "sql",
-                "cosmos",
-                "network",
-                "kubernetes",
-                "aks",
-                "monitor",
-                "security",
-                "identity",
-            ]
+            for item in payload["results"]
         ]
 
-        # Generate documentation URLs
-        if "blob" in terms or "storage" in terms:
-            results.append(
-                {
-                    "title": "Azure Blob Storage documentation",
-                    "url": "https://learn.microsoft.com/azure/storage/blobs/",
-                    "description": "Azure Blob Storage is Microsoft's object storage solution for the cloud.",
-                }
-            )
-            if "sftp" in terms:
-                results.append(
-                    {
-                        "title": "SSH File Transfer Protocol (SFTP) support for Azure Blob Storage",
-                        "url": "https://learn.microsoft.com/azure/storage/blobs/secure-file-transfer-protocol-support",
-                        "description": "Learn how to securely connect to Blob containers using SFTP in Azure Blob Storage.",
-                    }
-                )
-                results.append(
-                    {
-                        "title": "Connect to Azure Blob Storage by using SFTP",
-                        "url": "https://learn.microsoft.com/azure/storage/blobs/secure-file-transfer-protocol-support-connect",
-                        "description": "Describes how to connect to Azure Blob Storage and transfer files using an SFTP client.",
-                    }
-                )
-
-        if "container" in terms or "aks" in terms or "kubernetes" in terms:
-            results.append(
-                {
-                    "title": "Azure Kubernetes Service (AKS) documentation",
-                    "url": "https://learn.microsoft.com/azure/aks/",
-                    "description": "Learn how to deploy and manage containerized applications in Azure Kubernetes Service.",
-                }
-            )
-
-        if "function" in terms:
-            results.append(
-                {
-                    "title": "Azure Functions documentation",
-                    "url": "https://learn.microsoft.com/azure/azure-functions/",
-                    "description": "Azure Functions is a serverless compute service that lets you run code without managing infrastructure.",
-                }
-            )
-
-        if "vm" in terms or "virtual" in terms or "machine" in terms:
-            results.append(
-                {
-                    "title": "Virtual Machines documentation",
-                    "url": "https://learn.microsoft.com/azure/virtual-machines/",
-                    "description": "Learn how to create and manage Windows and Linux virtual machines in Azure Virtual Machines.",
-                }
-            )
-
-        # If no specific matches, add general Azure docs
-        if not results:
-            results.append(
-                {
-                    "title": "Azure documentation",
-                    "url": "https://learn.microsoft.com/azure/",
-                    "description": "Find comprehensive documentation for Azure cloud services.",
-                }
-            )
-
-        return {
-            "query": query,
-            "count": len(results[:top]),
-            "results": results[:top],
-        }
-
-    async def search_azure_docs(
-        self,
-        query: str,
-        service_name: Optional[str] = None,
-        top: int = 5,
-    ) -> dict[str, Any]:
-        """Search Azure-specific documentation.
-
-        Args:
-            query: Search query
-            service_name: Optional Azure service name to filter
-            top: Maximum number of results
-
-        Returns:
-            Search results dictionary
-        """
-        # Build Azure-focused query
-        search_query = query
-        if service_name:
-            search_query = f"Azure {service_name} {query}"
-
-        return await self.search_docs(
-            query=search_query,
-            top=top,
-            filter_products=["azure"],
+    async def _search_api(self, query: str, top: int) -> list[dict[str, str]]:
+        client = await self._get_client()
+        response = await client.get(
+            LEARN_SEARCH_URL,
+            params={"search": query, "locale": "en-us", "$top": str(top)},
+            headers={"Accept": "application/json"},
         )
-
-    async def get_service_documentation(
-        self,
-        service_name: str,
-        topics: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
-        """Get documentation for a specific Azure service.
-
-        Args:
-            service_name: Name of the Azure service
-            topics: Optional list of topics to search for
-
-        Returns:
-            Documentation results
-        """
-        results = []
-
-        # Base search for the service
-        base_results = await self.search_azure_docs(
-            query=f"{service_name} overview",
-            service_name=service_name,
-            top=3,
-        )
-        results.extend(base_results.get("results", []))
-
-        # Search for specific topics
-        if topics:
-            for topic in topics[:3]:  # Limit topics
-                topic_results = await self.search_azure_docs(
-                    query=f"{service_name} {topic}",
-                    service_name=service_name,
-                    top=2,
-                )
-                results.extend(topic_results.get("results", []))
-
-        # Deduplicate by URL
-        seen_urls = set()
-        unique_results = []
-        for r in results:
-            if r.get("url") not in seen_urls:
-                seen_urls.add(r.get("url"))
-                unique_results.append(r)
-
-        return {
-            "service": service_name,
-            "topics": topics,
-            "count": len(unique_results),
-            "results": unique_results[:10],
-        }
+        response.raise_for_status()
+        return [
+            {
+                "title": str(item.get("title") or ""),
+                "url": str(item.get("url") or ""),
+                "excerpt": str(item.get("description") or ""),
+            }
+            for item in response.json().get("results") or []
+        ]
 
     async def fetch_documentation_page(self, url: str) -> DocumentationFetchResult:
         """Fetch a complete, size-bounded HTML article with validated manual redirects.
@@ -937,82 +772,3 @@ class MicrosoftLearnService:
                 elapsed_s=round(time.monotonic() - started, 3),
             )
             return {"success": False, "data": None, "error": error}
-
-    async def fetch_page_content(
-        self,
-        url: str,
-        max_chars: int = 3000,
-    ) -> Optional[dict[str, Any]]:
-        """Return a bounded preview using the validated full-article fetch path.
-
-        Args:
-            url: Documentation URL.
-            max_chars: Maximum content characters before the truncation marker.
-
-        Returns:
-            Legacy title/url/content/sections/visuals mapping, or None on failure.
-        """
-        result = await self.fetch_documentation_page(url)
-        page = result["data"]
-        if not result["success"] or page is None:
-            return None
-        content = page["content"]
-        if len(content) > max_chars:
-            content = content[:max_chars] + "\n... (truncated)"
-        return {
-            "title": page["title"],
-            "url": page["url"],
-            "content": content,
-            "sections": page["sections"][:15],
-            "visuals": page["visuals"],
-        }
-
-    async def fetch_learn_more_contents(
-        self,
-        links: list[dict],
-        max_links: int = 3,
-        max_chars_per_page: int = 3000,
-    ) -> list[dict[str, Any]]:
-        """Fetch content from multiple Learn More links in parallel.
-
-        Args:
-            links: List of {text, url} dicts from AzureUpdate.learn_more_links
-            max_links: Maximum number of links to fetch (to limit API calls)
-            max_chars_per_page: Maximum content chars per page
-
-        Returns:
-            List of page content dicts (title, url, content, sections, visuals)
-        """
-        if max_links <= 0:
-            return []
-        fetchable: list[str] = []
-        seen_urls: set[str] = set()
-        for link in links:
-            try:
-                candidate = _validated_documentation_fetch_url(link.get("url", ""))
-            except ValueError as exc:
-                logger.warning("learn_more_link_blocked", error=str(exc))
-                continue
-            if candidate not in seen_urls:
-                seen_urls.add(candidate)
-                fetchable.append(candidate)
-            if len(fetchable) == max_links:
-                break
-
-        if not fetchable:
-            return []
-
-        tasks = [self.fetch_page_content(link, max_chars=max_chars_per_page) for link in fetchable]
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        contents = []
-        for result in results:
-            if isinstance(result, asyncio.CancelledError):
-                raise result
-            if isinstance(result, dict):
-                contents.append(result)
-            elif isinstance(result, Exception):
-                logger.warning("learn_more_link_failed", error=str(result))
-
-        return contents

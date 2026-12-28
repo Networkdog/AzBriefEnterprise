@@ -1,21 +1,19 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    Provision or update the shared App Service platform foundation for dev/POC testing.
+    Provision the shared App Service foundation a customer platform team would own, for dev/POC.
 
 .DESCRIPTION
-    In KT production, the VNet, subnets, shared Linux App Service Plan, shared Storage Account,
-    shared Key Vault, Private Endpoints, Private DNS zones, and Microsoft Foundry already exist.
-    This script deploys `infra/appservice/platform.bicep` into a dev/POC resource group so
-    developers can stand up an identical private-endpoint + VNet-integrated + SelectedNetworks
-    testbed in their own Azure subscription and optionally emit a ready-to-use parameters file
-    for `scripts/deploy_appservice.ps1`.
+    Deploys `infra/appservice/platform.bicep` (VNet, subnets, Linux App Service Plan, private
+    Storage Account and Key Vault with Private Endpoints) into a developer subscription, so that
+    `infra/appservice/Deploy-AppService.ps1` runs under the same network rules as at a customer.
+    -WriteConfigFile writes the matching configuration for that script.
 
 .EXAMPLE
-    ./scripts/provision_appservice_platform.ps1 -ResourceGroup RG-AZBRIEF-APPSVC -Location koreacentral `
-        -FoundryAccountResourceId "/subscriptions/.../accounts/aif-msp-common" `
-        -FoundryProjectName "proj-default" `
-        -WriteParametersFile ./infra/appservice/main.parameters.json
+    ./scripts/provision_appservice_platform.ps1 -ResourceGroup rg-azbrief-platform `
+        -WebAppName app-azbrief-dev01 `
+        -FoundryEndpoint https://<account>.services.ai.azure.com/api/projects/<project> `
+        -WriteConfigFile ./infra/appservice/deploy.config.json
 #>
 
 [CmdletBinding()]
@@ -36,19 +34,13 @@ param(
 
     [string]$KeyVaultName = "",
 
-    [string]$FoundryAccountResourceId = "",
-
-    [string]$FoundryProjectName = "proj-default",
-
-    [string]$FoundryModelDeploymentName = "gpt-6-luna",
-
     [string]$WebAppName = "",
 
-    [string]$AdminEntraClientId = "",
+    [string]$WebAppResourceGroup = "",
 
-    [string]$AdminAllowedPrincipals = "",
+    [string]$FoundryEndpoint = "",
 
-    [string]$WriteParametersFile = "",
+    [string]$WriteConfigFile = "",
 
     [switch]$WhatIfOnly
 )
@@ -112,48 +104,25 @@ $summary = [ordered]@{
     clientSubnetResourceId          = [string]$outputs.clientSubnetResourceId.value
 }
 
-if ($WriteParametersFile) {
-    if (-not $FoundryAccountResourceId) {
-        throw "-FoundryAccountResourceId is required when -WriteParametersFile is specified."
+if ($WriteConfigFile) {
+    if (-not $WebAppName) { throw "-WebAppName is required with -WriteConfigFile." }
+    $config = [ordered]@{
+        subscriptionId              = (& az account show --query id --output tsv --only-show-errors).Trim()
+        resourceGroup               = if ($WebAppResourceGroup) { $WebAppResourceGroup } else { $ResourceGroup }
+        webAppName                  = $WebAppName
+        location                    = $Location
+        appServicePlan              = $summary.appServicePlanResourceId
+        storageAccount              = $summary.storageAccountResourceId
+        vnetIntegrationSubnetId     = $summary.appServiceSubnetResourceId
+        privateEndpointSubnetId     = $summary.privateEndpointSubnetResourceId
+        enableWebAppPrivateEndpoint = $true
+        foundryEndpoint             = $FoundryEndpoint
+        enableMail                  = $false
     }
-    $paramDoc = [ordered]@{
-        '$schema'      = "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#"
-        contentVersion = "1.0.0.0"
-        parameters     = [ordered]@{
-            baseName                       = @{ value = $BaseName }
-            webAppName                     = @{ value = $WebAppName }
-            location                       = @{ value = $Location }
-            appServicePlanResourceId       = @{ value = $summary.appServicePlanResourceId }
-            storageAccountResourceId       = @{ value = $summary.storageAccountResourceId }
-            keyVaultResourceId             = @{ value = $summary.keyVaultResourceId }
-            foundryAccountResourceId       = @{ value = $FoundryAccountResourceId }
-            foundryProjectName             = @{ value = $FoundryProjectName }
-            foundryHostedAgentName         = @{ value = "$BaseName-analysis-hosted" }
-            foundryModelDeploymentName     = @{ value = $FoundryModelDeploymentName }
-            pythonVersion                  = @{ value = "3.12" }
-            virtualNetworkSubnetResourceId = @{ value = $summary.appServiceSubnetResourceId }
-            routeAllOutboundTraffic        = @{ value = $true }
-            inboundAccessMode              = @{ value = "SelectedNetworks" }
-            allowedSubnetResourceIds       = @{ value = @($summary.clientSubnetResourceId) }
-            allowedIpRanges                = @{ value = @() }
-            scmUseMainIpRestrictions       = @{ value = $false }
-            scheduleCronExpression         = @{ value = "0 2 * * *" }
-            adminConfigurationSource       = @{ value = "managed" }
-            automaticRunTimesUtc           = @{ value = "[]" }
-            runTimeBudgetSeconds           = @{ value = 39600 }
-            adminEntraClientId             = @{ value = $AdminEntraClientId }
-            adminAllowedPrincipals         = @{ value = $AdminAllowedPrincipals }
-            archiveAllowedPrincipals       = @{ value = "" }
-            enableMail                     = @{ value = $false }
-            emailSenderAddress             = @{ value = "" }
-            emailRecipientAddress          = @{ value = "" }
-            subscribers                    = @{ value = "" }
-        }
-    }
-    $targetPath = [System.IO.Path]::GetFullPath($WriteParametersFile)
+    $targetPath = [System.IO.Path]::GetFullPath($WriteConfigFile)
     New-Item -ItemType Directory -Path (Split-Path -Parent $targetPath) -Force | Out-Null
-    $paramDoc | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $targetPath -Encoding utf8NoBOM
-    Write-Host "Wrote parameters file: $targetPath" -ForegroundColor Green
+    $config | ConvertTo-Json | Set-Content -LiteralPath $targetPath -Encoding utf8NoBOM
+    Write-Host "Wrote $targetPath" -ForegroundColor Green
 }
 
 [pscustomobject]$summary

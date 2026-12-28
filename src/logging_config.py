@@ -1,8 +1,7 @@
 """Centralized logging configuration for AzBrief.
 
-All entry points (test_local.py, main.py, scheduler.py, hosted_agent.py) call
-``setup_logging()`` once at startup. Structured JSON logs go to stderr (captured
-natively by App Service diagnosticSettings / Foundry telemetry) with secret
+All entry points (main.py, scheduler.py, test_local.py) call ``setup_logging()`` once at
+startup. Structured JSON logs go to stderr, which App Service collects, with secret
 redaction and optional Application Insights OpenTelemetry error forwarding.
 """
 

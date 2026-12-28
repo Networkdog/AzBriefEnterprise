@@ -3,7 +3,7 @@
 import json
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -100,12 +100,9 @@ class AzureUpdate:
     azure_services: list[str]
     update_type: Optional[str]
     status: Optional[str]
-    learn_more_links: list[dict] = None  # [{"text": "...", "url": "..."}]
+    learn_more_links: list[dict] = field(default_factory=list)  # [{"text": "...", "url": "..."}]
     detail_description: Optional[str] = None  # Full description from API
-
-    def __post_init__(self):
-        if self.learn_more_links is None:
-            self.learn_more_links = []
+    milestones: list[str] = field(default_factory=list)  # e.g. "Retirement: September 2027"
 
     def to_dict(self) -> dict:
         """Convert to dictionary."""
@@ -143,6 +140,8 @@ class AzureUpdateParser:
         Updates the AzureUpdate object in-place with:
         - learn_more_links: List of {text, url} dicts
         - detail_description: Full plain-text description from API
+        - azure_services: Product names assigned by the release team
+        - milestones: Preview, general availability, and retirement months
 
         Args:
             update: AzureUpdate to enrich
@@ -157,7 +156,7 @@ class AzureUpdateParser:
             async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
                 response = await client.get(api_url)
                 if response.status_code != 200:
-                    logger.debug(
+                    logger.warning(
                         "update_detail_api_non_200",
                         update_id=update.id,
                         status=response.status_code,
@@ -181,6 +180,14 @@ class AzureUpdateParser:
 
                 update.learn_more_links = links
                 update.detail_description = self._clean_html(desc_html)
+                update.azure_services = data.get("products") or update.azure_services
+                update.milestones = [
+                    f"{item.get('ring')}: {item.get('month') or ''} {item.get('year')}".replace(
+                        ":  ", ": "
+                    )
+                    for item in data.get("availabilities") or []
+                    if item.get("ring") and item.get("year")
+                ]
 
                 logger.info(
                     "update_detail_fetched",
@@ -188,7 +195,7 @@ class AzureUpdateParser:
                     links_count=len(links),
                 )
         except Exception as e:
-            logger.debug(
+            logger.warning(
                 "update_detail_fetch_error",
                 update_id=update.id,
                 error=str(e),
@@ -820,13 +827,22 @@ class AzureUpdateParser:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    async def get_update_by_url(self, url: str) -> Optional[AzureUpdate]:
-        """Fetch all updates and find the one matching the URL."""
-        updates = await self.get_updates()
-        for update in updates:
-            if update.link == url or update.id == url:
-                return update
-        return None
+    async def find_update(self, url: str) -> AzureUpdate:
+        """Resolve an Azure Updates address to its announcement.
+
+        Raises:
+            LookupError: Neither the release API nor the feed knows the address.
+        """
+        update_id = self._extract_update_id_from_url(url) or ""
+        update = await self.fetch_update_by_id(update_id) if update_id.isdigit() else None
+        if update is None:
+            for item in await self.get_updates():
+                if url in (item.link, item.id) or (update_id and update_id in item.link):
+                    update = item
+                    break
+        if update is None:
+            raise LookupError(f"No Azure Update was found at {url}")
+        return update
 
     def _extract_update_id_from_url(self, url: str) -> Optional[str]:
         """Extract update ID from Azure Updates URL."""
@@ -866,42 +882,3 @@ class AzureUpdateParser:
                 "Failed to fetch individual update RSS", update_id=update_id, error=str(e)
             )
             return None
-
-    async def fetch_update_details(self, url: str) -> dict:
-        """Fetch detailed content from the update URL."""
-        # First, try to extract update ID and use individual RSS API
-        update_id = self._extract_update_id_from_url(url)
-        if update_id:
-            update = await self.fetch_update_by_id(update_id)
-            if update:
-                return {
-                    "url": url,
-                    "content": update.description,
-                    "title": update.title,
-                    "update": update,  # Include full update object
-                }
-
-        # Fallback: try to fetch from HTML (may not work for SPA pages)
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-
-            soup = BeautifulSoup(response.text, "html.parser")
-
-            # Try to extract main content
-            content = ""
-            main_content = (
-                soup.find("main") or soup.find("article") or soup.find("div", class_="content")
-            )
-            if main_content:
-                content = main_content.get_text(separator="\n", strip=True)
-
-            return {
-                "url": url,
-                "content": content[:5000],  # Limit content length
-                "title": soup.title.string if soup.title else "",
-            }
-
-
-# Legacy alias, still part of the package's public surface.
-RSSParser = AzureUpdateParser

@@ -1,4 +1,4 @@
-"""Async-safe resource scope for one Azure Update analysis."""
+"""Resource boundary of a reader, bound to the current async context for queries."""
 
 import re
 from contextlib import contextmanager
@@ -7,26 +7,6 @@ from typing import Any, Iterator
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-SCOPED_ANALYSIS_TOOL_NAMES = frozenset(
-    {
-        "query_azure_resources",
-        "get_resource_type_summary",
-        "find_related_resources",
-        "get_service_resource_details",
-        "get_security_posture",
-        "get_service_health",
-        "get_resource_configurations",
-        "get_resource_dependencies",
-        "explore_resource_schema",
-        "search_resource_graph_docs",
-        "search_azure_docs",
-        "get_service_documentation",
-        "search_update_related_docs",
-        "fetch_documentation_link",
-        "query_tool_result",
-    }
-)
 
 _RESOURCE_GROUP_ID_RE = re.compile(
     r"^/?subscriptions/(?P<subscription>[^/]+)/resourcegroups/(?P<group>[^/]+)(?:/.*)?$",
@@ -52,7 +32,7 @@ def _resource_group_id_parts(value: Any) -> tuple[str, str] | None:
 
 
 class AnalysisScope(BaseModel):
-    """Hard resource boundary applied to tenant evidence queries."""
+    """Hard resource boundary applied to every Resource Graph query."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -165,50 +145,6 @@ class AnalysisScope(BaseModel):
         """Return whether at least one resource boundary is configured."""
         return bool(self.management_groups or self.subscriptions or self.resource_groups)
 
-    def prompt_text(self) -> str:
-        """Render the hard boundary for planning and evidence interpretation."""
-        if not self.is_bounded:
-            return "Resource scope: all resources accessible to the analysis identity."
-        lines = [
-            "Resource scope: HARD BOUNDARY. Investigate and report resources only inside it.",
-            "Never use an unscoped result as fallback and never infer facts outside this scope.",
-        ]
-        if self.management_groups:
-            lines.append(f"- Management Groups: {', '.join(self.management_groups)}")
-        if self.subscriptions:
-            lines.append(f"- Subscriptions: {', '.join(self.subscriptions)}")
-        if self.resource_groups:
-            lines.append(f"- Resource Groups: {', '.join(self.resource_groups)}")
-        return "\n".join(lines)
-
-    def contains_resource(self, resource: dict[str, Any]) -> bool:
-        """Check fields that can be validated directly on a report resource row."""
-        if self.subscriptions:
-            subscription_id = str(resource.get("subscriptionId", "")).casefold()
-            allowed_subscriptions = {item.casefold() for item in self.subscriptions}
-            if not subscription_id or subscription_id not in allowed_subscriptions:
-                return False
-        if self.resource_groups:
-            exact_groups = {
-                parts
-                for value in self.resource_groups
-                if (parts := _resource_group_id_parts(value)) is not None
-            }
-            named_groups = {
-                value.casefold()
-                for value in self.resource_groups
-                if _resource_group_id_parts(value) is None
-            }
-            resource_group = str(resource.get("resourceGroup", "")).casefold()
-            subscription_id = str(resource.get("subscriptionId", "")).casefold()
-            exact_match = any(
-                subscription_id == parent.casefold() and resource_group == group.casefold()
-                for parent, group in exact_groups
-            )
-            if not resource_group or (resource_group not in named_groups and not exact_match):
-                return False
-        return True
-
 
 _CURRENT_ANALYSIS_SCOPE: ContextVar[AnalysisScope] = ContextVar(
     "azbrief_analysis_scope",
@@ -218,7 +154,7 @@ _CURRENT_ANALYSIS_SCOPE: ContextVar[AnalysisScope] = ContextVar(
 
 @contextmanager
 def analysis_scope_context(scope: AnalysisScope | None) -> Iterator[AnalysisScope]:
-    """Bind one resource scope without leaking it across concurrent analyses."""
+    """Bind one resource scope without leaking it into concurrent work."""
     effective = scope or AnalysisScope()
     token = _CURRENT_ANALYSIS_SCOPE.set(effective)
     try:

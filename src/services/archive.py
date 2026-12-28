@@ -20,18 +20,19 @@ from urllib.parse import quote, unquote
 import httpx
 from structlog import get_logger
 
-from src.agent.resilience import calculate_backoff
 from src.archive.models import (
     ARCHIVE_ID_PATTERN,
-    ArchiveDocumentV1,
+    ArchiveDocument,
     ArchivePage,
     ArchiveQuery,
     ArchiveReceipt,
     ArchiveSummary,
+    parse_archive_document,
 )
 from src.services.blob_client import (
     TRANSIENT_BLOB_STATUS_CODES,
     BlobHttpClient,
+    calculate_backoff,
 )
 
 logger = get_logger()
@@ -133,7 +134,7 @@ def _decode_metadata_text(value: str) -> str:
         raise ArchiveIntegrityError("archive metadata is not valid UTF-8 base64url") from exc
 
 
-def _metadata_from_document(document: ArchiveDocumentV1, payload: bytes) -> dict[str, str]:
+def _metadata_from_document(document: ArchiveDocument, payload: bytes) -> dict[str, str]:
     summary = ArchiveSummary.from_document(document)
     services_b64, services_truncated = _encode_metadata_list(
         summary.azure_services,
@@ -144,6 +145,7 @@ def _metadata_from_document(document: ArchiveDocumentV1, payload: bytes) -> dict
             len(summary.run_id.encode("utf-8")) > 128,
             len(summary.update_id.encode("utf-8")) > 512,
             len(summary.title.encode("utf-8")) > 768,
+            len(summary.headline.encode("utf-8")) > 768,
             services_truncated,
             len(summary.one_line_summary.encode("utf-8")) > 1_024,
         )
@@ -156,11 +158,11 @@ def _metadata_from_document(document: ArchiveDocumentV1, payload: bytes) -> dict
         "run_id_b64": _encode_metadata_text(summary.run_id, 128),
         "update_id_b64": _encode_metadata_text(summary.update_id, 512),
         "title_b64": _encode_metadata_text(summary.title, 768),
+        "headline_b64": _encode_metadata_text(summary.headline, 768),
         "published_at": summary.published_date.isoformat() if summary.published_date else "",
         "services_b64": services_b64,
         "projection_truncated": "true" if projection_truncated else "false",
         "update_category": summary.update_category,
-        "urgency": summary.urgency,
         "importance": summary.importance,
         "impact_level": summary.impact_level,
         "relevance": summary.relevance,
@@ -178,7 +180,7 @@ def _parse_optional_datetime(value: str) -> Optional[datetime]:
 
 
 def _summary_from_metadata(metadata: dict[str, str]) -> ArchiveSummary:
-    if metadata.get("schema_version") != "1":
+    if metadata.get("schema_version") not in ("1", "2"):
         raise ArchiveIntegrityError("unsupported archive metadata schema")
     try:
         services_raw = _decode_metadata_text(metadata["services_b64"])
@@ -192,10 +194,10 @@ def _summary_from_metadata(metadata: dict[str, str]) -> ArchiveSummary:
             run_id=_decode_metadata_text(metadata.get("run_id_b64", "")),
             update_id=_decode_metadata_text(metadata["update_id_b64"]),
             title=_decode_metadata_text(metadata["title_b64"]),
+            headline=_decode_metadata_text(metadata.get("headline_b64", "")),
             published_date=_parse_optional_datetime(metadata.get("published_at", "")),
             azure_services=services,
             update_category=metadata.get("update_category", ""),
-            urgency=metadata.get("urgency", ""),
             importance=metadata.get("importance", ""),
             impact_level=metadata.get("impact_level", ""),
             relevance=metadata.get("relevance", ""),
@@ -214,6 +216,7 @@ def _matches_query(summary: ArchiveSummary, query: ArchiveQuery) -> bool:
         searchable = " ".join(
             [
                 summary.title,
+                summary.headline,
                 summary.one_line_summary,
                 summary.update_id,
                 *summary.azure_services,
@@ -260,10 +263,10 @@ class ArchiveStore:
     def configured(self) -> bool:
         return False
 
-    async def put(self, document: ArchiveDocumentV1) -> ArchiveReceipt:
+    async def put(self, document: ArchiveDocument) -> ArchiveReceipt:
         return ArchiveReceipt(archived=False)
 
-    async def get(self, archive_id: str) -> Optional[ArchiveDocumentV1]:
+    async def get(self, archive_id: str) -> Optional[ArchiveDocument]:
         return None
 
     async def list(self, query: ArchiveQuery) -> ArchivePage:
@@ -307,7 +310,7 @@ class FileArchiveStore(ArchiveStore):
                 self._sorted_names = tuple(sorted(names))
             return self._sorted_names
 
-    async def put(self, document: ArchiveDocumentV1) -> ArchiveReceipt:
+    async def put(self, document: ArchiveDocument) -> ArchiveReceipt:
         object_name = archive_object_name(document.archive_id)
         path = self._root / object_name
         payload = document.model_dump_json().encode("utf-8")
@@ -328,11 +331,11 @@ class FileArchiveStore(ArchiveStore):
             object_name=object_name,
         )
 
-    async def get(self, archive_id: str) -> Optional[ArchiveDocumentV1]:
+    async def get(self, archive_id: str) -> Optional[ArchiveDocument]:
         path = self._path_for(archive_id)
         if not path.exists():
             return None
-        return ArchiveDocumentV1.model_validate_json(path.read_text(encoding="utf-8"))
+        return parse_archive_document(path.read_text(encoding="utf-8"))
 
     async def list(self, query: ArchiveQuery) -> ArchivePage:
         after = _decode_cursor(query.cursor)
@@ -350,9 +353,7 @@ class FileArchiveStore(ArchiveStore):
             scanned += 1
             last_scanned = name
             try:
-                document = ArchiveDocumentV1.model_validate_json(
-                    (self._root / name).read_text(encoding="utf-8")
-                )
+                document = parse_archive_document((self._root / name).read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 logger.warning("archive_file_skipped", object_name=name, error=str(exc)[:200])
                 continue
@@ -421,7 +422,7 @@ class BlobArchiveStore(ArchiveStore):
         }
         return response.content, metadata
 
-    async def put(self, document: ArchiveDocumentV1) -> ArchiveReceipt:
+    async def put(self, document: ArchiveDocument) -> ArchiveReceipt:
         object_name = archive_object_name(document.archive_id)
         payload = document.model_dump_json().encode("utf-8")
         metadata = _metadata_from_document(document, payload)
@@ -462,7 +463,7 @@ class BlobArchiveStore(ArchiveStore):
             )
         raise RuntimeError("archive write attempts exhausted")
 
-    async def get(self, archive_id: str) -> Optional[ArchiveDocumentV1]:
+    async def get(self, archive_id: str) -> Optional[ArchiveDocument]:
         object_name = archive_object_name(archive_id)
         stored = await self._read_raw(object_name)
         if stored is None:
@@ -473,9 +474,9 @@ class BlobArchiveStore(ArchiveStore):
         if not expected_hash or expected_hash != actual_hash:
             raise ArchiveIntegrityError("archive payload hash does not match metadata")
         try:
-            document = ArchiveDocumentV1.model_validate_json(payload)
-        except ValueError as exc:
-            raise ArchiveIntegrityError("archive payload does not match schema v1") from exc
+            document = parse_archive_document(payload)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ArchiveIntegrityError("archive payload does not match a known schema") from exc
         if document.archive_id != archive_id:
             raise ArchiveIntegrityError("archive payload ID does not match object name")
         return document

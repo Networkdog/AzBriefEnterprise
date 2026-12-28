@@ -2,8 +2,8 @@
 
 [프로젝트 README](../../../README.md) > [`src/i18n`](../README.md) > `labels`
 
-이메일과 관리 UI에서 사용하는 display text를 언어별 `LABELS` dict로 제공합니다. requested
-language의 bundle이 일부 key만 번역해도 fallback chain으로 완전한 dict를 만듭니다.
+Archive와 메일의 문구를 언어별 `LABELS` dict로 제공합니다. 일부 key만 번역해도 대체 언어의 문구로 채워 완전한 dict를
+만듭니다.
 
 ## 파일
 
@@ -39,5 +39,5 @@ missing = missing_label_keys("ja")
 ## 검증
 
 ```powershell
-& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_i18n.py tests\test_email.py -o "addopts=" -q
+& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_i18n.py tests\test_digest.py -o "addopts=" -q
 ```

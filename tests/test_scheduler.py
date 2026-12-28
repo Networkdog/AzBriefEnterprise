@@ -1,8 +1,4 @@
-"""Tests for the Container Apps Job entry point.
-
-The job replaced the Automation Runbook as the enterprise scheduler, so its exit
-code is what Container Apps uses to mark an execution failed.
-"""
+"""Entry point of the triggered WebJob; its exit code marks an execution as failed."""
 
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
@@ -36,11 +32,6 @@ def test_scheduler_logs_unhandled_error_and_flushes_before_exit(monkeypatch):
 class _FakeAnalyzer:
     def __init__(self):
         self.closed = []
-        self._tools = [self]
-
-    @property
-    def learn_service(self):
-        return self
 
     async def close(self):
         self.closed.append(True)
@@ -53,7 +44,7 @@ def wired(monkeypatch):
     archive = object()
     captured = {}
 
-    monkeypatch.setattr("src.agent.hosted_client.HostedAgentAnalyzer", lambda: analyzer)
+    monkeypatch.setattr("src.agent.analyzer.UpdateAnalyzer", lambda organization: analyzer)
     monkeypatch.setattr("src.email.service.EmailService", lambda: object())
     monkeypatch.setattr("src.archive.service.ArchiveService", lambda: archive)
     monkeypatch.setattr("src.rss.parser.AzureUpdateParser", lambda: object())
@@ -84,7 +75,6 @@ class TestRunScheduledDigest:
 
     @pytest.mark.asyncio
     async def test_failed_run_exits_non_zero(self, wired):
-        # A non-zero exit is what marks the job execution failed in Container Apps.
         wired("failed")
         assert await scheduler.run_scheduled_digest() == 1
 

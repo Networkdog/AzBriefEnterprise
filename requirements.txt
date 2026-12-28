@@ -5,10 +5,6 @@ pydantic>=2.5.0,<3.0
 pydantic-settings>=2.1.0,<3.0
 python-dotenv>=1.0.0,<2.0
 
-# LangChain
-langchain-core>=0.1.0,<1.0
-langgraph>=0.0.20,<1.0
-
 # Azure SDKs
 azure-identity>=1.15.0,<2.0
 azure-mgmt-resourcegraph>=8.0.0,<9.0
@@ -23,11 +19,8 @@ beautifulsoup4>=4.12.0,<5.0
 structlog>=24.1.0,<26.0
 croniter>=2.0.0,<7.0
 
-# Microsoft Foundry-only backend. Agent definitions use immutable versions and
-# runtime calls use the project-scoped Responses API. No Azure OpenAI/OpenAI
-# endpoint or classic azure-ai-agents package is used.
+# Microsoft Foundry Prompt Agents, called through the project-scoped Responses API
 azure-ai-projects>=2.5.0,<3.0
-azure-ai-agentserver-responses==2.0.0b0
 
 # OpenTelemetry export to Application Insights (OTEL_ENABLED=true)
 azure-monitor-opentelemetry>=1.6.0,<2.0

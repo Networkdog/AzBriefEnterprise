@@ -1,0 +1,146 @@
+{
+  "environment": "enterprise",
+  "update": {
+    "id": "568586",
+    "title": "Retirement: Support for Java 8, 11 and 17 in Azure Functions ends on September 1, 2027",
+    "description": "Support for Java 8, 11 and 17 on Azure Functions is ending on September 1, 2027. Your apps that are hosted on Azure Functions will continue to run, but security updates will no longer be available, and we’ll no longer provide customer service for Java 8, 11 and 17. Required action To avoid potential security vulnerabilities, minimize risk for your Azure Functions apps, and take advantage of latest features, follow the steps to upgrade your Function app to Java 25 before September 1, 2027. Learn more .",
+    "link": "https://azure.microsoft.com/updates?id=568586",
+    "published_date": "2026-11-25T21:53:30+00:00",
+    "categories": [
+      "Compute",
+      "Containers",
+      "Internet of Things",
+      "Azure Functions",
+      "Retirements"
+    ],
+    "azure_services": [
+      "Azure Functions"
+    ],
+    "update_type": "Retirement",
+    "status": null,
+    "learn_more_links": [
+      {
+        "text": "follow\nthe steps",
+        "url": "https://go.microsoft.com/fwlink/?LinkId=2373703"
+      },
+      {
+        "text": "Learn more",
+        "url": "https://go.microsoft.com/fwlink/?linkid=2286247"
+      }
+    ]
+  },
+  "report": {
+    "update_id": "568586",
+    "update_title": "Retirement: Support for Java 8, 11 and 17 in Azure Functions ends on September 1, 2027",
+    "language": "ko",
+    "headline": "Azure Functions의 Java 8·11·17 지원이 종료됩니다",
+    "summary": "Azure Functions의 Java 8·11·17 지원이 2027년 9월 1일 종료되며, 해당 앱은 계속 실행되더라도 보안 업데이트와 고객 지원을 받지 못합니다.",
+    "category": "retirement",
+    "importance": "high",
+    "impact_level": "high",
+    "relevance": "relevant",
+    "effective_date": "2027-09-01",
+    "body": "### 지원 종료 뒤에도 앱은 실행됩니다\n\nJava 11·17로 만든 Azure Functions가 트리거를 처리한다면 런타임 지원 종료 일정을 확인해야 합니다. Azure Functions는 HTTP 요청이나 타이머 같은 트리거에 맞춰 코드를 실행합니다. 2027년 9월 1일부터 Java 8·11·17은 보안 업데이트와 고객 지원을 받지 못합니다. 앱은 계속 실행하고 배포할 수 있지만, 새 기능과 보안 패치를 받지 못합니다. [퇴역 앱은 성능이 저하될 수도 있습니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy).\n\n### Java 25로 옮기기 전에 코드를 검증합니다\n\n공지에서는 취약점 위험을 줄이려면 Java 25로 업그레이드하라고 안내합니다. [Java 25는 정식 출시되어 2029년 5월까지 지원되고, Java 21은 2028년 9월까지 지원됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages).\n\n[[F1]]\n\nJava 21도 지원 대안이지만, 공지가 권고한 목표는 Java 25입니다. [전환 전에 코드와 패키지 의존성을 새 버전에서 빌드하고 시험해야 합니다](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions). Java 프로젝트는 pom.xml의 컴파일 대상과 Azure 런타임 설정도 같은 버전으로 맞춥니다. 운영체제와 호스팅 플랜에 따라 설정을 바꾸는 경로가 다릅니다. 운영 설정 변경 뒤 앱이 재시작하므로 배포 슬롯에서 먼저 검증하는 편이 좋습니다.",
+    "figures": [
+      {
+        "id": "F1",
+        "kind": "comparison",
+        "title": "Azure Functions Java 버전별 지원 시점",
+        "caption": "Java 25가 공지의 업그레이드 목표이며 Java 21도 지원됩니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [
+          "Java 버전",
+          "상태",
+          "지원 종료"
+        ],
+        "rows": [
+          [
+            "Java 8",
+            "퇴역 대상",
+            "2027년 9월 1일"
+          ],
+          [
+            "Java 11",
+            "퇴역 대상",
+            "2027년 9월 1일"
+          ],
+          [
+            "Java 17",
+            "퇴역 대상",
+            "2027년 9월 1일"
+          ],
+          [
+            "Java 21",
+            "정식 지원",
+            "2028년 9월"
+          ],
+          [
+            "Java 25",
+            "정식 지원",
+            "2029년 5월"
+          ]
+        ],
+        "lanes": [],
+        "points": [],
+        "unit": ""
+      }
+    ],
+    "environment": "Linux Java 11 Functions 2,079개(684개 구독), Java 17 3,412개(713개 구독)가 대상입니다. `sub-az01-og084000-dev-portal01`의 `site-portal-dev-020162`(11)·`site-portal-dev-015842`(17)도 포함됩니다. 코드·의존성을 시험해 Java 25로 옮기십시오. Windows 앱은 버전이 미확정입니다.",
+    "impact_groups": [
+      {
+        "id": "G1",
+        "label": "Java 11: 2027년 9월 1일 지원 종료",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) contains 'functionapp' | extend stack=tostring(properties.siteConfig.linuxFxVersion) | where stack in~ ('Java|8','Java|11','Java|17') | project id, name, type, resourceGroup, subscriptionId, location, stack\n| where tostring(stack) in~ ('Java|11')"
+      },
+      {
+        "id": "G2",
+        "label": "Java 17: 2027년 9월 1일 지원 종료",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) contains 'functionapp' | extend stack=tostring(properties.siteConfig.linuxFxVersion) | where stack in~ ('Java|8','Java|11','Java|17') | project id, name, type, resourceGroup, subscriptionId, location, stack\n| where tostring(stack) in~ ('Java|17')"
+      }
+    ],
+    "actions": [
+      {
+        "task": "대상 Java 11·17 Functions 앱을 Java 25로 이전합니다.",
+        "why": "지원 종료 뒤 보안 업데이트와 고객 지원을 받지 못합니다.",
+        "deadline": "2027-09-01",
+        "targets": [
+          "G1",
+          "G2"
+        ],
+        "steps": [
+          "코드와 패키지 의존성이 Java 25와 호환되는지 검토합니다.",
+          "새 버전으로 로컬에서 빌드하고 시험합니다.",
+          "배포 슬롯에서 코드를 게시하고 Java 버전을 설정합니다.",
+          "앱 상태와 함수 동작을 확인한 뒤 운영 슬롯에 반영합니다."
+        ],
+        "command": "",
+        "caution": "운영 앱을 직접 변경하면 재시작 중 요청이 실패하거나 진행 중 요청이 종료될 수 있습니다.",
+        "rollback": "슬롯을 사용했다면 이전 버전으로 되돌려 교체합니다. 직접 변경했다면 이전 Java 버전과 코드를 다시 배포합니다.",
+        "reference_url": "https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions",
+        "command_withheld": false
+      }
+    ],
+    "open_questions": [],
+    "references": [
+      {
+        "title": "Azure Functions language stack support policy",
+        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy",
+        "note": "언어 스택 지원 종료 정책과 영향"
+      },
+      {
+        "title": "Update language stack versions in Azure Functions",
+        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions",
+        "note": "언어 버전 변경과 검증 절차"
+      },
+      {
+        "title": "Supported languages in Azure Functions",
+        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages",
+        "note": "지원 중인 Java 버전과 종료 시점"
+      }
+    ],
+    "trace_id": ""
+  }
+}

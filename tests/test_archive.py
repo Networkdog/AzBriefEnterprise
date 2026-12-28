@@ -1,7 +1,10 @@
-"""Archive contract tests."""
+"""Archive documents, access control, the article page, and lookups in large impact groups."""
 
 import base64
+import csv
+import io
 import json
+import re
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,252 +14,190 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.requests import Request
 
-from src.agent.analyzer import AnalysisResult, RelevanceStatus, UrgencyLevel
 from src.archive.auth import require_archive_reader
 from src.archive.models import (
-    ArchiveAnalysisResultV1,
-    ArchiveDocumentV1,
+    ArchiveDocument,
     ArchivePage,
     ArchiveQuery,
     ArchiveSource,
     ArchiveSummary,
-    ArchiveUpdateV1,
+    parse_archive_document,
 )
 from src.archive.page import render_archive_page
 from src.config import get_settings
-from src.report_presentation import normalize_analysis_narrative, report_presentation
 
 UTC = timezone.utc
+ARCHIVE_ID = "8211694095999-0123456789abcdef0123456789abcdef"
 
-_ARCHIVE_ENV = (
-    "ARCHIVE_UI_ENABLED",
-    "ARCHIVE_REQUIRE_AUTH",
-    "ARCHIVE_ALLOWED_PRINCIPALS",
-    "ADMIN_ALLOWED_PRINCIPALS",
-)
-
-
-@pytest.mark.parametrize("category", ["retirement", "new_feature"])
-@pytest.mark.parametrize("details", [None, {}, {"cost_impact": ""}])
-def test_report_presentation_omits_empty_serialized_impact(category, details):
-    original = {
-        "update_category": category,
-        "impact_details": details,
-        "impact_summary": json.dumps(
+LEGACY = {
+    "schema_version": "1",
+    "archive_id": ARCHIVE_ID,
+    "analyzed_at": "2026-08-30T12:00:00Z",
+    "source": "scheduled_digest",
+    "run_id": "run-1",
+    "hosted_agent_name": "azbrief-analysis-hosted",
+    "hosted_contract_version": "3",
+    "trace_id": "trace-1",
+    "report_language": "ko",
+    "update": {
+        "id": "570120",
+        "title": "Retirement: TLS 1.0",
+        "description": "Text",
+        "link": "https://azure.microsoft.com/updates?id=570120",
+        "published_date": "2026-08-29T00:00:00Z",
+        "categories": ["Storage"],
+        "azure_services": ["Azure Storage"],
+        "learn_more_links": [{"text": "TLS", "url": "https://learn.microsoft.com/tls"}],
+    },
+    "result": {
+        "update_id": "570120",
+        "update_title": "Retirement: TLS 1.0",
+        "update_category": "retirement",
+        "relevance": "relevant",
+        "urgency": "critical",
+        "one_line_summary": "TLS 1.0 연결이 거부됩니다.",
+        "relevance_reason": "1. **TLS**는 연결을 암호화합니다.\n\n1. 오래된 클라이언트가 실패합니다.",
+        "relevance_evidence": "storder1이 TLS 1.0을 허용합니다.",
+        "impact_summary": '{"cost_impact": "", "security_impact": "취약한 연결이 사라집니다."}',
+        "impact_details": None,
+        "affected_resources": [
             {
-                "cost_impact": "",
-                "security_impact": "",
-                "performance_impact": "",
-                "operational_impact": "",
+                "name": "storder1",
+                "type": "Microsoft.Storage/storageAccounts",
+                "resourceGroup": "rg",
+                "subscriptionId": "sub-1",
+                "subscriptionName": "prod-order",
+                "reason": "TLS 1.0 허용",
+            },
+            {
+                "name": "stshop1",
+                "type": "Microsoft.Storage/storageAccounts",
+                "resourceGroup": "rg",
+                "subscriptionId": "sub-2",
+                "subscriptionName": "prod-shop",
+                "reason": "TLS 1.0 허용",
+            },
+            {
+                "name": "stlog1",
+                "type": "Microsoft.Storage/storageAccounts",
+                "resourceGroup": "rg",
+                "subscriptionId": "sub-2",
+                "subscriptionName": "prod-shop",
+                "reason": "설정 미확인",
+            },
+        ],
+        "action_items": [
+            {
+                "step": 1,
+                "task": "버전을 올립니다.",
+                "deadline": "2027-02-01",
+                "target_resources": ["storder1"],
+                "procedure": "포털에서 바꿉니다.",
+                "cli_command": "",
+                "verification_status": "blocked",
             }
-        ),
+        ],
+        "reference_docs": [
+            {"title": "TLS", "url": "https://learn.microsoft.com/tls", "description": "설정 방법"}
+        ],
+        "additional_checks": ["클라이언트 버전을 확인하세요."],
+        "should_notify": True,
+    },
+}
+
+
+def _configure(monkeypatch, **values: str) -> None:
+    defaults = {
+        "AZURE_TENANT_ID": "00000000-0000-0000-0000-000000000000",
+        "ARCHIVE_UI_ENABLED": "true",
+        "ARCHIVE_REQUIRE_AUTH": "true",
+        "ARCHIVE_ALLOWED_PRINCIPALS": "",
+        "ADMIN_ALLOWED_PRINCIPALS": "",
+        "AUTH_PROVIDER": "entra",
     }
-    before = json.dumps(original)
-    display = report_presentation(original)
-    assert display["impact_details"] == {}
-    assert display["impact_summary"] == ""
-    assert json.dumps(original) == before
-
-
-def test_report_presentation_recovers_json_dimensions_and_preserves_prose():
-    original = {
-        "impact_summary": '```json\n{"security_impact":"Verified protection", "cost_impact":"N/A"}\n```'
-    }
-    assert report_presentation(original)["impact_details"] == {
-        "security_impact": "Verified protection"
-    }
-    assert report_presentation(original)["impact_summary"] == ""
-    original["impact_details"] = {"cost_impact": "Current evidence"}
-    assert report_presentation(original)["impact_details"] == {"cost_impact": "Current evidence"}
-    assert (
-        report_presentation({"impact_summary": "**Legacy prose** remains."})["impact_summary"]
-        == "**Legacy prose** remains."
-    )
-
-
-def test_analysis_presentation_removes_numbered_paragraphs_not_real_lists_or_code():
-    source = "1. **Azure SQL** protects backups.\n\n1. Retention applies for seven days.\n\n1. Existing backups are protected."
-    display = normalize_analysis_narrative(source)
-    assert (
-        display
-        == "**Azure SQL** protects backups.\n\nRetention applies for seven days.\n\nExisting backups are protected."
-    )
-    for retained in (
-        "1. First step\n2. Second step",
-        "1. First step\n\n2. Second step\n\n3. Third step",
-        "1. First step\n   - Nested detail",
-        "```text\n1. Literal example\n\n1. Another literal\n```",
-        "> **Term**: 1. A definition.",
-        "TLS 1.2 protects traffic.",
-    ):
-        assert normalize_analysis_narrative(retained) == retained
-
-
-@pytest.fixture(autouse=True)
-def _isolated_archive_settings(monkeypatch):
-    for key in _ARCHIVE_ENV:
-        monkeypatch.delenv(key, raising=False)
-    get_settings.cache_clear()
-    yield
+    for name, value in {**defaults, **values}.items():
+        monkeypatch.setenv(name, value)
     get_settings.cache_clear()
 
 
-def _configure(monkeypatch, **env: str) -> None:
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    get_settings.cache_clear()
+def _request(**headers: str) -> Request:
+    encoded = [(k.lower().replace("_", "-").encode(), v.encode()) for k, v in headers.items()]
+    return Request({"type": "http", "method": "GET", "path": "/archive", "headers": encoded})
 
 
-def _request(path: str = "/archive", **headers: str) -> Request:
-    raw = [
-        (key.replace("_", "-").lower().encode(), value.encode()) for key, value in headers.items()
-    ]
-    return Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": path,
-            "raw_path": path.encode(),
-            "query_string": b"",
-            "headers": raw,
-            "scheme": "https",
-            "server": ("testserver", 443),
-            "client": ("10.0.0.1", 5000),
-        }
-    )
-
-
-def _principal_blob(claims: list[dict]) -> str:
+def _principal_blob(claims: list[dict[str, str]]) -> str:
     return base64.b64encode(json.dumps({"claims": claims}).encode()).decode()
 
 
-def _result(update_id: str = "570120") -> AnalysisResult:
-    return AnalysisResult(
-        update_id=update_id,
-        update_title="Azure Kubernetes Service update",
-        relevance=RelevanceStatus.RELEVANT,
-        urgency=UrgencyLevel.HIGH,
-        importance="high",
-        impact_level="medium",
-        job_relevance="high",
-        one_line_summary="AKS 운영 구성을 확인해야 합니다.",
-        relevance_reason=(
-            "현재 AKS 클러스터와 관련이 있습니다.\n\n"
-            "> **Azure Kubernetes Service (AKS)**: 컨테이너 워크로드를 운영하는 "
-            "관리형 Kubernetes 서비스입니다."
-        ),
-        affected_resources=[
-            {"name": "aks-prod", "type": "Microsoft.ContainerService/managedClusters"}
+@pytest.fixture
+def document(factory) -> ArchiveDocument:
+    """Report with one large group over two subscriptions."""
+    resources = [
+        factory.resource(f"st{subscription[-5:]}{number:03d}", subscription)
+        for subscription in ("prod-order", "prod-shop")
+        for number in range(30)
+    ]
+    resources[0] = resources[0].model_copy(update={"name": "=cmd|' /C calc'!A0"})
+    report = factory.report(
+        headline="<script>alert(1)</script> 제목",
+        impact_groups=[
+            factory.group(resources, resource_count=9_000, complete=False),
+            factory.group([factory.resource("stone")], "G2"),
         ],
-        impact_summary="운영 검토가 필요합니다.",
-        recommendations=["구성을 검토합니다."],
-        reference_docs=[],
-        should_notify=True,
     )
-
-
-def _document(update_id: str = "570120") -> ArchiveDocumentV1:
-    return ArchiveDocumentV1(
-        archive_id="8211694095999-0123456789abcdef0123456789abcdef",
-        analyzed_at=datetime(2026, 8, 30, 12, tzinfo=UTC),
+    return ArchiveDocument(
+        archive_id=ARCHIVE_ID,
+        analyzed_at=datetime(2026, 12, 24, 12),
         source=ArchiveSource.SCHEDULED_DIGEST,
         run_id="run-1",
-        hosted_agent_name="azbrief-analysis-hosted",
-        trace_id="trace-1",
-        report_language="ko",
-        update=ArchiveUpdateV1(
-            id=update_id,
-            title="Azure Kubernetes Service update",
-            description="A canonical update description.",
-            link="https://azure.microsoft.com/updates?id=570120",
-            published_date=datetime(2026, 8, 29, tzinfo=UTC),
-            categories=["Compute"],
-            azure_services=["Azure Kubernetes Service"],
-            update_type="General Availability",
-        ),
-        result=ArchiveAnalysisResultV1.model_validate(
-            _result(update_id).model_dump(
-                mode="json", exclude={"job_relevance", "visual_assets", "resource_queries"}
-            )
-        ),
+        update=factory.update().to_dict(),
+        report=report,
     )
 
 
-def test_archive_document_round_trips_as_strict_json():
-    document = _document()
+class TestDocuments:
+    def test_a_document_round_trips_and_rejects_a_foreign_report(self, document):
+        payload = document.model_dump_json()
+        assert parse_archive_document(payload) == document
+        assert document.analyzed_at.tzinfo is not None
+        assert document.schema_version == "2"
 
-    restored = ArchiveDocumentV1.model_validate_json(document.model_dump_json())
+        broken = json.loads(payload)
+        broken["report"]["update_id"] = "different"
+        with pytest.raises(ValidationError, match="report.update_id must match update.id"):
+            parse_archive_document(json.dumps(broken))
+        with pytest.raises(ValueError):
+            parse_archive_document('{"schema_version": "9"}')
 
-    assert restored == document
-    assert restored.analyzed_at.tzinfo is not None
-    assert restored.schema_version == "1"
-    assert restored.hosted_contract_version == "3"
+    def test_a_former_document_is_shown_in_the_current_layout(self):
+        report = parse_archive_document(json.dumps(LEGACY)).report
 
+        assert (report.headline, report.importance) == ("Retirement: TLS 1.0", "high")
+        assert report.body == (
+            "**TLS**는 연결을 암호화합니다.\n\n오래된 클라이언트가 실패합니다.\n\n"
+            "취약한 연결이 사라집니다."
+        )
+        assert [
+            (g.label, g.resource_count, g.subscription_count) for g in report.impact_groups
+        ] == [
+            ("TLS 1.0 허용", 2, 2),
+            ("설정 미확인", 1, 1),
+        ]
+        assert report.impact_groups[0].resources[0].display_name == "prod-order / storder1"
+        assert report.actions[0].steps == ["포털에서 바꿉니다."]
+        assert report.actions[0].command_withheld
+        assert report.references[0].note == "설정 방법"
 
-def test_archive_v1_still_reads_legacy_hosted_v2_provenance():
-    payload = _document().model_dump(mode="json")
-    payload["hosted_contract_version"] = "2"
-
-    restored = ArchiveDocumentV1.model_validate(payload)
-
-    assert restored.schema_version == "1"
-    assert restored.hosted_contract_version == "2"
-
-
-def test_archive_document_rejects_mismatched_update_identity():
-    payload = _document().model_dump(mode="json")
-    payload["result"]["update_id"] = "different"
-
-    with pytest.raises(ValidationError, match="result.update_id must match update.id"):
-        ArchiveDocumentV1.model_validate(payload)
-
-
-def test_archive_summary_is_bounded_and_contains_no_subscriber_fields():
-    summary = ArchiveSummary.from_document(_document())
-    payload = summary.model_dump(mode="json")
-
-    assert payload["update_id"] == "570120"
-    assert payload["affected_resource_count"] == 1
-    assert payload["action_item_count"] == 0
-    assert payload["urgency"] == "high"
-    assert payload["relevance"] == "relevant"
-    assert "job_relevance" not in payload
-    assert not ({"email", "subscriber", "recipient", "principal"} & set(payload))
-
-
-def test_archive_document_excludes_personalized_job_relevance():
-    payload = _document().model_dump(mode="json")
-    assert "job_relevance" not in payload["result"]
+    def test_the_list_projection_counts_resources_and_holds_nothing_personal(self, document):
+        summary = ArchiveSummary.from_document(document).model_dump(mode="json")
+        assert summary["affected_resource_count"] == 9_001
+        assert summary["action_item_count"] == 1
+        text = document.model_dump_json() + json.dumps(summary)
+        for name in ("job_relevance", "role_fit", "subscriber", "recipient", "email"):
+            assert f'"{name}' not in text
 
 
-def test_archive_document_rejects_unknown_fields():
-    payload = _document().model_dump(mode="json")
-    payload["subscriber_email"] = "reader@example.com"
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ArchiveDocumentV1.model_validate(payload)
-
-
-def test_archive_document_rejects_future_nested_fields_without_a_version_bump():
-    payload = _document().model_dump(mode="json")
-    payload["result"]["future_runtime_field"] = "must require archive schema v2"
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ArchiveDocumentV1.model_validate(payload)
-
-
-def test_archive_document_rejects_unknown_resource_and_reference_fields():
-    payload = _document().model_dump(mode="json")
-    payload["result"]["affected_resources"][0]["future_resource_field"] = True
-    payload["result"]["reference_docs"] = [
-        {"title": "Doc", "url": "https://learn.microsoft.com/doc", "future_doc_field": "x"}
-    ]
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ArchiveDocumentV1.model_validate(payload)
-
-
-class TestArchiveAuthorization:
+class TestAuthorization:
     @pytest.mark.asyncio
     async def test_disabled_archive_is_hidden(self, monkeypatch):
         _configure(monkeypatch, ARCHIVE_UI_ENABLED="false")
@@ -266,32 +207,23 @@ class TestArchiveAuthorization:
 
     @pytest.mark.asyncio
     async def test_empty_reader_lists_deny_authenticated_users(self, monkeypatch):
-        _configure(monkeypatch, ARCHIVE_UI_ENABLED="true")
+        _configure(monkeypatch)
         with pytest.raises(HTTPException) as exc:
-            await require_archive_reader(
-                _request(**{"X_MS_CLIENT_PRINCIPAL_NAME": "reader@co.com"})
-            )
+            await require_archive_reader(_request(X_MS_CLIENT_PRINCIPAL_NAME="reader@co.com"))
         assert exc.value.status_code == 403
 
     @pytest.mark.asyncio
     async def test_group_and_admin_are_archive_readers(self, monkeypatch):
         _configure(
             monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
             ARCHIVE_ALLOWED_PRINCIPALS="group-a",
             ADMIN_ALLOWED_PRINCIPALS="admin@co.com",
         )
-        group_blob = _principal_blob(
-            [{"typ": "groups", "val": "group-a"}, {"typ": "oid", "val": "u1"}]
-        )
-        group_reader = await require_archive_reader(
-            _request(**{"X_MS_CLIENT_PRINCIPAL": group_blob})
-        )
-        admin_reader = await require_archive_reader(
-            _request(**{"X_MS_CLIENT_PRINCIPAL_NAME": "ADMIN@co.com"})
-        )
-        assert group_reader.id == "u1"
-        assert admin_reader.name == "ADMIN@co.com"
+        blob = _principal_blob([{"typ": "groups", "val": "group-a"}, {"typ": "oid", "val": "u1"}])
+        reader = await require_archive_reader(_request(X_MS_CLIENT_PRINCIPAL=blob))
+        admin = await require_archive_reader(_request(X_MS_CLIENT_PRINCIPAL_NAME="ADMIN@co.com"))
+        assert reader.id == "u1"
+        assert admin.name == "ADMIN@co.com"
 
     @pytest.mark.asyncio
     async def test_managed_admin_is_an_archive_reader(self, monkeypatch):
@@ -299,125 +231,33 @@ class TestArchiveAuthorization:
             async def get_managed_admin_principals(self):
                 return {"managed-admin"}
 
-        _configure(monkeypatch, ARCHIVE_UI_ENABLED="true")
+        _configure(monkeypatch)
         monkeypatch.setattr("src.archive.auth.get_admin_configuration", lambda: Configuration())
-
-        principal = await require_archive_reader(
-            _request(**{"X_MS_CLIENT_PRINCIPAL_ID": "managed-admin"})
-        )
-
+        principal = await require_archive_reader(_request(X_MS_CLIENT_PRINCIPAL_ID="managed-admin"))
         assert principal.id == "managed-admin"
 
 
-class TestArchivePage:
-    def test_default_web_ui_language_is_english(self):
-        page = render_archive_page("n", "enterprise", "reader")
-
-        assert '<html lang="en">' in page
-        assert "Update Archive" in page
-        assert "Analysis records" in page
-
-    def test_filters_expose_optional_guidance_and_shared_control_dimensions(self):
-        page = render_archive_page("n", "enterprise", "reader")
-
-        assert page.count('data-i18n="field_optional"') == 9
-        assert '"field_optional":"Optional"' in page
-        assert '"archive_search_placeholder":"Optional · title, summary, or service"' in page
-        assert '"archive_service_placeholder":"Optional · e.g. Azure Kubernetes Service"' in page
-        assert '"archive_date_placeholder":"Optional · yyyy-mm-dd"' in page
-        assert "--control-height: 40px" in page
-        assert "--command-width: 144px" in page
-        assert "height:var(--control-height); min-height:var(--control-height)" in page
-        assert "font-weight:700; white-space:nowrap" in page
-        assert ".row-title { height:auto; min-height:0;" in page
-        assert ".actions .command,.more { width:var(--command-width); }" in page
+class TestListPage:
+    def test_identity_is_escaped_and_nothing_is_loaded_from_outside(self):
+        page = render_archive_page("N0NCE", "Azure", "<img src=x onerror=alert(1)>", "ko")
+        assert '<html lang="ko">' in page and "업데이트 아카이브" in page
+        assert '<style nonce="N0NCE">' in page and '<script nonce="N0NCE">' in page
+        assert "<img src=x" not in page and "&lt;img src=x" in page
+        assert "innerHTML" not in page
+        assert not re.findall(r"https?://", page)
+        assert "__" not in re.sub(r"[a-z]__[a-z]", "", page)
 
     def test_admin_navigation_is_rendered_only_when_enabled(self):
-        disabled = render_archive_page("n", "enterprise", "reader", admin_enabled=False)
-        enabled = render_archive_page("n", "enterprise", "reader", admin_enabled=True)
-
-        assert '<a class="nav-link" href="/admin">Admin</a>' not in disabled
-        assert '<a class="nav-link" href="/admin">Admin</a>' in enabled
-        assert '<a class="nav-link" href="/archive" aria-current="page">Archive</a>' in enabled
-
-    def test_page_uses_nonce_and_dom_text_rendering(self):
-        page = render_archive_page(
-            nonce="N0NCE",
-            profile="enterprise",
-            user="<img src=x onerror=alert(1)>",
-            language="ko",
-        )
-        assert '<style nonce="N0NCE">' in page
-        assert '<script nonce="N0NCE">' in page
-        assert "<img src=x" not in page
-        assert "&lt;img src=x" in page
-        assert "innerHTML" not in page
-        assert "textContent" in page
-        assert "http://" not in page
-        assert "https://" not in page
-        assert "@import" not in page
-        assert '<link rel="icon" href="data:image/svg+xml,' in page
-        assert 'rel="stylesheet"' not in page
-        assert "'Apple SD Gothic Neo'" in page
-        assert "'AppleSDGothicNeo-Regular'" in page
-        assert '<a class="skip-link" href="#main-content"' in page
-        assert '<header class="app-header">' in page
-        assert '<span class="brand-mark" aria-hidden="true">AZ</span>' in page
-        assert '<main id="main-content">' in page
-        assert "background-image:linear-gradient" not in page
-        assert "body { background:var(--surface); background-image:none;" in page
-        assert "advanced-filter" in page
-        assert 'aria-expanded="false"' in page
-        assert '<div class="result-head"><h2 data-i18n="archive_results">' in page
-        assert '<h2 id="detail-title" class="detail-title">' in page
-        assert "max-width:1120px; margin:0 auto" in page
-        assert "main.detail-view .page-intro { display:none; }" in page
-        assert "font-size:48px; font-weight:800" in page
-        assert ".detail-lead" in page
-        assert "#detail-body > .detail-section:first-child" not in page
-        assert "detail-section detail-facts" in page
-        assert "detail-impact-section" in page
-        assert "classList.add('detail-view')" in page
-        assert "classList.remove('detail-view')" in page
-        assert ".actions { display:grid; grid-template-columns:repeat(3,auto); }" in page
-        assert "toLocaleString(document.documentElement.lang" in page
-        assert "appendInlineMarkdown" in page
-        assert "renderMarkdown" in page
-        assert "markdown blockquote" in page
-        assert "inline-code" in page
-        assert "renderImpact" in page
-        assert "renderEnvironment" in page
-        assert "placeReportNotes" in page
-        assert "?view=report" in page
-        assert "main { width:100%; max-width:1240px; margin:0 auto;" in page
-        assert "job_relevance" not in page
-        assert "직무연관성" not in page
-
-    def test_filter_history_requests_and_report_tools_are_wired(self):
-        page = render_archive_page("nonce", "enterprise", "reader")
-
-        assert 'id="advanced-filters" class="filter-advanced" hidden' in page
-        assert 'aria-controls="advanced-filters"' in page
-        assert 'id="active-filters"' in page
-        assert "history.pushState({},'',browserUrl())" in page
-        assert "new AbortController()" in page
-        assert "request !== state.listRequest" in page
-        assert "request !== state.detailRequest" in page
-        assert "if (state.listKey !== browserUrl()) await load(true)" in page
-        assert 'id="detail-outline"' in page
-        assert 'id="copy-link"' in page
+        link = '<a class="nav-link" href="/admin">Admin</a>'
+        assert link not in render_archive_page("n", "Azure", "reader")
+        assert link in render_archive_page("n", "Azure", "reader", admin_enabled=True)
 
 
-class TestArchiveRoutes:
+class TestRoutes:
     @pytest.fixture
-    def client(self):
+    def client(self, monkeypatch, document):
+        """Browser of an open archive that holds one document."""
         from src.main import app
-
-        return TestClient(app)
-
-    @staticmethod
-    def _install_service(monkeypatch):
-        document = _document()
 
         class Service:
             async def list(self, query: ArchiveQuery):
@@ -427,143 +267,70 @@ class TestArchiveRoutes:
                 return document if archive_id == document.archive_id else None
 
         monkeypatch.setattr("src.archive.router.get_archive_service", lambda: Service())
-        return document
+        _configure(monkeypatch, ARCHIVE_REQUIRE_AUTH="false")
+        return TestClient(app)
 
-    def test_archive_page_redirects_unauthenticated_browser(self, client, monkeypatch):
-        _configure(
-            monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
-            ARCHIVE_ALLOWED_PRINCIPALS="reader@co.com",
-        )
-        response = client.get("/archive", follow_redirects=False)
-        assert response.status_code == 302
-        assert response.headers["location"].startswith("/.auth/login/aad")
-
-    def test_archive_sign_in_preserves_filter_and_language_query(self, client, monkeypatch):
-        _configure(monkeypatch, ARCHIVE_UI_ENABLED="true", ARCHIVE_REQUIRE_AUTH="true")
-
-        response = client.get(
-            "/archive", params={"q": "Storage", "lang": "ko"}, follow_redirects=False
-        )
-
+    @pytest.mark.parametrize("path", ["/archive", f"/archive/{ARCHIVE_ID}"])
+    def test_an_anonymous_browser_is_sent_to_sign_in_and_back(self, client, monkeypatch, path):
+        _configure(monkeypatch)
+        response = client.get(path, params={"q": "Storage"}, follow_redirects=False)
         assert response.status_code == 302
         query = parse_qs(urlsplit(response.headers["location"]).query)
-        assert query["post_login_redirect_uri"] == ["/archive?q=Storage&lang=ko"]
+        assert query["post_login_redirect_uri"] == [f"{path}?q=Storage"]
+        assert client.get(f"/api/archive/analyses/{ARCHIVE_ID}").status_code == 401
 
-    def test_archive_page_language_is_independent_of_report_language(self, client, monkeypatch):
-        _configure(monkeypatch, ARCHIVE_UI_ENABLED="true", ARCHIVE_REQUIRE_AUTH="false")
+    def test_the_article_is_rendered_on_the_server(self, client):
+        response = client.get(f"/archive/{ARCHIVE_ID}", params={"q": "Storage"})
 
-        response = client.get("/archive", params={"lang": "ko"})
-
-        assert response.status_code == 200
-        assert '<html lang="ko">' in response.text
-        assert "업데이트 아카이브" in response.text
-
-    def test_archive_page_has_private_csp_response(self, client, monkeypatch):
-        _configure(
-            monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
-            ARCHIVE_REQUIRE_AUTH="false",
-        )
-        response = client.get("/archive")
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "private, no-store"
-        csp = response.headers["Content-Security-Policy"]
-        assert "frame-ancestors 'none'" in csp
-        assert "font-src 'self'" in csp
+        policy = response.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in policy and "'unsafe-inline'" not in policy
+        assert "img-src 'self' data: " in policy and "https://learn.microsoft.com" in policy
+        page = response.text
+        assert "<script>alert(1)" not in page and "&lt;script&gt;alert(1)" in page
+        assert 'href="/archive?q=Storage"' in page
+        for anchor in ("article", "environment", "actions"):
+            assert f'<section id="{anchor}"' in page and f'href="#{anchor}"' in page
+        assert "리소스 9,000개 · 구독 2개" in page
+        # 다 보여 줄 수 없는 묶음에만 검색과 내려받기가 붙는다.
+        assert page.count('class="finder"') == 1
+        assert f"/api/archive/analyses/{ARCHIVE_ID}/resources?group=G1" in page
 
-    def test_archive_api_lists_and_reads_without_storage_urls(self, client, monkeypatch):
-        document = self._install_service(monkeypatch)
-        _configure(
-            monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
-            ARCHIVE_REQUIRE_AUTH="false",
+    def test_owners_find_their_resources_in_a_large_group(self, client):
+        base = f"/api/archive/analyses/{ARCHIVE_ID}/resources"
+        page = client.get(base, params={"group": "G1", "q": "shop 01", "limit": 5}).json()
+        assert (page["total"], page["stored"], page["complete"]) == (11, 60, False)
+        assert len(page["items"]) == 5
+        assert {item["subscription"] for item in page["items"]} == {"prod-shop"}
+        assert page["items"][0]["settings"] == {"minimumTls": "TLS1_0"}
+        assert page["items"][0]["portal_url"].startswith("https://portal.azure.com/#resource/")
+
+        rest = client.get(base, params={"group": "G1", "q": "shop 01", "limit": 50, "offset": 5})
+        assert len(rest.json()["items"]) == 6
+        assert client.get(base, params={"group": "G9"}).status_code == 404
+
+    def test_the_csv_opens_in_a_spreadsheet_without_running_formulas(self, client):
+        response = client.get(
+            f"/api/archive/analyses/{ARCHIVE_ID}/resources.csv", params={"group": "G1"}
         )
+        assert response.headers["content-type"] == "text/csv; charset=utf-8"
+        assert response.text.startswith("\ufeff")
+        rows = list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff"))))
+        assert len(rows) == 60
+        assert rows[0]["name"].startswith("'=cmd")
+        assert rows[1]["subscription"] == "prod-order" and rows[1]["minimumTls"] == "TLS1_0"
 
+    def test_the_api_returns_the_stored_document(self, client, document):
         listing = client.get("/api/archive/analyses")
-        detail = client.get(f"/api/archive/analyses/{document.archive_id}")
+        assert listing.json()["items"][0]["headline"] == document.report.headline
+        detail = client.get(f"/api/archive/analyses/{ARCHIVE_ID}")
+        assert detail.json() == document.model_dump(mode="json")
 
-        assert listing.status_code == 200
-        assert listing.headers["Cache-Control"] == "private, no-store"
-        assert listing.json()["items"][0]["archive_id"] == document.archive_id
-        assert detail.status_code == 200
-        detailed_analysis = detail.json()["result"]["relevance_reason"]
-        assert detailed_analysis == document.result.relevance_reason
-        assert "\n\n> **Azure Kubernetes Service (AKS)**:" in detailed_analysis
-        serialized = json.dumps(detail.json()).lower()
-        assert "blob.core.windows.net" not in serialized
-        assert "subscriber" not in serialized
-        assert "job_relevance" not in serialized
-
-    def test_archive_openapi_has_no_job_relevance_filter(self, client):
-        operation = client.get("/openapi.json").json()["paths"]["/api/archive/analyses"]["get"]
-        parameter_names = {parameter["name"] for parameter in operation["parameters"]}
-        assert "job_relevance" not in parameter_names
-
-    def test_report_view_normalizes_display_without_rewriting_the_document(
-        self, client, monkeypatch
-    ):
-        document = _document()
-        raw_json = json.dumps(
-            {
-                "cost_impact": "",
-                "security_impact": "",
-                "performance_impact": "",
-                "operational_impact": "",
-            }
-        )
-        document = document.model_copy(
-            update={
-                "result": document.result.model_copy(
-                    update={
-                        "impact_details": None,
-                        "impact_summary": raw_json,
-                        "relevance_reason": "1. First narrative paragraph.\n\n1. Second narrative paragraph.",
-                    }
-                )
-            }
-        )
-        before = document.model_dump_json()
-
-        class Service:
-            async def get(self, archive_id):
-                return document
-
-        monkeypatch.setattr("src.archive.router.get_archive_service", lambda: Service())
-        _configure(monkeypatch, ARCHIVE_UI_ENABLED="true", ARCHIVE_REQUIRE_AUTH="false")
-        path = f"/api/archive/analyses/{document.archive_id}"
-        raw = client.get(path)
-        displayed = client.get(path, params={"view": "report"})
-        assert raw.status_code == displayed.status_code == 200
-        assert "presentation" not in raw.json()
-        assert displayed.json()["result"] == raw.json()["result"]
-        assert displayed.json()["result"]["impact_summary"] == raw_json
-        presentation = displayed.json()["presentation"]
-        assert presentation["impact_details"] == {} and presentation["impact_summary"] == ""
-        assert (
-            presentation["relevance_reason"]
-            == "First narrative paragraph.\n\nSecond narrative paragraph."
-        )
-        assert document.model_dump_json() == before
-        assert "job_relevance" not in json.dumps(displayed.json())
-
-    def test_archive_detail_returns_404_for_unknown_id(self, client, monkeypatch):
-        self._install_service(monkeypatch)
-        _configure(
-            monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
-            ARCHIVE_REQUIRE_AUTH="false",
-        )
+    def test_unknown_entries_and_inverted_ranges_are_rejected(self, client):
         unknown = "8211694095999-ffffffffffffffffffffffffffffffff"
         assert client.get(f"/api/archive/analyses/{unknown}").status_code == 404
-
-    def test_archive_list_rejects_an_inverted_date_range(self, client, monkeypatch):
-        self._install_service(monkeypatch)
-        _configure(
-            monkeypatch,
-            ARCHIVE_UI_ENABLED="true",
-            ARCHIVE_REQUIRE_AUTH="false",
-        )
+        assert client.get(f"/archive/{unknown}").status_code == 404
         response = client.get(
             "/api/archive/analyses",
             params={

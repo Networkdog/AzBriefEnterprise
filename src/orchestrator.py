@@ -1,13 +1,8 @@
-"""Orchestrated digest control-plane runs.
+"""Digest runs: select updates, explain them, deliver the digests, advance the checkpoint.
 
-A triggered WebJob (or an admin pressing "run now") drives RSS selection,
-checkpointing, and delivery here. Each update is delegated through the analyzer
-interface to the Foundry Hosted Agent; this module never owns the LangGraph runtime.
-
-The checkpoint is durable and lives in :mod:`src.services.checkpoint`. A run
-resolves its start point from it and commits back only the watermark covering
-the contiguous prefix of finished updates, so an interrupted run can never make
-the next one skip an unanalysed update.
+The triggered WebJob and the Admin console both start runs here. The checkpoint is durable and
+lives in :mod:`src.services.checkpoint`; a run resolves its start point from it and commits
+back only the time up to which every update has been handled.
 """
 
 from __future__ import annotations
@@ -15,20 +10,25 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
 from structlog import get_logger
 from structlog.contextvars import bind_contextvars, reset_contextvars
 
-from src.admin.configuration import get_admin_configuration
-from src.agent.scope import AnalysisScope
+from src.agent.analyzer import UpdateAnalyzer
+from src.archive.models import ArchiveReceipt, ArchiveSource
+from src.archive.service import ArchiveService
 from src.config import get_settings
+from src.delivery import deliver_digest
+from src.email.digest import DigestItem
+from src.email.service import EmailService
 from src.error_logging import redact_text
-from src.i18n.labels import get_labels
+from src.rss.parser import AzureUpdate, AzureUpdateParser
 from src.services.checkpoint import get_checkpoint_store
 
 logger = get_logger()
@@ -149,25 +149,7 @@ async def _select_targets(record: "RunRecord", rss_parser: Any) -> list:
         update = await rss_parser.fetch_update_by_id(selection.update_id)
         updates = [update] if update else []
     else:
-        update = await rss_parser.get_update_by_url(selection.update_url)
-        if update is None:
-            details = await rss_parser.fetch_update_details(selection.update_url)
-            update = details.get("update")
-            if update is None and (details.get("title") or details.get("content")):
-                from src.rss.parser import AzureUpdate
-
-                update = AzureUpdate(
-                    id=selection.update_url,
-                    title=details.get("title") or "Unknown Update",
-                    description=details.get("content") or "",
-                    link=selection.update_url,
-                    published_date=None,
-                    categories=[],
-                    azure_services=[],
-                    update_type=None,
-                    status=None,
-                )
-        updates = [update] if update else []
+        updates = [await rss_parser.find_update(selection.update_url)]
 
     if not updates:
         raise ValueError(f"No Azure Updates matched selector '{selection.mode}'")
@@ -259,27 +241,27 @@ class RunRecord:
         content. The list is capped so a run over hundreds of failing updates
         cannot grow the in-memory run store without bound.
         """
-        if len(self.issues) >= MAX_RUN_ISSUES:
-            self.issues_dropped += 1
-            return
 
         def bounded(value: Any, limit: int = _ISSUE_FIELD_CHARS) -> str:
             return redact_text(str(value or "")).strip()[:limit]
 
-        self.issues.append(
-            {
-                "at": datetime.now(timezone.utc).isoformat(),
-                "stage": stage,
-                "message": bounded(message, _ISSUE_MESSAGE_CHARS) or "Unknown error",
-                "update_id": bounded(update_id),
-                "update_title": bounded(update_title, _ISSUE_TITLE_CHARS),
-                "error_type": bounded(error_type),
-                "status_code": status_code if isinstance(status_code, int) else None,
-                "trace_id": bounded(trace_id),
-                "request_id": bounded(request_id),
-                "week_range": bounded(week_range),
-            }
-        )
+        issue = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "stage": stage,
+            "message": bounded(message, _ISSUE_MESSAGE_CHARS) or "Unknown error",
+            "update_id": bounded(update_id),
+            "update_title": bounded(update_title, _ISSUE_TITLE_CHARS),
+            "error_type": bounded(error_type),
+            "status_code": status_code if isinstance(status_code, int) else None,
+            "trace_id": bounded(trace_id),
+            "request_id": bounded(request_id),
+            "week_range": bounded(week_range),
+        }
+        logger.warning("run_issue", **issue)
+        if len(self.issues) >= MAX_RUN_ISSUES:
+            self.issues_dropped += 1
+        else:
+            self.issues.append(issue)
 
     def add_exception_issue(
         self,
@@ -596,636 +578,272 @@ def parse_iso_utc(value: Optional[str]) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+class ArchiveWriteError(RuntimeError):
+    """A finished report could not be stored; delivery and checkpoint must wait."""
+
+
+async def explain_update(
+    update: AzureUpdate,
+    *,
+    analyzer: UpdateAnalyzer,
+    archive_service: Optional[ArchiveService],
+    source: ArchiveSource,
+    run_id: str = "",
+) -> tuple[DigestItem, ArchiveReceipt]:
+    """Analyze one update and store the report before anything is delivered.
+
+    Raises:
+        ArchiveWriteError: A configured archive did not accept the report.
+    """
+    report = await analyzer.analyze_update(update)
+    if archive_service is None or not archive_service.configured:
+        return DigestItem(update, report), ArchiveReceipt(archived=False)
+    try:
+        receipt = await archive_service.archive_report(update, report, source, run_id)
+        if not receipt.archived:
+            raise RuntimeError("the store reported no write")
+    except Exception as exc:
+        raise ArchiveWriteError(f"Archive write failed: {exc}") from exc
+    url = archive_service.detail_url(receipt.archive_id)
+    return DigestItem(update, report, archive_url=url), receipt
+
+
+class _AnalysisPass:
+    """Explains the targets of one run with a fixed number of workers."""
+
+    def __init__(
+        self,
+        record: RunRecord,
+        targets: list[AzureUpdate],
+        analyzer: UpdateAnalyzer,
+        archive_service: Optional[ArchiveService],
+    ):
+        settings = get_settings()
+        self._record = record
+        self._analyzer = analyzer
+        self._archive = archive_service
+        self._workers = min(settings.max_concurrent_analyses, len(targets))
+        self._budget_s = settings.run_time_budget_s
+        self._started = time.monotonic()
+        self._queue = deque(enumerate(targets))
+        self._cursor = _WatermarkCursor(targets)
+        self._failed: list[tuple[int, AzureUpdate]] = []
+        self._consecutive_failures = 0
+        self._slowest_s = 0.0
+        self._items: dict[int, DigestItem] = {}
+
+    async def run(self) -> list[DigestItem]:
+        """Work through the queue and return one digest item per handled update."""
+        await asyncio.gather(*(self._work() for _ in range(self._workers)))
+        if self._queue:
+            # 연속 실패는 대개 일시적인 장애이므로 실패한 업데이트도 다음 실행에서 다시 분석한다.
+            self._record.add_issue(
+                "halted",
+                f"Analysis stopped after {self._consecutive_failures} consecutive failures; "
+                f"{len(self._queue)} update(s) were not started. The next run retries them.",
+            )
+        else:
+            for index, update in self._failed:
+                self._cursor.finish(index)
+                self._items[index] = DigestItem(update)
+        self._record.watermark = self._cursor.watermark
+        self._record.pending = self._cursor.pending
+        return [self._items[index] for index in sorted(self._items)]
+
+    async def _work(self) -> None:
+        while self._queue and self._consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+            elapsed = time.monotonic() - self._started
+            if self._budget_s and elapsed + self._slowest_s > self._budget_s:
+                self._record.deferred = len(self._queue)
+                self._record.add_issue(
+                    "deferred",
+                    f"{len(self._queue)} update(s) were deferred because the run time budget "
+                    f"(RUN_TIME_BUDGET_S={self._budget_s}) could not fit another analysis; the "
+                    "next run picks them up.",
+                )
+                self._queue.clear()
+                return
+            await self._explain(*self._queue.popleft())
+
+    async def _explain(self, index: int, update: AzureUpdate) -> None:
+        record = self._record
+        started = time.monotonic()
+        try:
+            item, receipt = await explain_update(
+                update,
+                analyzer=self._analyzer,
+                archive_service=self._archive,
+                source=ArchiveSource(record.source),
+                run_id=record.run_id,
+            )
+        except ArchiveWriteError as exc:
+            record.analyzed += 1
+            record.archive_failed += 1
+            record.add_exception_issue("archive", exc, update=update)
+            # 저장하지 못하면 실행 전체가 실패하므로 남은 분석에 비용을 쓰지 않는다.
+            self._queue.clear()
+            return
+        except Exception as exc:
+            record.failed += 1
+            self._consecutive_failures += 1
+            self._failed.append((index, update))
+            record.add_exception_issue("analysis", exc, update=update)
+            return
+        self._consecutive_failures = 0
+        self._slowest_s = max(self._slowest_s, time.monotonic() - started)
+        record.analyzed += 1
+        record.archived += int(receipt.archived)
+        record.relevant += int(item.report is not None and item.report.applies)
+        self._items[index] = item
+        self._cursor.finish(index)
+
+
 async def execute_run(
     record: RunRecord,
-    analyzer: Any,
-    email_service: Any,
-    rss_parser: Any,
-    archive_service: Any = None,
+    analyzer: UpdateAnalyzer,
+    email_service: Optional[EmailService],
+    rss_parser: AzureUpdateParser,
+    archive_service: Optional[ArchiveService] = None,
 ) -> RunRecord:
-    """Analyse every update since ``record.since`` and send the digest.
+    """Explain the selected updates, deliver the digests, and advance the checkpoint.
 
-    Failures on a single update are isolated; the wall-clock budget defers the
-    remainder to the next run instead of truncating an analysis mid-flight.
-
-    Args:
-        record: Run record to update in place.
-        analyzer: Hosted Agent analyzer proxy (or a compatible test double).
-        email_service: ``EmailService`` instance.
-        rss_parser: ``AzureUpdateParser`` instance.
+    A failing update does not stop the others. The checkpoint moves only over updates that were
+    explained or failed on their own, so an interrupted run never makes the next one skip any.
 
     Returns:
-        The same record, completed or failed.
+        The same record, completed, partial, or failed.
     """
-    from src.agent.resilience import RunDeadline
-
-    settings = get_settings()
     record.status = "running"
-    started = time.time()
-    failure_recorded = False
+    started = time.monotonic()
     context_tokens = bind_contextvars(run_id=record.run_id)
     try:
         try:
             targets = await _select_targets(record, rss_parser)
         except Exception as exc:
             record.add_exception_issue(
-                "selection",
-                exc,
-                prefix=f"Target selection ({record.selection.mode}) failed: ",
+                "selection", exc, prefix=f"Target selection ({record.selection.mode}) failed: "
             )
-            failure_recorded = True
             raise
         record.total = len(targets)
         logger.info(
             "orchestrator_targets_selected",
-            run_id=record.run_id,
             source=record.source,
             selection=record.selection.mode,
             total=len(targets),
             since=record.since.isoformat() if record.since else None,
             dry_run=record.dry_run,
             send_email=record.send_email,
-            max_concurrency=settings.max_concurrent_analyses,
-            time_budget_s=settings.run_time_budget_s,
         )
-
-        if not targets:
-            record.status = "completed"
-            record.finished_at = datetime.now(timezone.utc)
-            logger.info(
-                "orchestrator_run_empty",
-                run_id=record.run_id,
-                since=record.since.isoformat() if record.since else None,
-            )
-            return record
-
-        cursor = _WatermarkCursor(targets)
-        deadline = RunDeadline(budget_s=settings.run_time_budget_s)
-        semaphore = asyncio.Semaphore(settings.max_concurrent_analyses)
-        results_lock = asyncio.Lock()
-        analysis_finished = asyncio.Condition(results_lock)
-        digest_items: list[dict] = []
-        archive_errors: list[str] = []
-        active_analyses = 0
-        consecutive_failures = 0
-        halted_after_failures = 0
-        slowest_s = 0.0
-
-        async def _analyze_one(index: int, update) -> None:
-            nonlocal active_analyses, consecutive_failures, halted_after_failures, slowest_s
-            async with semaphore:
-                async with analysis_finished:
-                    while consecutive_failures >= MAX_CONSECUTIVE_FAILURES and active_analyses:
-                        await analysis_finished.wait()
-                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                        halted_after_failures = consecutive_failures
-                        return
-                    if not deadline.has_budget_for(slowest_s):
-                        record.deferred += 1
-                        logger.info(
-                            "orchestrator_update_deferred",
-                            run_id=record.run_id,
-                            update_id=getattr(update, "id", ""),
-                            reason="run_time_budget",
-                            estimate_s=round(slowest_s, 1),
-                        )
-                        return
-                    active_analyses += 1
-
-                update_id = getattr(update, "id", "")
-                logger.info(
-                    "orchestrator_update_started",
-                    run_id=record.run_id,
-                    update_id=update_id,
-                    position=index + 1,
-                    total=len(targets),
-                )
-                update_started = time.time()
-                try:
-                    result = await analyzer.analyze_update(update)
-                except Exception as exc:
-                    logger.warning(
-                        "orchestrator_update_failed",
-                        run_id=record.run_id,
-                        update_id=update_id,
-                        trace_id=getattr(exc, "trace_id", ""),
-                        request_id=getattr(exc, "request_id", ""),
-                        error=str(exc),
-                        error_type=type(exc).__name__,
-                        status_code=getattr(exc, "status_code", None),
-                        elapsed_s=round(time.time() - update_started, 1),
-                    )
-                    async with results_lock:
-                        record.failed += 1
-                        consecutive_failures += 1
-                        record.add_exception_issue("analysis", exc, update=update)
-                        # A permanently broken update must not pin the watermark.
-                        cursor.finish(index)
-                    return
-                else:
-                    async with results_lock:
-                        record.analyzed += 1
-                        consecutive_failures = 0
-                        if result.should_notify:
-                            record.relevant += 1
-                    logger.info(
-                        "orchestrator_update_analyzed",
-                        run_id=record.run_id,
-                        update_id=update_id,
-                        trace_id=getattr(result, "_hosted_trace_id", "") or "",
-                        should_notify=bool(getattr(result, "should_notify", False)),
-                        elapsed_s=round(time.time() - update_started, 1),
-                    )
-                finally:
-                    async with analysis_finished:
-                        active_analyses -= 1
-                        analysis_finished.notify_all()
-
-                receipt = None
-                if archive_service is not None:
-                    try:
-                        from src.archive.models import ArchiveSource
-
-                        receipt = await archive_service.archive_analysis(
-                            update,
-                            result,
-                            ArchiveSource(record.source),
-                            run_id=record.run_id,
-                        )
-                        if archive_service.configured and not receipt.archived:
-                            raise RuntimeError("configured archive did not persist the analysis")
-                    except Exception as exc:
-                        logger.error(
-                            "orchestrator_archive_failed",
-                            run_id=record.run_id,
-                            update_id=update_id,
-                            error=str(exc),
-                            error_type=type(exc).__name__,
-                            status_code=getattr(exc, "status_code", None),
-                        )
-                        async with results_lock:
-                            record.archive_failed += 1
-                            archive_errors.append(str(exc)[:200])
-                            record.add_exception_issue(
-                                "archive",
-                                exc,
-                                update=update,
-                                prefix="Archive write failed; delivery and checkpoint were "
-                                "withheld: ",
-                            )
-                        return
-                    if receipt is not None and receipt.archived:
-                        logger.info(
-                            "orchestrator_update_archived",
-                            run_id=record.run_id,
-                            update_id=update_id,
-                            archive_id=receipt.archive_id,
-                        )
-
-                async with results_lock:
-                    if receipt is not None and receipt.archived:
-                        record.archived += 1
-                    digest_items.append(
-                        {
-                            "update": update,
-                            "result": result,
-                            "skip_reason": "",
-                            "archive_id": receipt.archive_id if receipt else "",
-                            "archive_url": (
-                                archive_service.detail_url(receipt.archive_id)
-                                if receipt and receipt.archived
-                                else ""
-                            ),
-                        }
-                    )
-                    slowest_s = max(slowest_s, time.time() - update_started)
-                    cursor.finish(index)
-
         if record.dry_run:
             record.deferred = len(targets)
-        else:
-            await asyncio.gather(*[_analyze_one(i, update) for i, update in enumerate(targets)])
-            if halted_after_failures:
-                logger.warning(
-                    "orchestrator_analysis_halted",
-                    run_id=record.run_id,
-                    reason="consecutive_analysis_failures",
-                    consecutive_failures=halted_after_failures,
-                    failure_threshold=MAX_CONSECUTIVE_FAILURES,
-                    analyzed=record.analyzed,
-                    failed=record.failed,
-                    pending=cursor.pending,
-                    deferred=record.deferred,
-                )
-                record.add_issue(
-                    "halted",
-                    f"Analysis stopped after {halted_after_failures} consecutive failures; "
-                    f"{cursor.pending} target(s) were not run. Check the analysis issues "
-                    "above and the Hosted Agent health before re-running.",
-                )
-            if record.deferred:
-                record.add_issue(
-                    "deferred",
-                    f"{record.deferred} update(s) were deferred because the run time budget "
-                    f"(RUN_TIME_BUDGET_S={settings.run_time_budget_s}) could not fit another "
-                    "analysis; the next run picks them up.",
-                )
-            if archive_errors:
-                record.watermark = cursor.watermark
-                record.pending = cursor.pending
-                failure_recorded = True
-                raise RuntimeError(
-                    f"Archive persistence failed for {len(archive_errors)} analysis result(s)"
+        elif targets:
+            items = await _AnalysisPass(record, targets, analyzer, archive_service).run()
+            if record.archive_failed:
+                raise ArchiveWriteError(
+                    f"{record.archive_failed} report(s) could not be archived; nothing was "
+                    "delivered and the checkpoint was not advanced"
                 )
             if record.send_email:
-                if email_service is None:
-                    record.add_issue(
-                        "digest",
-                        "Email delivery was requested but no email service is available.",
-                    )
-                elif not digest_items:
-                    record.add_issue(
-                        "digest",
-                        "Email delivery was requested but no update was analyzed successfully, "
-                        "so there was nothing to send.",
-                    )
-                record.email_sent = await _send_digest(
-                    digest_items,
-                    analyzer,
-                    email_service,
-                    deadline=deadline,
-                    estimate_s=max(slowest_s, 1.0),
-                    run_id=record.run_id,
-                    record=record,
-                )
-
-        record.watermark = cursor.watermark
-        record.pending = cursor.pending
-        await _commit_checkpoint(record)
-        record.status = "completed"
-        if not record.dry_run:
-            problems = []
-            if record.failed or record.pending or record.deferred:
-                problems.append(
-                    f"Analysis incomplete: {record.analyzed} analyzed, {record.failed} failed, "
-                    f"{record.pending} pending, {record.deferred} deferred"
-                )
-            if halted_after_failures:
-                problems.append(
-                    "Analysis stopped after consecutive failures; pending targets were not run"
-                )
-            if record.send_email and not record.email_sent:
-                problems.append("One or more weekly digests were not delivered")
-            if problems:
-                record.status = "partial"
-                first = _issue_summary(record.issues[0]) if record.issues else ""
-                record.error = "; ".join(problems) + (f"; first issue: {first}" if first else "")
-        record.finished_at = datetime.now(timezone.utc)
-        logger.info(
-            "orchestrator_run_complete",
-            run_id=record.run_id,
-            error=record.error,
-            elapsed_s=round(time.time() - started, 1),
-            issue_count=len(record.issues) + record.issues_dropped,
-            **{
-                k: v
-                for k, v in record.to_dict().items()
-                if k
-                in (
-                    "total",
-                    "analyzed",
-                    "failed",
-                    "relevant",
-                    "deferred",
-                    "pending",
-                    "status",
-                    "email_sent",
-                )
-            },
-        )
+                record.email_sent = await _send_digests(record, items, analyzer, email_service)
+            await _commit_checkpoint(record)
+        _conclude(record)
     except Exception as exc:
         record.status = "failed"
-        record.error = str(exc)[:300]
-        record.finished_at = datetime.now(timezone.utc)
-        if not failure_recorded:
+        record.error = redact_text(str(exc))[:300]
+        if not record.issues:
             record.add_exception_issue("run", exc)
-        logger.error(
-            "orchestrator_run_failed",
-            run_id=record.run_id,
-            error=str(exc),
-            error_type=type(exc).__name__,
-            issue_count=len(record.issues) + record.issues_dropped,
-            elapsed_s=round(time.time() - started, 1),
-        )
     finally:
+        record.finished_at = datetime.now(timezone.utc)
+        failed = record.status == "failed"
+        shown = "status error total analyzed failed relevant deferred pending email_sent"
+        (logger.error if failed else logger.info)(
+            "orchestrator_run_failed" if failed else "orchestrator_run_complete",
+            elapsed_s=round(time.monotonic() - started, 1),
+            issue_count=len(record.issues) + record.issues_dropped,
+            **{name: getattr(record, name) for name in shown.split()},
+        )
         reset_contextvars(**context_tokens)
-
     return record
 
 
-async def _send_digest(
-    digest_items: list[dict],
-    analyzer: Any,
-    email_service: Any,
-    deadline: Any = None,
-    estimate_s: float = 0.0,
-    *,
-    run_id: str = "",
-    record: Optional[RunRecord] = None,
+def _conclude(record: RunRecord) -> None:
+    """Set the final status of a run that reached its end."""
+    problems = []
+    if not record.dry_run and (record.failed or record.pending or record.deferred):
+        problems.append(
+            f"Analysis incomplete: {record.analyzed} analyzed, {record.failed} failed, "
+            f"{record.pending} pending, {record.deferred} deferred"
+        )
+    if record.total and record.send_email and not record.dry_run and not record.email_sent:
+        problems.append("One or more digests were not delivered")
+    record.status = "partial" if problems else "completed"
+    if problems and record.issues:
+        problems.append(f"first issue: {_issue_summary(record.issues[0])}")
+    record.error = "; ".join(problems)
+
+
+def _week_of(update: AzureUpdate) -> str:
+    """Monday-to-Sunday week of publication in UTC; empty for an undated update."""
+    if update.published_date is None:
+        return ""
+    day = _ensure_utc(update.published_date).date()
+    monday = day - timedelta(days=day.weekday())
+    return f"{monday.isoformat()} ~ {(monday + timedelta(days=6)).isoformat()}"
+
+
+async def _send_digests(
+    record: RunRecord,
+    items: list[DigestItem],
+    analyzer: UpdateAnalyzer,
+    email_service: Optional[EmailService],
 ) -> bool:
-    """Send one digest per UTC Monday-Sunday release week and recipient in this run."""
-    if not digest_items or email_service is None:
-        logger.info(
-            "orchestrator_digest_skipped",
-            run_id=run_id,
-            reason="no_items" if not digest_items else "no_email_service",
+    """Send one digest per publication week, oldest week first."""
+    if email_service is None or not any(item.report for item in items):
+        record.add_issue(
+            "digest",
+            (
+                "Email delivery was requested but no email service is available."
+                if email_service is None
+                else "No update was explained, so there was nothing to send."
+            ),
         )
         return False
+    weeks: dict[str, list[DigestItem]] = {}
+    for item in items:
+        weeks.setdefault(_week_of(item.update), []).append(item)
 
-    weekly_items: dict[str, list[dict]] = {}
-    for item in sorted(
-        digest_items,
-        key=lambda item: (
-            _ensure_utc(item["update"].published_date)
-            if item["update"].published_date
-            else datetime.max.replace(tzinfo=timezone.utc)
-        ),
-    ):
-        published = item["update"].published_date
-        if published:
-            release_date = _ensure_utc(published).date()
-            week_start = release_date - timedelta(days=release_date.weekday())
-            week_end = week_start + timedelta(days=6)
-            week_range = f"{week_start.isoformat()} ~ {week_end.isoformat()}"
-        else:
-            week_range = "N/A"
-        weekly_items.setdefault(week_range, []).append(item)
-
-    logger.info(
-        "orchestrator_digest_started",
-        run_id=run_id,
-        update_count=len(digest_items),
-        week_count=len(weekly_items),
-    )
-    deliveries: list[bool] = []
-    for week_range, items in sorted(weekly_items.items()):
-        delivered = await _send_digest_for_period(
-            items,
-            analyzer,
-            email_service,
-            date_range=week_range,
-            deadline=deadline,
-            estimate_s=estimate_s,
-            run_id=run_id,
-            record=record,
-        )
-        deliveries.append(delivered)
-        logger.info(
-            "orchestrator_weekly_digest_complete",
-            run_id=run_id,
-            week_range=week_range,
-            update_count=len(items),
-            delivered=delivered,
-            status="completed" if delivered else "failed",
-        )
-    return all(deliveries)
+    outcomes = []
+    for week, week_items in weeks.items():
+        issue = partial(_record_delivery_issue, record, week)
+        try:
+            sent = await deliver_digest(
+                week_items,
+                analyzer=analyzer,
+                email_service=email_service,
+                date_range=week,
+                issue=issue,
+            )
+        except Exception as exc:
+            issue("digest", "Digest delivery failed", error=exc)
+            sent = False
+        logger.info("weekly_digest_complete", week=week, updates=len(week_items), delivered=sent)
+        outcomes.append(sent)
+    return all(outcomes)
 
 
-async def _send_digest_for_period(
-    digest_items: list[dict],
-    analyzer: Any,
-    email_service: Any,
+def _record_delivery_issue(
+    record: RunRecord,
+    week: str,
+    stage: RunIssueStage,
+    message: str,
     *,
-    date_range: str,
-    deadline: Any = None,
-    estimate_s: float = 0.0,
-    run_id: str = "",
-    record: Optional[RunRecord] = None,
-) -> bool:
-    """Customize and deliver one release week's digest to each recipient."""
-    subscribers = await get_admin_configuration().get_subscribers()
-
-    def _issue(stage: RunIssueStage, message: str, **fields: Any) -> None:
-        if record is not None:
-            record.add_issue(stage, message, week_range=date_range, **fields)
-
-    def _delivery_failure(recipient_label: str) -> None:
-        detail = getattr(email_service, "last_delivery_error", None) or {}
-        reason = str(detail.get("message") or "the mail transport reported no delivery")
-        logger.warning(
-            "orchestrator_recipient_not_delivered",
-            run_id=run_id,
-            week_range=date_range,
-            recipient=recipient_label,
-            error_type=detail.get("error_type", ""),
-            status_code=detail.get("status_code"),
-            error=reason,
+    error: Optional[BaseException] = None,
+    update: Optional[AzureUpdate] = None,
+    **details: Any,
+) -> None:
+    if error is None:
+        record.add_issue(stage, message, week_range=week, **details)
+    else:
+        record.add_exception_issue(
+            stage, error, update=update, week_range=week, prefix=f"{message}: "
         )
-        _issue(
-            "delivery",
-            f"Digest for {recipient_label} was not delivered: {reason}",
-            error_type=str(detail.get("error_type") or ""),
-            status_code=detail.get("status_code"),
-        )
-
-    try:
-        if not subscribers:
-            sent = bool(await email_service.send_digest_report(digest_items, date_range=date_range))
-            if not sent:
-                _delivery_failure("the default recipient")
-            return sent
-
-        def _scope_key(scope: AnalysisScope) -> tuple[tuple[str, ...], ...]:
-            return (
-                tuple(sorted(value.casefold() for value in scope.management_groups)),
-                tuple(sorted(value.casefold() for value in scope.subscriptions)),
-                tuple(sorted(value.casefold() for value in scope.resource_groups)),
-            )
-
-        subscriber_scopes = {
-            subscriber.email: AnalysisScope.from_subscriber(subscriber)
-            for subscriber in subscribers
-        }
-        unique_scopes: dict[tuple[tuple[str, ...], ...], AnalysisScope] = {}
-        for scope in subscriber_scopes.values():
-            if scope.is_bounded:
-                unique_scopes.setdefault(_scope_key(scope), scope)
-
-        scoped_results: dict[tuple[tuple[tuple[str, ...], ...], int], Any] = {}
-        if unique_scopes:
-            semaphore = asyncio.Semaphore(get_settings().max_concurrent_analyses)
-
-            async def _analyze_scoped(item: dict, scope: AnalysisScope) -> Any:
-                async with semaphore:
-                    if deadline is not None and not deadline.has_budget_for(max(estimate_s, 1.0)):
-                        raise RuntimeError("run deadline cannot fit another scoped analysis")
-                    return await analyzer.analyze_update(item["update"], scope=scope)
-
-            jobs = [
-                (scope_key, index, _analyze_scoped(item, scope))
-                for scope_key, scope in unique_scopes.items()
-                for index, item in enumerate(digest_items)
-                if item.get("result")
-            ]
-            outcomes = await asyncio.gather(
-                *(job[2] for job in jobs),
-                return_exceptions=True,
-            )
-            for (scope_key, index, _), outcome in zip(jobs, outcomes):
-                scoped_results[(scope_key, index)] = outcome
-            scope_numbers = {key: number for number, key in enumerate(unique_scopes, start=1)}
-            for (scope_key, index, _), outcome in zip(jobs, outcomes):
-                if isinstance(outcome, BaseException):
-                    update = digest_items[index]["update"]
-                    if record is not None:
-                        record.add_exception_issue(
-                            "digest",
-                            outcome,
-                            update=update,
-                            week_range=date_range,
-                            prefix=(
-                                f"Scoped analysis for subscriber scope #{scope_numbers[scope_key]} "
-                                "failed; affected recipients get a skip notice for this update: "
-                            ),
-                        )
-
-        async def _customize_and_send(recipient_index: int, subscriber) -> bool:
-            recipient_label = f"recipient #{recipient_index}"
-            scope = subscriber_scopes[subscriber.email]
-            labels = get_labels(subscriber.language)
-            with_results: list[tuple[int, dict, Any]] = []
-            items_by_index: dict[int, dict] = {}
-            for index, item in enumerate(digest_items):
-                if not item.get("result"):
-                    items_by_index[index] = item
-                    continue
-                source_result = item["result"]
-                if scope.is_bounded:
-                    source_result = scoped_results.get((_scope_key(scope), index))
-                    if isinstance(source_result, BaseException) or source_result is None:
-                        logger.warning(
-                            "subscriber_scoped_analysis_failed",
-                            run_id=run_id,
-                            recipient=recipient_label,
-                            update_id=getattr(item["update"], "id", ""),
-                            error=(
-                                type(source_result).__name__
-                                if isinstance(source_result, BaseException)
-                                else "missing_result"
-                            ),
-                            exc_info=(
-                                source_result if isinstance(source_result, BaseException) else False
-                            ),
-                        )
-                        items_by_index[index] = {
-                            **item,
-                            "result": None,
-                            "skip_reason": labels["subscriber_scope_analysis_failed"],
-                            "archive_id": "",
-                            "archive_url": "",
-                            "subscriber_scope_bounded": True,
-                        }
-                        continue
-                with_results.append((index, item, source_result))
-
-            customized = await asyncio.gather(
-                *[
-                    analyzer.customize_for_subscriber(source_result, subscriber, item["update"])
-                    for _, item, source_result in with_results
-                ],
-                return_exceptions=True,
-            )
-            for (index, item, source_result), result in zip(with_results, customized):
-                if isinstance(result, BaseException):
-                    logger.warning(
-                        "subscriber_customization_failed",
-                        run_id=run_id,
-                        recipient=recipient_label,
-                        update_id=getattr(item["update"], "id", ""),
-                        exc_info=result,
-                    )
-                    if record is not None:
-                        record.add_exception_issue(
-                            "digest",
-                            result,
-                            update=item["update"],
-                            week_range=date_range,
-                            prefix=(
-                                f"Customization for {recipient_label} failed; the canonical "
-                                "report was sent instead: "
-                            ),
-                        )
-                    items_by_index[index] = {
-                        **item,
-                        "result": source_result,
-                        "archive_id": "" if scope.is_bounded else item.get("archive_id", ""),
-                        "archive_url": "" if scope.is_bounded else item.get("archive_url", ""),
-                        "subscriber_scope_bounded": scope.is_bounded,
-                    }
-                else:
-                    items_by_index[index] = {
-                        **item,
-                        "result": result,
-                        "archive_id": "" if scope.is_bounded else item.get("archive_id", ""),
-                        "archive_url": "" if scope.is_bounded else item.get("archive_url", ""),
-                        "subscriber_scope_bounded": scope.is_bounded,
-                    }
-            items = [items_by_index[index] for index in range(len(digest_items))]
-            sent = bool(
-                await email_service.send_digest_report(
-                    items,
-                    date_range=date_range,
-                    recipient=subscriber.email,
-                    language=subscriber.language,
-                )
-            )
-            if not sent:
-                _delivery_failure(recipient_label)
-            return sent
-
-        outcomes = await asyncio.gather(
-            *[
-                _customize_and_send(number, sub)
-                for number, sub in enumerate(subscribers, start=1)
-            ],
-            return_exceptions=True,
-        )
-        delivered = sum(1 for outcome in outcomes if outcome is True)
-        for number, outcome in enumerate(outcomes, start=1):
-            if isinstance(outcome, BaseException):
-                logger.warning(
-                    "orchestrator_recipient_delivery_failed",
-                    run_id=run_id,
-                    week_range=date_range,
-                    recipient=f"recipient #{number}",
-                    exc_info=outcome,
-                )
-                if record is not None:
-                    record.add_exception_issue(
-                        "delivery",
-                        outcome,
-                        week_range=date_range,
-                        prefix=f"Digest for recipient #{number} failed: ",
-                    )
-        if delivered < len(subscribers):
-            logger.warning(
-                "orchestrator_digest_partial",
-                run_id=run_id,
-                week_range=date_range,
-                delivered=delivered,
-                total=len(subscribers),
-            )
-        return delivered == len(subscribers)
-    except Exception as exc:
-        logger.warning(
-            "orchestrator_digest_failed",
-            run_id=run_id,
-            week_range=date_range,
-            error=str(exc),
-            error_type=type(exc).__name__,
-        )
-        if record is not None:
-            record.add_exception_issue(
-                "digest", exc, week_range=date_range, prefix="Digest delivery failed: "
-            )
-        return False

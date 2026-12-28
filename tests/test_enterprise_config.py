@@ -1,7 +1,6 @@
 """Tests for the enterprise configuration surface.
 
-Covers the settings that drive the Foundry multi-agent pipeline, the durable
-checkpoint, and the admin console.
+Covers the settings of the durable checkpoint, the archive, mail, and the admin console.
 """
 
 import json
@@ -10,12 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from src.config import (
-    EVIDENCE_SPECIALIST_ROLES,
-    SPECIALIST_AGENT_ROLES,
-    FoundryAgentSpec,
-    Settings,
-)
+from src.config import Settings
 
 _TENANT = "00000000-0000-0000-0000-000000000000"
 
@@ -46,111 +40,7 @@ def _settings(**overrides) -> Settings:
     return Settings(_env_file=None, **base)
 
 
-class TestFoundryReadiness:
-    """Generic Foundry calls and Hosted specialist readiness are separate gates."""
-
-    def test_foundry_requires_an_endpoint(self):
-        assert _settings().use_foundry is False
-
-    def test_foundry_requires_the_specialist_roster(self):
-        settings = _settings(
-            foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p"
-        )
-        assert settings.use_foundry is False
-
-    def test_complete_specialist_roster_requires_five_distinct_agents(self):
-        settings = _settings(
-            foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
-            foundry_coordinator_agent_name="coordinator",
-            foundry_resource_graph_agent_name="resource-graph",
-            foundry_azure_api_agent_name="azure-api",
-            foundry_report_writer_agent_name="report-writer",
-            foundry_quality_reviewer_agent_name="quality-reviewer",
-        )
-
-        assert settings.has_complete_specialist_roster is True
-        assert settings.use_foundry is True
-
-    def test_duplicate_specialist_agent_names_are_not_complete(self):
-        settings = _settings(
-            foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
-            foundry_coordinator_agent_name="shared",
-            foundry_resource_graph_agent_name="shared",
-            foundry_azure_api_agent_name="azure-api",
-            foundry_report_writer_agent_name="report-writer",
-            foundry_quality_reviewer_agent_name="quality-reviewer",
-        )
-
-        assert settings.has_complete_specialist_roster is False
-
-    def test_agent_names_are_trimmed_and_case_only_duplicates_are_rejected(self):
-        settings = _settings(
-            foundry_project_endpoint="https://r.services.ai.azure.com/api/projects/p",
-            foundry_coordinator_agent_name=" Shared ",
-            foundry_resource_graph_agent_name="shared",
-            foundry_azure_api_agent_name="azure-api",
-            foundry_report_writer_agent_name="report-writer",
-            foundry_quality_reviewer_agent_name="quality-reviewer",
-        )
-
-        assert settings.foundry_coordinator_agent_name == "Shared"
-        assert settings.has_complete_specialist_roster is False
-
-    def test_blank_specialist_agent_name_is_unconfigured(self):
-        settings = _settings(foundry_coordinator_agent_name="   ")
-
-        assert settings.foundry_coordinator_agent_name is None
-
-
-class TestFoundryAgentRoster:
-    """Explicit specialist fields produce one canonical roster."""
-
-    def test_empty_by_default(self):
-        assert _settings().get_foundry_specialist_agents() == []
-
-    def test_roster_uses_canonical_role_order(self):
-        settings = _settings(
-            foundry_coordinator_agent_name="coordinator",
-            foundry_resource_graph_agent_name="resource-graph",
-            foundry_azure_api_agent_name="azure-api",
-            foundry_report_writer_agent_name="report-writer",
-            foundry_quality_reviewer_agent_name="quality-reviewer",
-        )
-        agents = settings.get_foundry_specialist_agents()
-
-        assert [agent.role for agent in agents] == list(SPECIALIST_AGENT_ROLES)
-        assert [agent.name for agent in agents] == [
-            "coordinator",
-            "resource-graph",
-            "azure-api",
-            "report-writer",
-            "quality-reviewer",
-        ]
-
-    def test_stage_names_match_pipeline_order(self):
-        assert EVIDENCE_SPECIALIST_ROLES == ("resource_graph", "azure_api")
-
-    def test_spec_rejects_unknown_role(self):
-        with pytest.raises(ValueError, match="role"):
-            FoundryAgentSpec(name="x", role="nope")
-
-
-class TestSpecialistDeploymentContract:
-    def test_hosted_manifest_carries_all_five_specialist_aliases(self):
-        manifest = Path("azure.yaml").read_text(encoding="utf-8")
-        aliases = (
-            "AZBRIEF_PROMPT_COORDINATOR_AGENT_NAME",
-            "AZBRIEF_PROMPT_RESOURCE_GRAPH_AGENT_NAME",
-            "AZBRIEF_PROMPT_AZURE_API_AGENT_NAME",
-            "AZBRIEF_PROMPT_REPORT_WRITER_AGENT_NAME",
-            "AZBRIEF_PROMPT_QUALITY_REVIEWER_AGENT_NAME",
-        )
-
-        assert all(manifest.count(f"- name: {name}") == 1 for name in aliases)
-        assert "AZBRIEF_PROMPT_AZURE_MCP_AGENT_NAME" not in manifest
-        assert "AZBRIEF_PROMPT_PRIMARY_AGENT_NAME" not in manifest
-        assert "AZBRIEF_ENRICHMENT_AGENT_ROSTER" not in manifest
-
+class TestDeploymentContract:
     def test_appservice_bicep_wires_unified_container_and_mutable_admin_config(self):
         bicep = Path("infra/appservice/main.bicep").read_text(encoding="utf-8")
 

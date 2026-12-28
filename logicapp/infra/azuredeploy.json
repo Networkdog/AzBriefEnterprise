@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "8581841777424595327"
+      "templateHash": "10598084086139735511"
     }
   },
   "parameters": {
@@ -507,7 +507,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "15539036716667372095"
+              "templateHash": "1355423156420517779"
             }
           },
           "parameters": {
@@ -537,12 +537,9 @@
               "type": "string",
               "defaultValue": ""
             },
-            "storageGroupsToCreate": {
-              "type": "array",
-              "defaultValue": [],
-              "metadata": {
-                "description": "Subset of Storage sub-resources (blob, table, queue) that still need Private Endpoints."
-              }
+            "createStoragePrivateEndpoint": {
+              "type": "bool",
+              "defaultValue": false
             },
             "storageAccountId": {
               "type": "string",
@@ -553,14 +550,6 @@
               "defaultValue": ""
             },
             "blobPrivateDnsZoneId": {
-              "type": "string",
-              "defaultValue": ""
-            },
-            "tablePrivateDnsZoneId": {
-              "type": "string",
-              "defaultValue": ""
-            },
-            "queuePrivateDnsZoneId": {
               "type": "string",
               "defaultValue": ""
             },
@@ -583,15 +572,12 @@
           },
           "variables": {
             "deployWebAppPe": "[and(and(and(parameters('createWebAppPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), not(empty(parameters('webAppId')))), not(empty(parameters('webAppName'))))]",
-            "deployStoragePe": "[and(and(and(not(empty(parameters('privateEndpointSubnetId'))), not(empty(parameters('storageAccountId')))), not(empty(parameters('storageAccountName')))), not(empty(parameters('storageGroupsToCreate'))))]",
+            "deployStoragePe": "[and(and(and(parameters('createStoragePrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), not(empty(parameters('storageAccountId')))), not(empty(parameters('storageAccountName'))))]",
             "deployKeyVaultPe": "[and(and(and(parameters('createKeyVaultPrivateEndpoint'), not(empty(parameters('privateEndpointSubnetId')))), not(empty(parameters('keyVaultId')))), not(empty(parameters('keyVaultName'))))]",
-            "storageDnsZoneMap": {
-              "blob": "[parameters('blobPrivateDnsZoneId')]",
-              "table": "[parameters('tablePrivateDnsZoneId')]",
-              "queue": "[parameters('queuePrivateDnsZoneId')]"
-            },
             "webAppPeName": "[take(format('pe-sites-{0}', parameters('webAppName')), 80)]",
             "webAppPeTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('webAppPeName'))), parameters('tags'))]",
+            "storagePeName": "[take(format('pe-blob-{0}', parameters('storageAccountName')), 80)]",
+            "storagePeTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('storagePeName'))), parameters('tags'))]",
             "kvPeName": "[take(format('pe-vault-{0}', parameters('keyVaultName')), 80)]",
             "kvPeTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', variables('kvPeName'))), parameters('tags'))]"
           },
@@ -640,27 +626,23 @@
               ]
             },
             {
-              "copy": {
-                "name": "storagePes",
-                "count": "[length(parameters('storageGroupsToCreate'))]"
-              },
               "condition": "[variables('deployStoragePe')]",
               "type": "Microsoft.Network/privateEndpoints",
               "apiVersion": "2024-05-01",
-              "name": "[take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80)]",
+              "name": "[variables('storagePeName')]",
               "location": "[parameters('location')]",
-              "tags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80))), parameters('tags'))]",
+              "tags": "[variables('storagePeTags')]",
               "properties": {
                 "subnet": {
                   "id": "[parameters('privateEndpointSubnetId')]"
                 },
                 "privateLinkServiceConnections": [
                   {
-                    "name": "[take(format('pe-{0}-{1}-conn', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80)]",
+                    "name": "[take(format('{0}-conn', variables('storagePeName')), 80)]",
                     "properties": {
                       "privateLinkServiceId": "[parameters('storageAccountId')]",
                       "groupIds": [
-                        "[parameters('storageGroupsToCreate')[copyIndex()]]"
+                        "blob"
                       ]
                     }
                   }
@@ -668,26 +650,22 @@
               }
             },
             {
-              "copy": {
-                "name": "storagePeDnsGroups",
-                "count": "[length(parameters('storageGroupsToCreate'))]"
-              },
-              "condition": "[and(variables('deployStoragePe'), not(empty(variables('storageDnsZoneMap')[parameters('storageGroupsToCreate')[copyIndex()]])))]",
+              "condition": "[and(variables('deployStoragePe'), not(empty(parameters('blobPrivateDnsZoneId'))))]",
               "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
               "apiVersion": "2024-05-01",
-              "name": "[format('{0}/{1}', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80), 'default')]",
+              "name": "[format('{0}/{1}', variables('storagePeName'), 'default')]",
               "properties": {
                 "privateDnsZoneConfigs": [
                   {
-                    "name": "[parameters('storageGroupsToCreate')[copyIndex()]]",
+                    "name": "blob",
                     "properties": {
-                      "privateDnsZoneId": "[variables('storageDnsZoneMap')[parameters('storageGroupsToCreate')[copyIndex()]]]"
+                      "privateDnsZoneId": "[parameters('blobPrivateDnsZoneId')]"
                     }
                   }
                 ]
               },
               "dependsOn": [
-                "[resourceId('Microsoft.Network/privateEndpoints', take(format('pe-{0}-{1}', parameters('storageGroupsToCreate')[copyIndex()], parameters('storageAccountName')), 80))]"
+                "[resourceId('Microsoft.Network/privateEndpoints', variables('storagePeName'))]"
               ]
             },
             {

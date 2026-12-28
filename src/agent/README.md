@@ -2,114 +2,56 @@
 
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `agent`
 
-Azure Update 한 건을 근거 기반 `AnalysisResult`로 바꾸는 핵심 계층입니다. Foundry Hosted Agent
-안에서 LangGraph를 실행하고, 다섯 specialist Prompt Agent와 role-scoped read-only tool을
-호출하며, 결과의 품질과 실행 안전성을 검증합니다.
+Azure Update 하나를 조직의 환경에 맞춘 해설서(`UpdateReport`)로 만듭니다. 순서는 정해져 있고 반복은
+두 곳뿐입니다. 조사 에이전트가 도구를 부르는 동안, 그리고 초안에 문제가 있을 때 한 번입니다.
 
-## 구성 지도
+## 단계
 
-| 파일/디렉터리 | 책임 |
+| 단계 | 파일 | 하는 일 |
+|---|---|---|
+| 1. 수집 | [`documents.py`](documents.py) | 공지 원문, 링크 문서, 그 안의 링크 목록을 가져옵니다. 같은 문서의 변형 URL은 하나로 봅니다 |
+| 1. 환경 | [`environment.py`](environment.py) | 리소스 유형별 구성과 큰 구독을 요약합니다. 한 시간 동안 모든 분석이 함께 씁니다 |
+| 2. 조사 | [`research.py`](research.py) | `researcher`가 문서를 두 단계까지 골라 읽고, Resource Graph·ARM·비용을 조회합니다. 영향 묶음은 쿼리로 다시 세어 정확한 수와 구독별 분포를 만듭니다 |
+| 3. 작성 | [`writing.py`](writing.py) | 문서 전문과 조사 결과를 `writer`에게 주고 초안을 `UpdateReport`로 바꿉니다. 번역도 여기에 있습니다 |
+| 4. 검사 | [`checks.py`](checks.py) | 날짜·수치·이름·링크·분량·그림을 코드로 대조합니다. 문제가 있으면 한 번 다시 쓰게 하고, 남은 것은 지우거나 밝힙니다 |
+| 조립 | [`analyzer.py`](analyzer.py) | 위 단계를 순서대로 실행하는 `UpdateAnalyzer`. 명령 검증과 역할 평가도 맡습니다 |
+
+| 보조 파일 | 책임 |
 |---|---|
-| [`models.py`](models.py) | 제어면과 Hosted Agent가 공유하는 Pydantic 도메인 모델 및 은퇴 카운트다운 추출 |
-| [`analyzer.py`](analyzer.py) | Plan-Execute-Evaluate-Report LangGraph 상태 머신 |
-| [`foundry_backend.py`](foundry_backend.py) | Prompt Agent Responses adapter와 specialist collaboration |
-| [`hosted_contract.py`](hosted_contract.py) | 분석·맞춤화·출시 전 평가를 위한 strict v3 wire model과 기존 v2 비범위 요청 호환 |
-| [`scope.py`](scope.py) | Management Group/Subscription/Resource Group 분석 범위와 비동기 context 격리 |
-| [`hosted_client.py`](hosted_client.py) | Entra token으로 Hosted endpoint를 호출하는 control-plane proxy |
-| [`tools.py`](tools.py) | LangChain `BaseTool`, Pydantic input, KQL 실행·복구, tool registry |
-| [`context_store.py`](context_store.py) | budget 초과 tool result를 `[ref=Rn]`으로 검색 가능하게 보존 |
-| [`resilience.py`](resilience.py) | backoff, circuit breaker, deadline, output recovery |
-| [`action_verification.py`](action_verification.py) | action item의 정적·LLM·policy 3계층 안전 gate |
-| [`geval.py`](geval.py) | 최종 보고서의 의미적 품질 평가 |
-| [`trajectory.py`](trajectory.py) | 도구 성공률·retry·revision을 보는 결정론적 process 평가 |
-| [`telemetry.py`](telemetry.py) | trace/span과 token/tool observability |
-| [`kql_knowledge.py`](kql_knowledge.py) | tenant-neutral seed를 읽고 runtime query/schema 지식은 ignored data 경로에 저장 |
-| [`prompts/`](prompts/README.md) | phase, 언어, category별 prompt 조립 |
+| [`models.py`](models.py) | 해설서 도메인 모델과 엄격한 JSON 스키마 변환 |
+| [`instructions.py`](instructions.py) | 세 에이전트의 지침과 언어별 글쓰기 규칙 |
+| [`definitions.py`](definitions.py) | Foundry에 게시할 정의와 게시본의 차이 비교 |
+| [`foundry.py`](foundry.py) | 에이전트 게시와 호출, 도구 호출 반복 |
+| [`audience.py`](audience.py), [`scope.py`](scope.py) | 완성된 글을 독자의 범위로 좁힘 |
+| [`telemetry.py`](telemetry.py) | Application Insights 추적 |
 
-## 분석 흐름
+## 에이전트
 
-```mermaid
-flowchart LR
-  I[Hosted v3 analysis or evaluation request] --> E[Resource Graph + Azure API]
-  E --> P[Coordinator plan]
-    P --> X[Execute tools]
-    X --> V[Evaluate evidence]
-    V -->|partial| T[Revise tasks]
-    T --> X
-    V -->|insufficient| P
-    V -->|sufficient| R[Report writer]
-    R --> Q[Quality reviewer and bounded rewrite]
-    Q --> A[Action safety]
-    A --> TQ[Trajectory evaluation]
-    TQ --> O[AnalysisResult]
-    TQ --> D[Bounded evaluation diagnostics]
-```
+| 역할 | 호출 시점 | 출력 |
+|---|---|---|
+| `researcher` | 업데이트마다 1회(도구 왕복 여러 번) | `ResearchNotes` 스키마 |
+| `writer` | 업데이트마다 1~2회, 다른 언어마다 1회 | `Draft` 스키마 |
+| `reviewer` | 조치에 명령이 있을 때, 구독자의 역할을 평가할 때 | 요청이 정한 JSON |
 
-각 continue node는 기존 `AgentState`를 in-place로 바꾸지 않고 새 partial state dict를 반환합니다.
-평가 결과가 invalid하거나 필수 LLM이 응답하지 않으면 `model_error`로 닫히며 근거가 충분한 것처럼
-보고서를 만들지 않습니다.
+- 모델, 지침, 도구, 스키마는 에이전트 버전에 들어 있어 요청으로 바꿀 수 없습니다. 앱은 역할을 처음
+  부를 때 프로젝트의 최신 버전과 자기 정의를 비교하고, 다르면 새 버전을 게시한 뒤 그 버전을 지정해
+  부릅니다. 따로 실행할 게시 절차는 없습니다.
+- `reviewer`는 `json_object` 형식입니다. 서비스는 요청 본문에 "JSON"이라는 말이 없으면 400으로
+  거절하므로, 새 과제를 추가할 때 반드시 넣습니다.
+- 요청은 `store=false`입니다. 도구 왕복 기록은 앱이 직접 이어 붙입니다.
 
-`HostedAnalysisRequest.scope`는 조사 범위를 명시합니다. 범위 제한이 있으면 Resource Graph는
-SDK/KQL 경계에서 이를 강제하고, 전체 범위를 적용할 수 없는 MCP/API 도구는 조회를 넓히지 않고
-명시적인 gap을 반환합니다. 구독자별 범위 분석 결과는 이메일 전용이며 공유 canonical Archive나
-기본 분석의 memory에 섞지 않습니다. 호환 배포는 Hosted v3를 먼저 게시한 뒤 제어면을 갱신합니다.
+## 바꿀 때
 
-## Tool 실행과 근거 완전성
-
-`get_all_tools()`가 runtime registry입니다. `partition_tool_calls()`는 읽기 전용이며 concurrency
-safe한 연속 호출만 병렬 batch로 묶고, mutation 도구 또는 판정 실패 도구는 직렬화합니다. 현재
-`WRITE_TOOL_NAMES`는 비어 있지만 fail-closed 기본값은 유지됩니다.
-
-8,000자를 넘는 결과는 `context_store`에 전체 보관하고 prompt에는 preview와 ref를 넣습니다.
-Evaluator는 preview만으로 부재를 결론 내리지 않고 `query_tool_result`의 full search를 task로
-요청할 수 있습니다. 한 entry는 최대 2M chars, store 전체는 16M chars이며 oldest-first로
-퇴출됩니다. entry가 자체 cap에 걸리면 검색 실패도 “부재 확정”으로 표현할 수 없습니다.
-
-Tool input 이름은 실행 계약입니다. `find_related_resources`는 `keyword` 배열을 받고,
-`query_azure_resources.query`는 실제 ARG table로 시작하는 KQL이어야 합니다. Revision이 자연어
-query와 `resource_type`을 함께 반환하면 analyzer가 rich builder query로 복구합니다.
-`query_tool_result.ref`는 `[ref=Rn]`의 `Rn`만 허용하며 specialist claim ID는 거부합니다.
-
-Resource Graph Prompt Agent는 strict evidence envelope를 사용하므로 repair 호출은 server-side
-tool을 `tool_choice=none`으로 끄고 claim의 `text`에서 KQL을 추출합니다. Gap-only JSON을 KQL로
-실행하거나 다른 specialist로 fallback하지 않습니다.
-
-## 사용 예시
-
-네트워크 호출 없이 hosted contract의 최소 분석 요청을 만들 수 있습니다.
-
-```python
-from src.agent.hosted_contract import HostedAnalysisRequest, HostedUpdate
-
-request = HostedAnalysisRequest(
-    update=HostedUpdate(id="update-1", title="Example Azure update"),
-    trace_id="local-contract-check",
-)
-assert request.contract_version == "3"
-```
-
-핵심 경계를 함께 검증합니다.
+- 글의 방향은 `instructions.py`만 고칩니다. 규칙을 더하기보다 기존 규칙을 다듬습니다.
+- 코드로 확인할 수 있는 것은 지침이 아니라 `checks.py`에 둡니다. 뜻이 바뀌지 않는 형식 문제는
+  `_tidy()`에서 고치고, 뜻이 걸린 문제는 `find_issues()`가 작성자에게 돌려보냅니다.
+- 도구를 더하려면 `research.py`의 인자 모델과 `RESEARCH_TOOLS`, `ResearchSession`에 추가합니다. 도구
+  오류는 예외가 아니라 문장으로 돌려줘야 에이전트가 스스로 고칩니다.
+- 쿼리 결과는 앞부분만 모델에 보이지만 전체 행은 세션에 남습니다. 리소스 목록과 개수는 모델이 쓴 값이
+  아니라 쿼리에서 가져옵니다.
 
 ```powershell
-& .\.venv\Scripts\Activate.ps1; python -m pytest tests\test_analyzer.py tests\test_context_store.py tests\test_hosted_contract.py tests\test_action_verification.py -o "addopts=" -q
+& .\.venv\Scripts\Activate.ps1
+python -m pytest tests/test_documents.py tests/test_research.py tests/test_writing.py tests/test_analyzer.py tests/test_foundry.py -o "addopts=" -q
+python -m scripts.test_local analyze --latest 3 --judge
 ```
-
-`HostedEvaluationRequest`는 같은 분석을 실행한 뒤 report-quality, trajectory, action-safety 요약만
-반환합니다. 원시 evidence와 judge reasoning은 Hosted runtime 밖으로 내보내지 않습니다. 모든
-Prompt Agent lifecycle과 평가 결과 event는 campaign `trace_id`로 연결됩니다.
-
-## 불변식
-
-- 제어면은 이 디렉터리의 analyzer를 직접 만들지 않습니다. `src.hosted_agent`만 graph를 소유합니다.
-- 외부 RSS/Web 결과는 untrusted input이며 tenant payload를 Web Search로 보내지 않습니다.
-- 여섯 Prompt Agent 이름은 모두 고유해야 하며 누락이나 중복은 Hosted 시작 시 fail closed합니다.
-- specialist 실패는 다른 역할로 우회하지 않습니다. KQL은 Resource Graph specialist 뒤에서
-  deterministic sanitizer/builder 복구만 허용하며, 실패하면 gap으로 남깁니다.
-- action verification 실패 시 copy-paste 가능한 command를 그대로 노출하지 않습니다.
-- 비파괴 평가 action은 `advisory_review`로 분류합니다. CLI 부재만으로 실행 보류하지 않으며,
-  command 또는 상태를 바꾸는 Portal 절차는 기존대로 fail-closed 검증합니다.
-- 분석 완료 시 trace에 속한 context-store entry를 정리해 동시 분석의 근거가 섞이지 않게 합니다.
-- history/pattern 저장 실패는 완성된 분석 결과를 버리는 이유가 되지 않습니다.
-- 평가용 진단은 고객 report schema나 canonical archive document에 섞지 않습니다.
-- `kql_knowledge_base.json`에는 일반화된 seed만 commit합니다. 실행 중 발견한 schema/query와 실패
-  오류는 `AZBRIEF_DATA_DIR` 또는 ignored `data/` 아래 runtime cache에 기록합니다.

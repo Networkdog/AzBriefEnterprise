@@ -1,8 +1,6 @@
-"""Scheduled digest control-plane run — entry point for the App Service triggered WebJob.
+"""Scheduled digest run — entry point for the App Service triggered WebJob.
 
-The job owns RSS selection, checkpointing, and digest delivery. Each update's
-model-mediated analysis runs behind the Foundry Hosted Agent endpoint, so this
-process never constructs the LangGraph runtime itself.
+The job selects new updates, explains them, delivers the digests, and advances the checkpoint.
 
 The start point comes from the durable checkpoint and the watermark is written
 back only when the run completes, so a failed execution (exit code 1) leaves the
@@ -33,13 +31,6 @@ from src.logging_config import setup_logging
 logger = get_logger()
 
 
-async def _close_analyzer(analyzer) -> None:
-    """Release the analyzer proxy the way the app lifespan does."""
-    close = getattr(analyzer, "close", None)
-    if close:
-        await close()
-
-
 async def run_scheduled_digest(dry_run: bool = False) -> int:
     """Run one orchestrated digest and report a process exit code.
 
@@ -49,14 +40,15 @@ async def run_scheduled_digest(dry_run: bool = False) -> int:
     Returns:
         0 when the run completed, 1 otherwise.
     """
-    from src.agent.hosted_client import HostedAgentAnalyzer
+    from src.admin.configuration import get_admin_configuration
+    from src.agent.analyzer import UpdateAnalyzer
     from src.archive.models import ArchiveSource
     from src.archive.service import ArchiveService
     from src.email.service import EmailService
     from src.orchestrator import RunRecord, execute_run
     from src.rss.parser import AzureUpdateParser
 
-    analyzer = HostedAgentAnalyzer()
+    analyzer = UpdateAnalyzer(organization=get_admin_configuration().get_organization)
     record = RunRecord(
         run_id=uuid.uuid4().hex,
         source=ArchiveSource.SCHEDULED_DIGEST.value,
@@ -72,7 +64,7 @@ async def run_scheduled_digest(dry_run: bool = False) -> int:
             ArchiveService(),
         )
     finally:
-        await _close_analyzer(analyzer)
+        await analyzer.close()
 
     summary = record.to_dict()
     if record.status != "completed":
@@ -120,7 +112,6 @@ async def dispatch_scheduled_digest(
 
 def main() -> None:
     """Console entry point for the App Service triggered WebJob."""
-    os.environ.setdefault("AZBRIEF_RUNTIME", "scheduler-webjob")
     setup_logging(file_enabled=False)
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
     dispatch_enabled = (

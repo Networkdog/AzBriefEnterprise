@@ -28,11 +28,6 @@ if (-not $OutputPath) {
   $OutputPath = [IO.Path]::GetFullPath($OutputPath)
 }
 
-# Keep appservice/startup.sh and infra/appservice/startup.sh LF-normalized and synchronized
-$startupLf = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'startup.sh')).Replace("`r`n", "`n").Replace("`r", "`n")
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'startup.sh'), $startupLf, (New-Object Text.UTF8Encoding($false)))
-[IO.File]::WriteAllText((Join-Path $repoRoot 'appservice\startup.sh'), $startupLf, (New-Object Text.UTF8Encoding($false)))
-
 $outDir = Split-Path $OutputPath -Parent
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 if (Test-Path $OutputPath) { Remove-Item $OutputPath -Force }
@@ -66,27 +61,14 @@ if ($IncludeDeployKit) {
   Write-Host '[3/3] Building pre-compiled ARM JSON and KT customer deployment kits...' -ForegroundColor Cyan
   $bicepMain = Join-Path $PSScriptRoot 'main.bicep'
   $compiledArm = Join-Path $PSScriptRoot 'azuredeploy.json'
-  $compiledMainJson = Join-Path $PSScriptRoot 'main.json'
   if (Get-Command az -ErrorAction SilentlyContinue) {
     & az bicep build --file $bicepMain --outfile $compiledArm 2>$null
     if ($LASTEXITCODE -ne 0 -and -not (Test-Path $compiledArm)) {
       throw 'Failed to compile main.bicep to azuredeploy.json.'
     }
-    Copy-Item $compiledArm $compiledMainJson -Force
   } elseif (-not (Test-Path $compiledArm)) {
     throw 'azuredeploy.json is missing and Azure CLI (az bicep) is unavailable.'
   }
-
-  $promptAgentsJson = Join-Path $PSScriptRoot 'foundry-prompt-agents.json'
-  $hostedSourcePkg = Join-Path $outDir "$appSlug-hosted-source.pkg"
-  Push-Location $repoRoot
-  try {
-    & $PythonExecutable -m scripts.export_foundry_kit_assets --prompt-json $promptAgentsJson --hosted-zip $hostedSourcePkg
-    if ($LASTEXITCODE -ne 0) { throw 'export_foundry_kit_assets failed.' }
-  } finally {
-    Pop-Location
-  }
-  Copy-Item (Join-Path $repoRoot 'scripts\recreate_kt_foundry.ps1') (Join-Path $PSScriptRoot 'Recreate-KtFoundry.ps1') -Force
 
   $kitZip = Join-Path $outDir "$appSlug-customer-kit.zip"
   $kitStage = Join-Path $outDir 'customer-kit-stage'
@@ -94,13 +76,9 @@ if ($IncludeDeployKit) {
   New-Item -ItemType Directory -Path $kitStage -Force | Out-Null
   Copy-Item $OutputPath (Join-Path $kitStage "$appSlug.zip") -Force
   [IO.File]::WriteAllText((Join-Path $kitStage "$appSlug.zip.sha256"), "$hashValue  $appSlug.zip`n", (New-Object Text.UTF8Encoding($false)))
-  Copy-Item $hostedSourcePkg (Join-Path $kitStage "$appSlug-hosted-source.pkg") -Force
-  Copy-Item (Join-Path $repoRoot 'scripts\recreate_kt_foundry.ps1') (Join-Path $kitStage 'recreate_kt_foundry.ps1') -Force
 
   foreach ($kitFile in @(
     'Deploy-AppService.ps1',
-    'Recreate-KtFoundry.ps1',
-    'foundry-prompt-agents.json',
     'deploy-appservice.sh',
     'deploy.config.example.json',
     'azuredeploy.json',

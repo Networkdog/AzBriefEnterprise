@@ -2,21 +2,21 @@
 
 ``src.admin.readiness`` only proves that settings are *present*. A deployment can
 pass every configuration check while a Manual Run still fails because the
-managed identity lacks a role, a private endpoint or DNS zone is missing, a Key
-Vault reference never resolved, or the Hosted Agent container cannot start.
+managed identity lacks a role, a private endpoint or DNS zone is missing, or a Key
+Vault reference never resolved.
 
 This module performs the same network calls a run depends on, with the web
 app's own identity and network path, and classifies each failure into an
 actionable hint:
 
 * **Identity** - token acquisition for every audience the run needs.
-* **Foundry** - Hosted Agent definition and version status, plus one Responses
-  round trip with an intentionally invalid contract payload. The runtime
-  answers ``trace_id="invalid-request"`` without calling any model, which
-  proves network, authentication, RBAC, container start, and runtime
-  construction end to end.
-* **Storage** - checkpoint / Admin configuration blob reads, Archive container
-  listing, and one write of the fixed ``state/diagnostics-probe.json`` blob.
+* **Foundry** - every Prompt Agent matches this application version (a missing or different
+  one is published, as a run would do), plus one short model answer.
+* **Azure environment** - readable subscriptions and a Resource Graph count, the evidence
+  source of every report.
+* **Storage** - one write of the fixed ``state/diagnostics-probe.json`` blob (a missing
+  container is created, as a run would do), then checkpoint / Admin configuration blob reads
+  and the Archive container listing.
 * **Key Vault** - GET access to each referenced secret, including already
   resolved settings. Successful response bodies are not consumed.
 * **Mail** - Logic App trigger validation and an independently opted-in test
@@ -42,11 +42,10 @@ from typing import Any, Awaitable, Callable, Iterable, Literal, Mapping, Optiona
 from urllib.parse import quote, urlsplit
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from structlog import get_logger
 
-from src.agent.hosted_client import extract_response_text, hosted_agent_responses_endpoint
-from src.agent.hosted_contract import HostedAgentResponse
+from src.agent.definitions import AGENT_ROLES, agent_definition, agent_name, differences
 from src.config import Settings, get_settings
 from src.email.transport import post_logic_app_request
 from src.rss.parser import AZURE_UPDATE_RSS_URL, AzureUpdateParser
@@ -73,10 +72,13 @@ KEY_VAULT_API_VERSION = "7.4"
 APP_SERVICE_API_VERSION = "2022-03-01"
 PROBE_BLOB_NAME = "state/diagnostics-probe.json"
 PROBE_CALLER_APP = "azbrief-diagnostics"
-INVALID_REQUEST_TRACE_ID = "invalid-request"
+
+# The service rejects a request that is larger than the deployment's limit per minute however often
+# it is retried. An update with long documents reaches about 60,000 tokens in one request.
+MIN_TOKENS_PER_MINUTE = 100_000
 
 DEFAULT_PROBE_TIMEOUT_S = 20.0
-DEFAULT_ROUNDTRIP_TIMEOUT_S = 150.0
+DEFAULT_ROUNDTRIP_TIMEOUT_S = 90.0
 
 _STATUS_RANK = {"failed": 3, "warning": 2, "ok": 1, "skipped": 0}
 _SAFE_CODE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
@@ -105,6 +107,7 @@ _KNOWN_SECRET_SETTINGS = {
 GROUP_TITLES = {
     "identity": "Managed identity",
     "foundry": "Microsoft Foundry",
+    "environment": "Azure environment",
     "storage": "Storage Account",
     "key_vault": "Key Vault access",
     "mail": "Mail delivery",
@@ -116,6 +119,15 @@ HINT_FOUNDRY_RBAC = (
     "to the web app's "
     "user-assigned managed identity, then retry after role propagation (up to 10 min)."
 )
+HINT_SMALL_DEPLOYMENT = (
+    f"Raise the capacity of the model deployment to at least {MIN_TOKENS_PER_MINUTE:,} tokens per "
+    "minute. Updates with long documents need more in one request than this deployment accepts "
+    "and fail with HTTP 429."
+)
+HINT_READER = (
+    "Grant 'Reader' on the target subscriptions, or on their management group, to the web "
+    "app's user-assigned managed identity. Reports describe only what this identity can read."
+)
 HINT_STORAGE_RBAC = (
     "Grant 'Storage Blob Data Contributor' on the 'azbrief' container "
     "to the web app's user-assigned managed identity."
@@ -123,7 +135,7 @@ HINT_STORAGE_RBAC = (
 HINT_STORAGE_NETWORK = (
     "Verify the storage firewall allows the VNet integration subnet or "
     "use the blob private endpoint with the privatelink.blob.core.windows.net DNS zone "
-    "linked to the VNet, and keep vnetRouteAllEnabled=true."
+    "linked to the VNet."
 )
 HINT_PRIVATE_DNS = (
     "The host name did not resolve or the connection was refused. Check VNet "
@@ -474,11 +486,10 @@ class AdminDiagnostics:
             or settings.archive_blob_container_url
         ):
             scopes["storage"] = ("Azure Storage", STORAGE_SCOPE)
+        scopes["arm"] = ("Azure Resource Manager", ARM_SCOPE)
         discover = bool(self._app_service_site() and not settings.azbrief_key_vault_references)
         if references or self._bindings or discover:
             scopes["key_vault"] = ("Azure Key Vault", KEY_VAULT_SCOPE)
-            if discover or (references and self._app_service_site()):
-                scopes["arm"] = ("Azure Resource Manager", ARM_SCOPE)
         mode = self._mail_mode()
         audience = (settings.mail_logic_app_audience or "").strip().rstrip("/")
         if mode == "graph":
@@ -491,21 +502,8 @@ class AdminDiagnostics:
         client_id = self.settings.effective_managed_identity_client_id
         return f"UAMI {client_id}" if client_id else "DefaultAzureCredential"
 
-    async def _acquire_tokens(
-        self, scopes: dict[str, tuple[str, str]]
-    ) -> list[DiagnosticResult]:
+    async def _acquire_tokens(self, scopes: dict[str, tuple[str, str]]) -> list[DiagnosticResult]:
         target = self._identity_label()
-        if not scopes:
-            return [
-                _result(
-                    "identity_tokens",
-                    "identity",
-                    "Token acquisition",
-                    "skipped",
-                    "No Azure dependency is configured.",
-                    target=target,
-                )
-            ]
         try:
             if self._credential_factory is not None:
                 credential = self._credential_factory()
@@ -546,7 +544,7 @@ class AdminDiagnostics:
                     f"identity_{key}",
                     "identity",
                     f"Token: {label}",
-                    "warning" if key == "arm" else "failed",
+                    "failed",
                     message,
                     target=f"{target} · {audience}",
                     hint=(
@@ -563,7 +561,11 @@ class AdminDiagnostics:
                 "identity",
                 f"Token: {label}",
                 "ok",
-                f"Token acquired (valid for {remaining} min)" if remaining > 0 else "Token acquired",
+                (
+                    f"Token acquired (valid for {remaining} min)"
+                    if remaining > 0
+                    else "Token acquired"
+                ),
                 target=f"{target} · {audience}",
                 started=started,
             )
@@ -600,111 +602,74 @@ class AdminDiagnostics:
     # ---------------------------------------------------------------- foundry
 
     async def _probe_foundry(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
-        settings = self.settings
-        endpoint = (settings.foundry_project_endpoint or "").rstrip("/")
-        name = settings.foundry_hosted_agent_name or ""
-        if not endpoint or not name:
+        endpoint = (self.settings.foundry_project_endpoint or "").rstrip("/")
+        if not endpoint:
             return [
                 _result(
-                    "foundry_agent",
+                    "foundry_agents",
                     "foundry",
-                    "Hosted Agent definition",
+                    "Prompt Agents",
                     "failed",
-                    "FOUNDRY_PROJECT_ENDPOINT or FOUNDRY_HOSTED_AGENT_NAME is not set.",
-                    hint="Set both settings; Manual Run has no local analysis fallback.",
+                    "FOUNDRY_PROJECT_ENDPOINT is not set.",
+                    hint="Set the project endpoint; no report can be written without it.",
                 )
             ]
         host = urlsplit(endpoint).hostname or ""
-        target = f"{host} · agent {name}"
         token, skipped = self._token_or_skip(
-            "foundry", "foundry_agent", "foundry", "Hosted Agent definition", target
+            "foundry", "foundry_agents", "foundry", "Prompt Agents", host
         )
         if skipped:
             return [skipped]
         headers = {"Authorization": f"Bearer {token}"}
-        agent_url = f"{endpoint}/agents/{quote(name, safe='')}"
-        results: list[DiagnosticResult] = []
 
-        started = time.monotonic()
-        response = await client.get(agent_url, params={"api-version": "v1"}, headers=headers)
-        latest: dict[str, Any] = {}
-        if response.status_code == 200:
-            payload = response.json() if response.content else {}
-            if not isinstance(payload, dict):
-                payload = {}
-            versions = payload.get("versions")
-            if isinstance(versions, dict) and isinstance(versions.get("latest"), dict):
-                latest = versions["latest"]
-            definition = latest.get("definition") or payload.get("definition") or {}
-            kind = definition.get("kind", "") if isinstance(definition, dict) else ""
-            latest_version = str(latest.get("version") or "")
-            message = _join_message(
-                "Agent found",
-                f"kind {kind}" if kind else "",
-                f"latest version {latest_version}" if latest_version else "",
-            )
-            if kind != "hosted":
-                results.append(
-                    _result(
-                        "foundry_agent",
-                        "foundry",
-                        "Hosted Agent definition",
-                        "failed",
-                        (
-                            f"{message}; expected kind 'hosted'."
-                            if kind
-                            else "The response did not identify a Hosted Agent."
-                        ),
-                        target=target,
-                        hint="Verify FOUNDRY_PROJECT_ENDPOINT and FOUNDRY_HOSTED_AGENT_NAME.",
-                        response=response,
-                        request_id=_request_id(response),
-                        started=started,
+        async def inspect(role: str) -> DiagnosticResult:
+            agent = agent_name(role)
+            probe_id, name = f"foundry_{role}", f"Prompt Agent: {role}"
+            target = f"{host} · agent {agent}"
+            url = f"{endpoint}/agents/{quote(agent, safe='')}"
+            query = {"api-version": "v1"}
+            expected = agent_definition(role, self.settings.foundry_model_deployment)
+            started = time.monotonic()
+            response = await client.get(url, params=query, headers=headers)
+            published: Optional[dict[str, Any]] = None
+            if response.status_code == 200:
+                published = _json_object(response)
+                published = (published.get("versions") or {}).get("latest") or {}
+            elif response.status_code != 404:
+                return self._foundry_http_failure(probe_id, name, target, response, started)
+            changed = differences(expected, published and published.get("definition") or None)
+            if changed:
+                response = await client.post(
+                    f"{url}/versions", params=query, headers=headers, json={"definition": expected}
+                )
+                if not response.is_success:
+                    return self._foundry_http_failure(probe_id, name, target, response, started)
+                published = _json_object(response)
+            version = safe_text((published or {}).get("version"), 20)
+            return _result(
+                probe_id,
+                "foundry",
+                name,
+                "ok" if version else "failed",
+                (
+                    _join_message(
+                        f"version {version}" + (" published now" if changed else ""),
+                        f"model {safe_text(expected['model'], 60)}",
                     )
-                )
-            else:
-                results.append(
-                    _result(
-                        "foundry_agent",
-                        "foundry",
-                        "Hosted Agent definition",
-                        "ok",
-                        message,
-                        target=target,
-                        response=response,
-                        request_id=_request_id(response),
-                        started=started,
-                    )
-                )
-        else:
-            results.append(self._foundry_http_failure(
-                "foundry_agent", "Hosted Agent definition", target, response, started, name
-            ))
-            results.append(
-                _result(
-                    "foundry_version",
-                    "foundry",
-                    "Hosted Agent version",
-                    "skipped",
-                    "Skipped because the agent definition could not be read.",
-                    target=target,
-                )
+                    if version
+                    else "The response did not describe a Prompt Agent."
+                ),
+                target=target,
+                hint="Verify FOUNDRY_PROJECT_ENDPOINT; a proxy may have answered instead.",
+                response=response,
+                request_id=_request_id(response),
+                started=started,
             )
-            results.extend(await self._probe_specialists(client, endpoint, headers))
-            return results
 
-        results.append(await self._probe_version(client, agent_url, headers, target, latest))
-        results.extend(await self._probe_specialists(client, endpoint, headers))
-        return results
+        return list(await asyncio.gather(*(inspect(role) for role in AGENT_ROLES)))
 
     def _foundry_http_failure(
-        self,
-        probe_id: str,
-        name: str,
-        target: str,
-        response: httpx.Response,
-        started: float,
-        agent_name: str,
+        self, probe_id: str, name: str, target: str, response: httpx.Response, started: float
     ) -> DiagnosticResult:
         code = json_error_code(response)
         status = response.status_code
@@ -713,26 +678,20 @@ class AdminDiagnostics:
                 "The token was rejected. Check AZURE_TENANT_ID and that "
                 "FOUNDRY_PROJECT_ENDPOINT belongs to the same tenant."
             )
-        elif status == 403 and code == "AgentDisabled":
-            hint = "The agent is disabled. Enable it in the Foundry portal or REST API."
         elif status == 403:
             hint = HINT_FOUNDRY_RBAC
         elif status == 404:
             hint = (
-                f"Agent '{agent_name}' or the project was not found. Check "
-                "FOUNDRY_HOSTED_AGENT_NAME and FOUNDRY_PROJECT_ENDPOINT, or deploy the "
-                "Hosted Agent with azd deploy."
-            )
-        elif status in (424, 500, 502, 503):
-            hint = (
-                "Check for startup failures or crashes. Open the agent's "
-                "container logs in the Foundry portal and confirm the AZBRIEF_PROMPT_* "
-                "specialist roster and model settings on the agent version."
+                "The project or the model deployment was not found. Check "
+                "FOUNDRY_PROJECT_ENDPOINT and FOUNDRY_MODEL_DEPLOYMENT."
             )
         elif status == 429:
-            hint = "Throttled. Retry later or raise the model deployment's TPM quota."
+            hint = (
+                "The model deployment is out of tokens per minute. Raise its quota or lower "
+                "MAX_CONCURRENT_ANALYSES."
+            )
         else:
-            hint = "Inspect the Foundry request ID in the Foundry portal or support case."
+            hint = "Look up the request ID in the Foundry portal or in a support case."
         return _result(
             probe_id,
             "foundry",
@@ -747,275 +706,162 @@ class AdminDiagnostics:
             started=started,
         )
 
-    async def _probe_version(
-        self,
-        client: httpx.AsyncClient,
-        agent_url: str,
-        headers: dict[str, str],
-        target: str,
-        latest: dict[str, Any],
-    ) -> DiagnosticResult:
-        configured = (self.settings.foundry_hosted_agent_version or "").strip()
-        latest_version = str(latest.get("version") or "")
-        started = time.monotonic()
-        response: Optional[httpx.Response] = None
-        version_payload: dict[str, Any] = latest
-        if configured and configured != latest_version:
-            response = await client.get(
-                f"{agent_url}/versions/{quote(configured, safe='')}",
-                params={"api-version": "v1"},
-                headers=headers,
-            )
-            if response.status_code == 404:
-                return _result(
-                    "foundry_version",
-                    "foundry",
-                    "Hosted Agent version",
-                    "failed",
-                    f"Configured version {configured} does not exist (latest is "
-                    f"{latest_version or 'unknown'}).",
-                    target=target,
-                    hint="Update FOUNDRY_HOSTED_AGENT_VERSION or redeploy the Hosted Agent.",
-                    response=response,
-                    error_code=json_error_code(response),
-                    started=started,
-                )
-            if response.status_code != 200:
-                return self._foundry_http_failure(
-                    "foundry_version", "Hosted Agent version", target, response, started,
-                    self.settings.foundry_hosted_agent_name or "",
-                )
-            version_payload = response.json() if response.content else {}
-        version = str(version_payload.get("version") or configured or latest_version)
-        state = str(version_payload.get("status") or "").casefold()
-        label = f"version {version}" if version else "latest version"
-        if configured and latest_version and configured != latest_version:
-            label += f" (latest is {latest_version})"
-        if state == "active":
-            return _result(
-                "foundry_version", "foundry", "Hosted Agent version", "ok",
-                f"{label} is active", target=target, response=response, started=started,
-            )
-        if state == "creating":
-            return _result(
-                "foundry_version",
-                "foundry",
-                "Hosted Agent version",
-                "warning",
-                f"{label} is still provisioning (creating)",
-                target=target,
-                hint="Provisioning usually takes a few minutes; it fails after about 20 minutes.",
-                response=response,
-                started=started,
-            )
-        if state in ("failed", "deleting", "deleted"):
-            error = version_payload.get("error")
-            detail = ""
-            if isinstance(error, dict):
-                detail = safe_code(error.get("code"))
-            return _result(
-                "foundry_version",
-                "foundry",
-                "Hosted Agent version",
-                "failed",
-                f"{label} is {state}" + (f": {detail}" if detail else ""),
-                target=target,
-                hint=(
-                    "Create a new Hosted Agent version (azd deploy) and check its build and "
-                    "container logs."
-                ),
-                response=response,
-                started=started,
-            )
-        return _result(
-            "foundry_version",
-            "foundry",
-            "Hosted Agent version",
-            "warning" if state else "skipped",
-            f"{label} status is '{state}'" if state else f"{label}: status not reported",
-            target=target,
-            hint="Check the version status in the Foundry portal.",
-            response=response,
-            started=started,
-        )
-
-    async def _probe_specialists(
-        self, client: httpx.AsyncClient, endpoint: str, headers: dict[str, str]
-    ) -> list[DiagnosticResult]:
-        specialists = self.settings.get_foundry_specialist_agents()
-        if not specialists:
-            return [
-                _result(
-                    "foundry_specialists",
-                    "foundry",
-                    "Specialist Prompt Agents",
-                    "skipped",
-                    "The roster is configured on the Hosted Agent (AZBRIEF_PROMPT_*), not on "
-                    "this web app; the round-trip probe verifies the runtime builds it.",
-                )
-            ]
-        started = time.monotonic()
-        missing: list[str] = []
-        denied: list[str] = []
-        for spec in specialists:
-            response = await client.get(
-                f"{endpoint}/agents/{quote(spec.name, safe='')}",
-                params={"api-version": "v1"},
-                headers=headers,
-            )
-            if response.status_code == 404:
-                missing.append(f"{spec.role}={spec.name}")
-            elif response.status_code != 200:
-                denied.append(f"{spec.role} HTTP {response.status_code}")
-        if missing or denied:
-            return [
-                _result(
-                    "foundry_specialists",
-                    "foundry",
-                    "Specialist Prompt Agents",
-                    "failed",
-                    _join_message(
-                        f"Missing: {', '.join(missing)}" if missing else "",
-                        f"Unreadable: {', '.join(denied)}" if denied else "",
-                    ),
-                    hint="Run python -m scripts.provision_foundry_agents --check.",
-                    started=started,
-                )
-            ]
-        return [
-            _result(
-                "foundry_specialists",
-                "foundry",
-                "Specialist Prompt Agents",
-                "ok",
-                f"{len(specialists)} specialist agents found",
-                started=started,
-            )
-        ]
-
     async def _probe_roundtrip(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
-        settings = self.settings
-        endpoint = settings.foundry_project_endpoint or ""
-        name = settings.foundry_hosted_agent_name or ""
-        probe_name = "Hosted Agent round trip"
-        if not endpoint or not name:
-            return [
-                _result(
-                    "foundry_roundtrip",
-                    "foundry",
-                    probe_name,
-                    "skipped",
-                    "Hosted Agent is not configured.",
-                )
-            ]
-        target = f"{urlsplit(endpoint).hostname or ''} · agent {name} · Responses"
-        token, skipped = self._token_or_skip(
-            "foundry", "foundry_roundtrip", "foundry", probe_name, target
-        )
+        endpoint = (self.settings.foundry_project_endpoint or "").rstrip("/")
+        probe_id, name = "foundry_roundtrip", "Model answer"
+        agent = agent_name("reviewer")
+        target = f"{urlsplit(endpoint).hostname or ''} · agent {agent}"
+        if not endpoint:
+            return [_result(probe_id, "foundry", name, "skipped", "Foundry is not configured.")]
+        token, skipped = self._token_or_skip("foundry", probe_id, "foundry", name, target)
         if skipped:
             return [skipped]
         started = time.monotonic()
         response = await client.post(
-            hosted_agent_responses_endpoint(endpoint, name),
+            f"{endpoint}/openai/v1/responses",
             headers={"Authorization": f"Bearer {token}"},
             json={
-                "model": name,
-                "input": json.dumps({"operation": "connectivity_probe"}),
+                "input": '## Task\nThis is a connectivity check. Answer with the JSON object {"ok": true}.',
+                "agent_reference": {"name": agent, "type": "agent_reference"},
                 "store": False,
-                "stream": False,
             },
             timeout=self._roundtrip_timeout_s,
         )
-        request_id = _request_id(response)
-        session_id = safe_id(response.headers.get("x-agent-session-id", ""))
-        session_note = f"session {session_id}" if session_id else ""
         if response.status_code != 200:
-            failure = self._foundry_http_failure(
-                "foundry_roundtrip", probe_name, target, response, started, name
-            )
-            if session_note:
-                failure.message = _join_message(failure.message, session_note)
-            return [failure]
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
-        runtime_failure_hint = (
-            "Check the Hosted Agent "
-            "container logs and that the agent version sets all five distinct "
-            "AZBRIEF_PROMPT_* specialist names and their models exist."
-        )
-        if isinstance(payload, dict) and (
-            payload.get("status") == "failed" or isinstance(payload.get("error"), dict)
-        ):
-            error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-            code = safe_code(error.get("code"))
-            return [
-                _result(
-                    "foundry_roundtrip",
-                    "foundry",
-                    probe_name,
-                    "failed",
-                    _join_message(
-                        "The Responses call failed inside the Hosted Agent"
-                        + (f" ({code})" if code else ""),
-                        session_note,
-                    ),
-                    target=target,
-                    hint=runtime_failure_hint,
-                    response=response,
-                    error_code=code,
-                    request_id=request_id,
-                    started=started,
-                )
-            ]
-        text = extract_response_text(payload) if isinstance(payload, dict) else ""
-        try:
-            wire = HostedAgentResponse.model_validate_json(text)
-        except ValidationError:
-            wire = None
-        if (
-            wire is not None
-            and payload.get("status") == "completed"
-            and wire.operation == "analyze_update"
-            and wire.status == "failed"
-            and wire.trace_id == INVALID_REQUEST_TRACE_ID
-            and wire.error == "Invalid Hosted Agent request"
-        ):
-            return [
-                _result(
-                    "foundry_roundtrip",
-                    "foundry",
-                    probe_name,
-                    "ok",
-                    _join_message(
-                        "Container started and the analysis runtime answered the probe "
-                        "(no model call)",
-                        session_note,
-                    ),
-                    target=target,
-                    response=response,
-                    request_id=request_id,
-                    started=started,
-                )
-            ]
+            return [self._foundry_http_failure(probe_id, name, target, response, started)]
+        payload = _json_object(response)
+        completed = payload.get("status") == "completed"
+        error = payload.get("error")
+        code = safe_code(error.get("code")) if isinstance(error, dict) else ""
+        header = response.headers.get("x-ratelimit-limit-tokens", "")
+        limit = int(header) if header.isdecimal() else 0
+        small = completed and 0 < limit < MIN_TOKENS_PER_MINUTE
         return [
             _result(
-                "foundry_roundtrip",
+                probe_id,
                 "foundry",
-                probe_name,
-                "failed",
-                _join_message(
-                    "Unexpected Hosted Agent reply (probe contract did not match)",
-                    session_note,
+                name,
+                "warning" if small else "ok" if completed else "failed",
+                (
+                    _join_message(
+                        "The agent answered",
+                        safe_text(payload.get("model"), 60),
+                        f"{limit:,} tokens per minute" if limit else "",
+                    )
+                    if completed
+                    else f"The answer ended with status '{safe_text(payload.get('status'), 40)}'"
+                    + (f" ({code})" if code else "")
                 ),
                 target=target,
-                hint=runtime_failure_hint,
+                hint=(
+                    HINT_SMALL_DEPLOYMENT
+                    if small
+                    else "Check the model deployment and its content filter in the Foundry portal."
+                ),
                 response=response,
-                request_id=request_id,
+                error_code=code,
+                request_id=_request_id(response),
                 started=started,
             )
         ]
+
+    # ------------------------------------------------------------ environment
+
+    async def _probe_environment(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
+        """Prove that the identity can read the environment the reports describe."""
+        probe_id, name, target = "environment_reader", "Readable subscriptions", ARM_ENDPOINT
+        token, skipped = self._token_or_skip("arm", probe_id, "environment", name, target)
+        if skipped:
+            return [skipped]
+        headers = {"Authorization": f"Bearer {token}"}
+        started = time.monotonic()
+        found: set[str] = set()
+        url: Optional[str] = f"{ARM_ENDPOINT}/subscriptions?api-version=2022-12-01"
+        while url:
+            response = await client.get(url, headers=headers)
+            if response.status_code != 200:
+                break
+            payload = response.json()
+            found.update(str(item["subscriptionId"]).casefold() for item in payload["value"])
+            url = str(payload.get("nextLink") or "")
+            url = url if url.startswith(f"{ARM_ENDPOINT}/") else None
+        if response.status_code != 200:
+            code = json_error_code(response)
+            return [
+                _result(
+                    probe_id,
+                    "environment",
+                    name,
+                    "failed",
+                    f"HTTP {response.status_code}" + (f" ({code})" if code else ""),
+                    target=target,
+                    hint=HINT_READER,
+                    response=response,
+                    error_code=code,
+                    request_id=_request_id(response),
+                    started=started,
+                )
+            ]
+        wanted = [item for item in self.settings.target_subscriptions]
+        missing = [item for item in wanted if item.casefold() not in found]
+        readable = len(wanted) - len(missing) if wanted else len(found)
+        message = f"{readable:,} subscription(s) readable"
+        if missing:
+            message += f"; {len(missing)} of {len(wanted)} configured subscriptions are not"
+        results = [
+            _result(
+                probe_id,
+                "environment",
+                name,
+                "failed" if not readable else "warning" if missing else "ok",
+                message,
+                target=target,
+                hint=HINT_READER,
+                response=response,
+                request_id=_request_id(response),
+                started=started,
+            )
+        ]
+        if not readable:
+            return results
+
+        started = time.monotonic()
+        query: dict[str, Any] = {"query": "Resources | summarize resources = count()"}
+        if wanted:
+            query["subscriptions"] = wanted
+        response = await client.post(
+            f"{ARM_ENDPOINT}/providers/Microsoft.ResourceGraph/resources",
+            params={"api-version": "2022-10-01"},
+            headers=headers,
+            json=query,
+        )
+        code = "" if response.status_code == 200 else json_error_code(response)
+        count: Optional[int] = None
+        if response.status_code == 200:
+            try:
+                count = int(response.json()["data"][0]["resources"])
+            except (ValueError, KeyError, IndexError, TypeError):
+                count = None
+        results.append(
+            _result(
+                "environment_graph",
+                "environment",
+                "Resource Graph",
+                "ok" if count else "warning" if count == 0 else "failed",
+                (
+                    f"{count:,} resources visible"
+                    if count is not None
+                    else f"HTTP {response.status_code}" + (f" ({code})" if code else "")
+                ),
+                target=target,
+                hint=HINT_READER,
+                response=response,
+                error_code=code,
+                request_id=_request_id(response),
+                started=started,
+            )
+        )
+        return results
 
     # ---------------------------------------------------------------- storage
 
@@ -1074,8 +920,14 @@ class AdminDiagnostics:
             url = validate_blob_object_url(raw_url or "", label=name)
         except ValueError as exc:
             return [
-                _result(probe_id, "storage", name, "failed", safe_text(exc),
-                        hint="Correct the Blob URL setting.")
+                _result(
+                    probe_id,
+                    "storage",
+                    name,
+                    "failed",
+                    safe_text(exc),
+                    hint="Correct the Blob URL setting.",
+                )
             ]
         target = url
         token, skipped = self._token_or_skip("storage", probe_id, "storage", name, target)
@@ -1089,9 +941,15 @@ class AdminDiagnostics:
             modified = response.headers.get("last-modified", "")
             return [
                 _result(
-                    probe_id, "storage", name, "ok",
-                    "Readable" + (f" · last modified {safe_text(modified, 40)}" if modified else ""),
-                    target=target, response=response, request_id=_request_id(response),
+                    probe_id,
+                    "storage",
+                    name,
+                    "ok",
+                    "Readable"
+                    + (f" · last modified {safe_text(modified, 40)}" if modified else ""),
+                    target=target,
+                    response=response,
+                    request_id=_request_id(response),
                     started=started,
                 )
             ]
@@ -1099,19 +957,31 @@ class AdminDiagnostics:
         if response.status_code == 404 and code == "BlobNotFound":
             return [
                 _result(
-                    probe_id, "storage", name, "ok", missing_message, target=target,
-                    response=response, error_code=code, request_id=_request_id(response),
+                    probe_id,
+                    "storage",
+                    name,
+                    "ok",
+                    missing_message,
+                    target=target,
+                    response=response,
+                    error_code=code,
+                    request_id=_request_id(response),
                     started=started,
                 )
             ]
         if response.status_code == 404 and code == "ContainerNotFound":
             return [
                 _result(
-                    probe_id, "storage", name, "warning",
+                    probe_id,
+                    "storage",
+                    name,
+                    "warning",
                     "Container does not exist yet; it is created on the first write.",
                     target=target,
                     hint="If the write probe fails too, create the container or grant write access.",
-                    response=response, error_code=code, request_id=_request_id(response),
+                    response=response,
+                    error_code=code,
+                    request_id=_request_id(response),
                     started=started,
                 )
             ]
@@ -1131,10 +1001,18 @@ class AdminDiagnostics:
             container = validate_blob_container_url(raw)
         except ValueError as exc:
             return [
-                _result("storage_archive", "storage", name, "failed", safe_text(exc),
-                        hint="Correct ARCHIVE_BLOB_CONTAINER_URL.")
+                _result(
+                    "storage_archive",
+                    "storage",
+                    name,
+                    "failed",
+                    safe_text(exc),
+                    hint="Correct ARCHIVE_BLOB_CONTAINER_URL.",
+                )
             ]
-        token, skipped = self._token_or_skip("storage", "storage_archive", "storage", name, container)
+        token, skipped = self._token_or_skip(
+            "storage", "storage_archive", "storage", name, container
+        )
         if skipped:
             return [skipped]
         started = time.monotonic()
@@ -1149,20 +1027,36 @@ class AdminDiagnostics:
             except ET.ParseError:
                 listed = False
             if not listed:
-                return [self._storage_failure("storage_archive", name, container, response, started)]
+                return [
+                    self._storage_failure("storage_archive", name, container, response, started)
+                ]
             return [
-                _result("storage_archive", "storage", name, "ok", "Listable",
-                        target=container, response=response,
-                        request_id=_request_id(response), started=started)
+                _result(
+                    "storage_archive",
+                    "storage",
+                    name,
+                    "ok",
+                    "Listable",
+                    target=container,
+                    response=response,
+                    request_id=_request_id(response),
+                    started=started,
+                )
             ]
         if response.status_code == 404 and blob_error_code(response) == "ContainerNotFound":
             return [
                 _result(
-                    "storage_archive", "storage", name, "warning",
+                    "storage_archive",
+                    "storage",
+                    name,
+                    "warning",
                     "Container does not exist yet; it is created on the first write.",
-                    target=container, response=response, error_code="ContainerNotFound",
+                    target=container,
+                    response=response,
+                    error_code="ContainerNotFound",
                     hint="If the write probe fails too, create the container.",
-                    request_id=_request_id(response), started=started,
+                    request_id=_request_id(response),
+                    started=started,
                 )
             ]
         return [self._storage_failure("storage_archive", name, container, response, started)]
@@ -1177,15 +1071,26 @@ class AdminDiagnostics:
         )
         if not source:
             return [
-                _result("storage_write", "storage", name, "skipped",
-                        "No Blob-backed store is configured.")
+                _result(
+                    "storage_write",
+                    "storage",
+                    name,
+                    "skipped",
+                    "No Blob-backed store is configured.",
+                )
             ]
         try:
             container = container_url_for_blob(source)
         except ValueError as exc:
             return [
-                _result("storage_write", "storage", name, "failed", safe_text(exc),
-                        hint="Correct the Blob URL settings.")
+                _result(
+                    "storage_write",
+                    "storage",
+                    name,
+                    "failed",
+                    safe_text(exc),
+                    hint="Correct the Blob URL settings.",
+                )
             ]
         url = f"{container}/{PROBE_BLOB_NAME}"
         token, skipped = self._token_or_skip("storage", "storage_write", "storage", name, url)
@@ -1198,35 +1103,44 @@ class AdminDiagnostics:
             }
         ).encode("utf-8")
         started = time.monotonic()
-        response = await client.put(
-            url,
-            content=body,
-            headers=_blob_headers(
-                token,
-                {
-                    "x-ms-blob-type": "BlockBlob",
-                    "Content-Type": "application/json; charset=utf-8",
-                },
-            ),
-        )
+
+        async def write() -> httpx.Response:
+            return await client.put(
+                url,
+                content=body,
+                headers=_blob_headers(
+                    token,
+                    {
+                        "x-ms-blob-type": "BlockBlob",
+                        "Content-Type": "application/json; charset=utf-8",
+                    },
+                ),
+            )
+
+        response = await write()
+        created = False
+        if response.status_code == 404 and blob_error_code(response) == "ContainerNotFound":
+            response = await client.put(
+                container, params={"restype": "container"}, headers=_blob_headers(token)
+            )
+            created = response.status_code == 201
+            if created or response.status_code == 409:
+                response = await write()
         if response.status_code == 201 and response.headers.get("ETag"):
             return [
-                _result("storage_write", "storage", name, "ok",
-                        f"Wrote {PROBE_BLOB_NAME} (overwritten on each run)",
-                        target=url, response=response,
-                        request_id=_request_id(response), started=started)
-            ]
-        if response.status_code == 404 and blob_error_code(response) == "ContainerNotFound":
-            return [
                 _result(
-                    "storage_write", "storage", name, "failed",
-                    "Container does not exist and this probe does not create it.",
-                    target=url, response=response, error_code="ContainerNotFound",
-                    hint=(
-                        "Create the 'azbrief' container or let a run create it; container "
-                        "creation needs Storage Blob Data Contributor."
+                    "storage_write",
+                    "storage",
+                    name,
+                    "ok",
+                    _join_message(
+                        "Created the container" if created else "",
+                        f"Wrote {PROBE_BLOB_NAME} (overwritten on each run)",
                     ),
-                    request_id=_request_id(response), started=started,
+                    target=url,
+                    response=response,
+                    request_id=_request_id(response),
+                    started=started,
                 )
             ]
         return [self._storage_failure("storage_write", name, url, response, started)]
@@ -1238,6 +1152,8 @@ class AdminDiagnostics:
     ) -> tuple[dict[str, tuple[str, str]], Optional[DiagnosticResult]]:
         site = self._app_service_site()
         token = self._tokens.get("arm")
+        if self.settings.azbrief_key_vault_references and self._bindings == {}:
+            return {}, None  # the deployment states that no setting refers to Key Vault
         if site and "arm" in self._token_errors:
             return {}, _result(
                 "key_vault_app_service",
@@ -1264,8 +1180,13 @@ class AdminDiagnostics:
         except httpx.HTTPError as exc:
             message, hint = classify_request_error(exc)
             return {}, _result(
-                "key_vault_app_service", "key_vault", "App Service reference status",
-                "warning", message, hint=hint, started=started,
+                "key_vault_app_service",
+                "key_vault",
+                "App Service reference status",
+                "warning",
+                message,
+                hint=hint,
+                started=started,
             )
         if response.status_code != 200:
             return {}, _result(
@@ -1486,13 +1407,21 @@ class AdminDiagnostics:
             ]
         if mode == "disabled":
             return [
-                _result("mail_transport", "mail", "Mail transport", "skipped",
-                        "MAIL_ENABLED=false; reports are written to the log instead of sent.")
+                _result(
+                    "mail_transport",
+                    "mail",
+                    "Mail transport",
+                    "skipped",
+                    "MAIL_ENABLED=false; reports are written to the log instead of sent.",
+                )
             ]
         if mode == "unconfigured":
             return [
                 _result(
-                    "mail_transport", "mail", "Mail transport", "failed",
+                    "mail_transport",
+                    "mail",
+                    "Mail transport",
+                    "failed",
                     "MAIL_ENABLED=true but neither MAIL_LOGIC_APP_URL nor EMAIL_SENDER_ADDRESS is set.",
                     hint="Configure the shared Logic App relay or Graph sendMail sender.",
                 )
@@ -1545,7 +1474,10 @@ class AdminDiagnostics:
         roles = token_roles(token)
         if "Mail.Send" in roles:
             return _result(
-                "mail_graph", "mail", name, "ok",
+                "mail_graph",
+                "mail",
+                name,
+                "ok",
                 "The managed identity token carries the Mail.Send application role "
                 "(an Exchange application access policy can still restrict the mailbox).",
                 target=target,
@@ -1556,7 +1488,11 @@ class AdminDiagnostics:
             name,
             "failed",
             "The managed identity token has no Mail.Send application role"
-            + (f" (roles: {', '.join(safe_code(r) for r in roles if safe_code(r))})" if roles else ""),
+            + (
+                f" (roles: {', '.join(safe_code(r) for r in roles if safe_code(r))})"
+                if roles
+                else ""
+            ),
             target=target,
             hint=(
                 "Assign the Microsoft Graph application permission Mail.Send to the managed "
@@ -1751,17 +1687,52 @@ class AdminDiagnostics:
             ]
         return [
             _result(
-                "network_rss", "network", name, "failed", f"HTTP {response.status_code}",
+                "network_rss",
+                "network",
+                name,
+                "failed",
+                f"HTTP {response.status_code}",
                 target=target,
                 hint=(
                     "Outbound internet is filtered. With vnetRouteAllEnabled=true the "
                     "integration subnet needs a NAT gateway or firewall rule for www.microsoft.com."
                 ),
-                response=response, started=started,
+                response=response,
+                started=started,
             )
         ]
 
     # ----------------------------------------------------------------- runner
+
+    async def _probe_agents_then_answer(
+        self, client: httpx.AsyncClient, host: str
+    ) -> list[DiagnosticResult]:
+        agents = await self._guard(
+            "foundry_agents",
+            "foundry",
+            "Prompt Agents",
+            self._probe_foundry(client),
+            self._probe_timeout_s * 2,
+            host,
+        )
+        answer = await self._guard(
+            "foundry_roundtrip",
+            "foundry",
+            "Model answer",
+            self._probe_roundtrip(client),
+            self._roundtrip_timeout_s + 5,
+            host,
+        )
+        return agents + answer
+
+    @staticmethod
+    async def _write_then_read(
+        write: Awaitable[list[DiagnosticResult]],
+        reads: list[Awaitable[list[DiagnosticResult]]],
+    ) -> list[DiagnosticResult]:
+        """Read after the write probe, which creates the container on a new installation."""
+        written = await write
+        return written + [item for results in await asyncio.gather(*reads) for item in results]
 
     async def _guard(
         self,
@@ -1779,11 +1750,6 @@ class AdminDiagnostics:
             message, hint = classify_request_error(exc)
             if isinstance(exc, asyncio.TimeoutError):
                 message = f"No answer within {timeout_s:g}s"
-                if probe_id == "foundry_roundtrip":
-                    hint = (
-                        "A cold start can take minutes. Retry once; if it persists, check the "
-                        "Hosted Agent container logs."
-                    )
             elif not isinstance(exc, httpx.HTTPError):
                 message = f"Probe error ({type(exc).__name__})"
                 hint = "See the admin_diagnostic_probe event in the web app log stream."
@@ -1794,7 +1760,13 @@ class AdminDiagnostics:
             )
             return [
                 _result(
-                    probe_id, group, name, "failed", message, target=target, hint=hint,
+                    probe_id,
+                    group,
+                    name,
+                    "failed",
+                    message,
+                    target=target,
+                    hint=hint,
                     started=started,
                 )
             ]
@@ -1810,39 +1782,64 @@ class AdminDiagnostics:
         mail_host = url_host(settings.mail_logic_app_url)
         admin_config_url = self._admin_config_blob_url()
         storage_host = url_host(
-            settings.checkpoint_blob_url
-            or settings.archive_blob_container_url
-            or admin_config_url
+            settings.checkpoint_blob_url or settings.archive_blob_container_url or admin_config_url
         )
         timeout = httpx.Timeout(self._probe_timeout_s)
         async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
             probes: list[Awaitable[list[DiagnosticResult]]] = [
-                self._guard("foundry_agent", "foundry", "Hosted Agent definition",
-                            self._probe_foundry(client), self._probe_timeout_s * 3,
-                            foundry_host),
-                self._guard("foundry_roundtrip", "foundry", "Hosted Agent round trip",
-                            self._probe_roundtrip(client), self._roundtrip_timeout_s + 5,
-                            foundry_host),
-                self._guard("key_vault_references", "key_vault", "Key Vault references",
-                            self._probe_key_vault(client), self._probe_timeout_s * 3),
-                self._guard("mail_transport", "mail", "Mail transport",
-                            self._probe_mail(client), self._probe_timeout_s * 2 + 1, mail_host),
-                self._guard("network_rss", "network", "Azure Update RSS feed",
-                            self._probe_network(client), self._probe_timeout_s,
-                            urlsplit(AZURE_UPDATE_RSS_URL).hostname or ""),
-                self._guard("storage_archive", "storage", "Archive container",
-                            self._probe_archive(client), self._probe_timeout_s,
-                            url_host(settings.archive_blob_container_url)),
-                self._guard("storage_write", "storage", "Write access",
-                            self._probe_storage_write(client), self._probe_timeout_s,
-                            storage_host),
+                self._probe_agents_then_answer(client, foundry_host),
+                self._guard(
+                    "environment_reader",
+                    "environment",
+                    "Azure environment",
+                    self._probe_environment(client),
+                    self._probe_timeout_s * 3,
+                    ARM_ENDPOINT,
+                ),
+                self._guard(
+                    "key_vault_references",
+                    "key_vault",
+                    "Key Vault references",
+                    self._probe_key_vault(client),
+                    self._probe_timeout_s * 3,
+                ),
+                self._guard(
+                    "mail_transport",
+                    "mail",
+                    "Mail transport",
+                    self._probe_mail(client),
+                    self._probe_timeout_s * 2 + 1,
+                    mail_host,
+                ),
+                self._guard(
+                    "network_rss",
+                    "network",
+                    "Azure Update RSS feed",
+                    self._probe_network(client),
+                    self._probe_timeout_s,
+                    urlsplit(AZURE_UPDATE_RSS_URL).hostname or "",
+                ),
+            ]
+            storage_reads: list[Awaitable[list[DiagnosticResult]]] = [
+                self._guard(
+                    "storage_archive",
+                    "storage",
+                    "Archive container",
+                    self._probe_archive(client),
+                    self._probe_timeout_s,
+                    url_host(settings.archive_blob_container_url),
+                ),
             ]
             if settings.checkpoint_blob_url:
-                probes.append(
+                storage_reads.append(
                     self._guard(
-                        "storage_checkpoint", "storage", "Digest checkpoint blob",
+                        "storage_checkpoint",
+                        "storage",
+                        "Digest checkpoint blob",
                         self._probe_blob_read(
-                            client, "storage_checkpoint", "Digest checkpoint blob",
+                            client,
+                            "storage_checkpoint",
+                            "Digest checkpoint blob",
                             settings.checkpoint_blob_url,
                             "Reachable; the blob is created after the first scheduled digest.",
                         ),
@@ -1857,17 +1854,35 @@ class AdminDiagnostics:
                 else:
                     admin_name = "Admin configuration blob"
                     admin_missing = "Reachable; the blob is created on the first Admin save."
-                probes.append(
+                storage_reads.append(
                     self._guard(
-                        "storage_admin_config", "storage", admin_name,
+                        "storage_admin_config",
+                        "storage",
+                        admin_name,
                         self._probe_blob_read(
-                            client, "storage_admin_config", admin_name,
-                            admin_config_url, admin_missing,
+                            client,
+                            "storage_admin_config",
+                            admin_name,
+                            admin_config_url,
+                            admin_missing,
                         ),
                         self._probe_timeout_s,
                         url_host(admin_config_url),
                     )
                 )
+            probes.append(
+                self._write_then_read(
+                    self._guard(
+                        "storage_write",
+                        "storage",
+                        "Write access",
+                        self._probe_storage_write(client),
+                        self._probe_timeout_s,
+                        storage_host,
+                    ),
+                    storage_reads,
+                )
+            )
             gathered = await asyncio.gather(*probes)
 
         results = identity_results + [result for batch in gathered for result in batch]
@@ -1926,6 +1941,14 @@ def _blob_headers(token: str, extra: Optional[dict[str, str]] = None) -> dict[st
     return headers
 
 
+def _json_object(response: httpx.Response) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _join_message(*parts: str) -> str:
     return " · ".join(part for part in parts if part)
 
@@ -1942,6 +1965,6 @@ async def run_admin_diagnostics(
     settings: Optional[Settings] = None,
     **kwargs: Any,
 ) -> DiagnosticsReport:
-    """Run diagnostics once at a time per process (the round trip starts compute)."""
+    """Run diagnostics once at a time per process."""
     async with _run_lock:
         return await AdminDiagnostics(settings, **kwargs).run()
