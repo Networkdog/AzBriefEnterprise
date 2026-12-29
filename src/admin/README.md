@@ -24,6 +24,8 @@
   없는 것입니다.
 - **Storage:** `state/diagnostics-probe.json`만 덮어씁니다. **Key Vault:** 성공 응답의 본문은 읽지 않습니다.
 - **메일:** 기본은 발송하지 않습니다. `send_test_email=true`일 때만 `EMAIL_RECIPIENT_ADDRESS`로 한 번 보냅니다.
+- **네트워크:** 피드를 읽고, 앱이 여는 모든 공개 사이트에 연결해 응답하지 않는 곳을 알려 줍니다. Learn, `aka.ms`,
+  Graph가 막히면 실패, 나머지는 경고입니다.
 - 건너뜀(`skipped`)은 확인하지 않았다는 뜻이며 정상이라는 뜻이 아닙니다.
 
 ## 지켜야 할 것

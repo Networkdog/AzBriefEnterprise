@@ -195,10 +195,6 @@ class AdminReadinessCollector:
 
         api_key_raw = (settings.api_key or "").strip()
         api_key_unresolved = is_unresolved_keyvault_reference(api_key_raw)
-        api_key_optional = (
-            getattr(settings, "auth_provider", "entra") == "password" and not api_key_raw
-        )
-        api_key_ok = (bool(api_key_raw) and not api_key_unresolved) or api_key_optional
         try:
             bindings = deployment_vault_references(settings)
             for key, raw in (
@@ -426,21 +422,18 @@ class AdminReadinessCollector:
                     _check(
                         "api_key",
                         "API key",
-                        api_key_ok,
+                        not api_key_unresolved,
                         (
                             "Key Vault reference unresolved"
                             if api_key_unresolved
                             else (
                                 "Configured"
                                 if api_key_raw
-                                else (
-                                    "Optional (password mode)"
-                                    if api_key_optional
-                                    else "Not configured"
-                                )
+                                else "Optional · /api/analyze is disabled without a key"
                             )
                         ),
-                        "Grant Key Vault Secrets User on the API_KEY secret and restart the app.",
+                        "Grant Key Vault Secrets User on the vault and refresh the references. "
+                        "A restart does not read them again.",
                         f"API_KEY {secret_state(settings.api_key)}",
                     ),
                 ],

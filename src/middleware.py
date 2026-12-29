@@ -26,35 +26,41 @@ _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 async def verify_api_key(
     request: Request,
     api_key: Optional[str] = Security(_api_key_header),
-) -> Optional[str]:
+) -> str:
     """Verify the API key from request header.
 
-    If API_KEY is not configured, authentication is disabled (open access).
-    When configured, all /api/* endpoints require a valid X-API-Key header.
+    The endpoint starts an analysis and can mail a report about the environment to any address,
+    so it stays closed until an API_KEY is configured. The Admin console runs the same analysis
+    after a sign-in.
 
     Args:
         request: FastAPI request object
         api_key: API key from X-API-Key header
 
     Returns:
-        The verified API key, or None if auth is disabled
+        The verified API key.
 
     Raises:
-        HTTPException: 401 if key is missing, 403 if key is invalid
+        HTTPException: 401 without the header, 403 with a wrong key or without a configured one,
+            503 while the Key Vault reference is not resolved.
     """
     settings = get_settings()
     expected_key = getattr(settings, "api_key", None)
 
     if not expected_key:
-        return None
+        logger.warning("api_auth_not_configured", path=request.url.path)
+        raise HTTPException(
+            status_code=403,
+            detail="This endpoint is disabled because no API_KEY is configured.",
+        )
 
     if expected_key.strip().casefold().startswith("@microsoft.keyvault("):
         logger.error("api_key_keyvault_unresolved", path=request.url.path)
         raise HTTPException(
             status_code=503,
             detail=(
-                "API_KEY Key Vault reference is not resolved yet. Grant Key Vault Secrets User "
-                "to the User-Assigned Managed Identity and restart the app."
+                "The Key Vault reference in API_KEY is not resolved. Grant Key Vault Secrets User to "
+                "the managed identity and refresh the references; a restart does not read them again."
             ),
         )
 
@@ -116,8 +122,9 @@ class RateLimiter:
         if self.trust_proxy_headers:
             forwarded = request.headers.get("X-Forwarded-For")
             if forwarded:
-                ip = forwarded.split(",")[0].strip()
-                # The App Service front end appends the client port: "203.0.113.7:51234".
+                # The App Service front end appends the address and port it sees, "203.0.113.7:51234".
+                # Everything before comes from the caller, who could send another value every time.
+                ip = forwarded.rsplit(",", 1)[-1].strip()
                 host, sep, port = ip.rpartition(":")
                 if sep and port.isdigit() and host.count(":") == 0:
                     ip = host

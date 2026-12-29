@@ -2,7 +2,7 @@
 
 import json
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -419,6 +419,71 @@ async def test_deployment_cron_is_claimable_without_managed_times(monkeypatch):
 
     assert lease is not None
     assert lease.schedule_key.startswith("deployment:")
+
+
+@pytest.mark.asyncio
+async def test_a_time_missed_while_the_app_was_down_is_made_up_once(monkeypatch):
+    _configure(monkeypatch, SCHEDULE_CRON_EXPRESSION="0 2 * * *")
+    manager = AdminConfigurationManager(MemoryStore(), cache_ttl_s=0)
+    await manager.add_automatic_run_time("05:00")
+    for hour in (2, 5):
+        lease = await manager.claim_due_automatic_run(
+            now=datetime(2026, 9, 1, hour, tzinfo=timezone.utc)
+        )
+        await manager.release_automatic_run(lease)
+
+    back = datetime(2026, 9, 2, 9, 20, tzinfo=timezone.utc)
+    lease = await manager.claim_due_automatic_run(now=back)
+
+    assert lease.scheduled_for == datetime(2026, 9, 2, 2, tzinfo=timezone.utc)
+    await manager.release_automatic_run(lease)
+    # The run at 09:20 covers the announcements of both missed times.
+    assert await manager.claim_due_automatic_run(now=back) is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_cut_off_by_a_restart_starts_again_a_limited_number_of_times(monkeypatch):
+    _configure(monkeypatch, SCHEDULE_CRON_EXPRESSION="0 2 * * *")
+    store = MemoryStore()
+    manager = AdminConfigurationManager(store, cache_ttl_s=0)
+    now = datetime(2026, 9, 1, 2, 1, tzinfo=timezone.utc)
+    first = await manager.claim_due_automatic_run(now=now)
+
+    assert await manager.claim_due_automatic_run(now=now + timedelta(minutes=14)) is None
+    second = await manager.claim_due_automatic_run(now=now + timedelta(minutes=16))
+    third = await manager.claim_due_automatic_run(now=now + timedelta(minutes=32))
+
+    assert [lease.starts for lease in (first, second, third)] == [1, 2, 3]
+    assert third.scheduled_for == first.scheduled_for
+    assert await manager.claim_due_automatic_run(now=now + timedelta(hours=5)) is None
+    # The lease belongs to the last start only.
+    await manager.release_automatic_run(first)
+    assert store.payload["automatic_run_active"] is not None
+    tomorrow = await manager.claim_due_automatic_run(now=now + timedelta(days=1))
+    assert tomorrow.starts == 1
+
+
+@pytest.mark.asyncio
+async def test_a_running_digest_keeps_its_lease(monkeypatch):
+    _configure(monkeypatch, SCHEDULE_CRON_EXPRESSION="* * * * *")
+    manager = AdminConfigurationManager(MemoryStore(), cache_ttl_s=0)
+    now = datetime.now(timezone.utc)
+    lease = await manager.claim_due_automatic_run(now=now - timedelta(hours=1))
+
+    await manager.renew_automatic_run(lease)
+
+    assert await manager.claim_due_automatic_run(now=now) is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_schedule_waits_for_its_next_time(monkeypatch):
+    _configure(monkeypatch, SCHEDULE_CRON_EXPRESSION="0 2 * * *")
+    manager = AdminConfigurationManager(MemoryStore(), cache_ttl_s=0)
+    await manager.add_automatic_run_time("05:00")
+
+    installed = datetime(2026, 9, 1, 9, 20, tzinfo=timezone.utc)
+
+    assert await manager.claim_due_automatic_run(now=installed) is None
 
 
 @pytest.mark.asyncio

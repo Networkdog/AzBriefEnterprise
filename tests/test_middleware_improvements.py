@@ -1,47 +1,6 @@
-"""Tests for middleware improvements — RateLimiter and API key auth."""
-
-from unittest.mock import MagicMock
-
-import pytest
+"""The rate limiter keeps its memory bounded."""
 
 from src.middleware import RateLimiter
-
-
-class TestRateLimiterXForwardedFor:
-    """Test X-Forwarded-For handling with trust_proxy_headers flag."""
-
-    def test_ignores_forwarded_header_by_default(self):
-        """Default: should NOT trust X-Forwarded-For header."""
-        limiter = RateLimiter(trust_proxy_headers=False)
-        request = MagicMock()
-        request.headers = {"X-Forwarded-For": "1.2.3.4"}
-        request.client = MagicMock()
-        request.client.host = "10.0.0.1"
-
-        key = limiter._get_client_key(request)
-        assert key == "10.0.0.1"
-
-    def test_trusts_forwarded_header_when_enabled(self):
-        """When trust_proxy_headers=True, should use X-Forwarded-For."""
-        limiter = RateLimiter(trust_proxy_headers=True)
-        request = MagicMock()
-        request.headers = {"X-Forwarded-For": "1.2.3.4, 10.0.0.1"}
-        request.client = MagicMock()
-        request.client.host = "10.0.0.1"
-
-        key = limiter._get_client_key(request)
-        assert key == "1.2.3.4"
-
-    def test_falls_back_to_client_host_without_header(self):
-        """When no X-Forwarded-For even with trust enabled, use client.host."""
-        limiter = RateLimiter(trust_proxy_headers=True)
-        request = MagicMock()
-        request.headers = {}
-        request.client = MagicMock()
-        request.client.host = "192.168.1.1"
-
-        key = limiter._get_client_key(request)
-        assert key == "192.168.1.1"
 
 
 class TestRateLimiterMemoryBounds:

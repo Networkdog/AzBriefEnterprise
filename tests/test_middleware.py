@@ -59,16 +59,6 @@ class TestRateLimiter:
             rate_limiter.check(req2)
         # Both should have used their 3 requests, but independently
 
-    def test_uses_x_forwarded_for(self, rate_limiter):
-        """Rate limiter uses X-Forwarded-For header when trust_proxy_headers is True."""
-        rate_limiter.trust_proxy_headers = True
-        req = MagicMock()
-        req.client.host = "10.0.0.1"
-        req.headers = {"X-Forwarded-For": "192.168.1.1, 10.0.0.1"}
-
-        key = rate_limiter._get_client_key(req)
-        assert key == "192.168.1.1"
-
     def test_window_expiration(self, rate_limiter, mock_request, monkeypatch):
         """Expired entries are cleaned up, allowing new requests."""
         # Manually fill the rate limit
@@ -85,8 +75,10 @@ class TestAPIKeyAuth:
     """Test API key authentication."""
 
     @pytest.mark.asyncio
-    async def test_no_key_configured_allows_all(self):
-        """When no API key is configured, all requests pass."""
+    async def test_without_a_configured_key_nobody_gets_in(self):
+        """An unset key must not open an endpoint that analyzes and sends mail."""
+        from fastapi import HTTPException
+
         mock_request = MagicMock()
         mock_request.url.path = "/api/analyze"
 
@@ -95,8 +87,10 @@ class TestAPIKeyAuth:
             settings.api_key = None
             mock.return_value = settings
 
-            result = await verify_api_key(mock_request, api_key=None)
-            assert result is None
+            for presented in (None, "", "guess"):
+                with pytest.raises(HTTPException) as exc_info:
+                    await verify_api_key(mock_request, api_key=presented)
+                assert exc_info.value.status_code == 403
 
     @pytest.mark.asyncio
     async def test_missing_key_returns_401(self):

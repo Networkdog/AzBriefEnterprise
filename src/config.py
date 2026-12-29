@@ -228,7 +228,7 @@ class Settings(BaseSettings):
     # API Security
     api_key: Optional[str] = Field(
         default=None,
-        description="API key for authenticating /api/* endpoints. If not set, endpoints are open.",
+        description="Key expected by /api/analyze. The endpoint is disabled without one.",
     )
 
     # Batch Analysis Concurrency

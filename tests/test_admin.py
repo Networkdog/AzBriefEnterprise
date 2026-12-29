@@ -875,7 +875,6 @@ def test_admin_env_names_are_documented():
         "ADMIN_ALLOWED_PRINCIPALS",
         "FOUNDRY_PROJECT_ENDPOINT",
         "FOUNDRY_MODEL_DEPLOYMENT",
-        "ORGANIZATION_PROFILE",
         "SCHEDULE_CRON_EXPRESSION",
         "SCHEDULE_DISPATCH_ENABLED",
     ):

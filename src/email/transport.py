@@ -79,8 +79,8 @@ class LogicAppMailTransport:
         raw = (callback_url or "").strip()
         if raw.casefold().startswith("@microsoft.keyvault("):
             raise ValueError(
-                "MAIL_LOGIC_APP_URL is an unresolved Key Vault reference; grant Key Vault "
-                "Secrets User to the User-Assigned Managed Identity and restart the app"
+                "MAIL_LOGIC_APP_URL is an unresolved Key Vault reference; grant Key Vault Secrets "
+                "User to the managed identity and refresh the references"
             )
         parsed = urlparse(raw)
         if parsed.scheme != "https" or not parsed.hostname:

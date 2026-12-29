@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from src.admin.diagnostics import (
     FOUNDRY_SCOPE,
     GRAPH_SCOPE,
+    HINT_EGRESS,
     HINT_FOUNDRY_RBAC,
     HINT_KV_NETWORK,
     HINT_KV_RBAC,
@@ -330,6 +331,7 @@ class TestHealthyDeployment:
         assert results["key_vault_references"].status == "skipped"
         assert results["mail_transport"].status == "skipped"
         assert results["network_rss"].status == "ok"
+        assert results["network_sites"].status == "ok"
         assert all(result.hint == "" for result in results.values() if result.status == "ok")
         assert set(credential.scopes) == {
             FOUNDRY_SCOPE,
@@ -766,7 +768,7 @@ class TestKeyVault:
         assert results["key_vault_app_service"].status == "warning"
         assert results["key_vault_app_service"].status_code == 403
 
-        declared = _settings(azbrief_key_vault_references='{"API_KEY":"","ADMIN_PASSWORD":""}')
+        declared = _settings(azbrief_key_vault_references="{}")
         _, results = await _run(declared, azure, environ=environ)
         assert "key_vault_app_service" not in results
         assert results["key_vault_references"].status == "skipped"
@@ -848,9 +850,13 @@ class TestKeyVault:
             "WEBSITE_OWNER_NAME": f"{SUBSCRIPTION}+rg-azb-KoreaCentralwebspace-Linux",
             "MAIL_LOGIC_APP_URL": f"@Microsoft.KeyVault(SecretUri=https://{KV_HOST}/secrets/mail-url)",
         }
+        environ["APPSETTING_MAIL_LOGIC_APP_URL"] = environ["MAIL_LOGIC_APP_URL"]
 
         _, results = await _run(_settings(), azure, environ=environ)
 
+        assert [name for name in results if name.endswith("url")] == [
+            "key_vault_mail_logic_app_url"
+        ]
         reference = results["key_vault_mail_logic_app_url"]
         assert "App Service status AccessToKeyVaultDenied" in reference.message
         assert reference.hint == HINT_KV_RBAC
@@ -1120,7 +1126,44 @@ class TestIdentityAndRunner:
         _, results = await _run(_settings(), azure)
 
         assert results["network_rss"].status == "failed"
-        assert "NAT gateway" in results["network_rss"].hint
+        assert results["network_rss"].hint == HINT_EGRESS
+
+    async def test_a_public_address_is_not_blamed_on_private_dns(self):
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("Connection reset by peer", request=request)
+
+        azure = (
+            _healthy_azure()
+            .on("GET", f"https://{RSS_HOST}{RSS_PATH}", handler=refuse)
+            .on("GET", f"{ARM}/subscriptions", handler=refuse)
+        )
+        _, results = await _run(_settings(), azure)
+
+        for probe in ("network_rss", "environment_reader"):
+            assert results[probe].status == "failed"
+            assert results[probe].hint == HINT_EGRESS
+
+    @pytest.mark.parametrize(
+        ("blocked", "status"),
+        [
+            (["github.com"], "warning"),
+            (["aka.ms", "github.com"], "failed"),
+            (["graph.microsoft.com"], "failed"),
+        ],
+    )
+    async def test_every_site_behind_a_closed_firewall_is_named(self, blocked, status):
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("Connection reset by peer", request=request)
+
+        azure = _healthy_azure()
+        for site in blocked:
+            azure.on("HEAD", f"https://{site}/", handler=refuse)
+        settings = _settings(mail_enabled=True, email_sender_address="n@co.com")
+        _, results = await _run(settings, azure)
+
+        assert results["network_sites"].status == status
+        assert results["network_sites"].message == f"No answer from {', '.join(blocked)}"
+        assert results["network_sites"].hint == HINT_EGRESS
 
     async def test_successful_proxy_page_is_not_a_working_rss_feed(self):
         azure = _healthy_azure().on("GET", f"https://{RSS_HOST}{RSS_PATH}", text="<html/>")

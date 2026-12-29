@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -87,6 +88,10 @@ app = FastAPI(
     description="Azure Update Intelligence Agent - Personalized update analysis service for Azure administrators",
     version="0.1.0",
     lifespan=lifespan,
+    # The generated pages load scripts from a CDN and describe the API to anonymous callers.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 app.include_router(auth_router)
@@ -161,11 +166,17 @@ class AnalyzeResponse(BaseModel):
     archive_url: str = ""
 
 
+# App Service keeps answering from the old version until the new one is up. The deployment scripts
+# compare this with the time of the upload.
+STARTED_AT = datetime.now(timezone.utc)
+
+
 class HealthResponse(BaseModel):
     """Response model for health check."""
 
     status: str
     version: str
+    started_at: datetime
     host_platform: str = "app_service"
 
 
@@ -195,7 +206,7 @@ async def health_check():
     has_errors = any("error" in v for v in checks.values())
     status = "degraded" if has_errors else "healthy"
 
-    return HealthResponse(status=status, version="0.1.0", host_platform="app_service")
+    return HealthResponse(status=status, version="0.1.0", started_at=STARTED_AT)
 
 
 @app.get("/")
@@ -213,7 +224,6 @@ async def root(request: Request):
         "name": "AzBrief",
         "description": "Azure Update Intelligence Agent",
         "version": "0.1.0",
-        "docs": "/docs",
     }
 
 

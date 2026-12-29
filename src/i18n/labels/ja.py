@@ -12,7 +12,7 @@ LABELS: dict[str, str] = {
     "relevance_relevant": "関連あり",
     "relevance_opportunity": "改善の機会",
     "relevance_not_relevant": "直接関連なし",
-    "relevance_unknown": "判断不可",
+    "relevance_unknown": "要確認",
     "subscription": "サブスクリプション",
     "resource_group": "リソースグループ",
     # Report

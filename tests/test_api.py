@@ -1,5 +1,6 @@
 """Tests for FastAPI endpoints."""
 
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,6 +39,8 @@ class TestHealthEndpoint:
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "healthy"
+        # The deployment scripts compare this with the time of the upload as text.
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d.*Z", data["started_at"])
         assert "version" in data
 
     def test_health_degraded_when_credential_fails(self, client):
@@ -62,6 +65,10 @@ class TestRootEndpoint:
         data = response.json()
         assert data["name"] == "AzBrief"
         assert "version" in data
+
+    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+    def test_the_api_is_not_described_to_anonymous_callers(self, client, path):
+        assert client.get(path).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -98,6 +105,14 @@ URL = "https://azure.microsoft.com/updates?id=123456"
 
 class TestAnalyzeEndpoint:
     """Test /api/analyze endpoint."""
+
+    @pytest.fixture(autouse=True)
+    def caller_with_a_key(self, app):
+        from src.middleware import verify_api_key
+
+        app.dependency_overrides[verify_api_key] = lambda: "key"
+        yield
+        del app.dependency_overrides[verify_api_key]
 
     @pytest.fixture
     def services(self, monkeypatch, factory):
@@ -186,6 +201,14 @@ class TestAnalyzeEndpoint:
 
 class TestAPIAuthentication:
     """Test API key authentication."""
+
+    def test_nothing_is_analyzed_while_no_key_is_configured(self, client, monkeypatch):
+        analyzer = SimpleNamespace(analyze_update=AsyncMock())
+        monkeypatch.setattr("src.main.analyzer", analyzer)
+        with patch("src.middleware.get_settings", return_value=MagicMock(api_key="")):
+            response = client.post("/api/analyze", json={"update_url": URL})
+        assert response.status_code == 403
+        analyzer.analyze_update.assert_not_awaited()
 
     def test_api_rejects_missing_key(self, client):
         """When API key is configured, missing key returns 401."""

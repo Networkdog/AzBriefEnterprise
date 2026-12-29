@@ -18,10 +18,10 @@ def test_app_service_appends_the_client_port_to_the_forwarded_address():
     assert limiter._get_client_key(_request("203.0.113.7:51234")) == "203.0.113.7"
 
 
-def test_forwarded_chain_uses_the_first_hop_without_its_port():
+def test_an_address_sent_by_the_caller_does_not_count():
     limiter = RateLimiter(trust_proxy_headers=True)
 
-    assert limiter._get_client_key(_request("203.0.113.7:51234, 10.0.0.9")) == "203.0.113.7"
+    assert limiter._get_client_key(_request("198.51.100.9, 203.0.113.7:51234")) == "203.0.113.7"
 
 
 def test_ipv6_and_portless_addresses_are_left_alone():

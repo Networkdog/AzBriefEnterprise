@@ -98,7 +98,7 @@ h1, h2, h3 { letter-spacing: 0; }
 .az-small { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .az-table { width: 100%; margin: 0 0 18px; border-collapse: collapse; font-size: 14px; line-height: 1.6; }
 .az-th { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--ink); text-align: left; vertical-align: bottom; font-size: 13px; }
-.az-th-number { padding: 9px 20px 9px 0; border-bottom: 1px solid var(--ink); text-align: right; vertical-align: bottom; font-size: 13px; }
+.az-th-number { padding: 9px 20px 9px 0; border-bottom: 1px solid var(--ink); text-align: right; vertical-align: bottom; font-size: 13px; white-space: nowrap; }
 .az-name { display: inline-block; }
 .az-td, .az-td-key, .az-td-number { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top;
   color: var(--ink-soft); overflow-wrap: anywhere; }

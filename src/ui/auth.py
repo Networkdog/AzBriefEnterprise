@@ -249,8 +249,8 @@ class PasswordSessionManager:
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "관리자 비밀번호 Key Vault 참조가 아직 확인되지 않았습니다. "
-                    "User-Assigned Managed Identity에 Key Vault Secrets User 권한 부여 후 앱을 재시작하세요."
+                    "관리자 비밀번호의 Key Vault 참조를 읽지 못했습니다. 관리 ID에 Key Vault Secrets User "
+                    "역할을 부여하고 참조를 새로 고치십시오. 앱을 다시 시작해도 다시 읽지 않습니다."
                 ),
             )
         if raw_pw:

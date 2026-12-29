@@ -19,7 +19,14 @@ from src.services.admin_config import (
 )
 
 _MAX_WRITE_ATTEMPTS = 3
-_AUTOMATIC_RUN_LEASE_HOURS = 13
+# A run renews its lease. Without a sign of life for this long it was cut off, for example by a
+# restart of the app, and starts again.
+LEASE_RENEWAL_S = 240
+_LEASE_TIMEOUT = timedelta(minutes=15)
+_MAX_STARTS = 3
+# A schedule that never ran starts only this close to its time. Otherwise a new installation or a
+# newly added time would start at once because it was due earlier today.
+_NEW_SCHEDULE_GRACE = timedelta(minutes=7)
 _AUTOMATIC_RUN_STATE_FIELDS = {
     "schema_version",
     "automatic_run_last_occurrences",
@@ -74,7 +81,12 @@ class AutomaticRunLease(BaseModel):
 
     schedule_key: str
     scheduled_for: datetime
-    claimed_at: datetime
+    claimed_at: datetime  # renewed while the run goes on
+    starts: int = 1
+
+    @property
+    def identity(self) -> tuple[str, datetime, int]:
+        return self.schedule_key, _ensure_utc(self.scheduled_for), self.starts
 
 
 class AutomaticRunSchedule(BaseModel):
@@ -314,35 +326,36 @@ class AdminConfigurationManager:
         ).get_prev(datetime)
         return _ensure_utc(scheduled_for)
 
-    def _due_schedule(
+    def _due_schedules(
         self,
         configuration: ManagedAdminConfiguration,
         now: datetime,
-        lookback_minutes: int,
-    ) -> Optional[AutomaticRunLease]:
-        active = configuration.automatic_run_active
-        if active and _ensure_utc(active.claimed_at) > now - timedelta(
-            hours=_AUTOMATIC_RUN_LEASE_HOURS
-        ):
-            return None
+    ) -> dict[str, datetime]:
+        """Return the latest time of every schedule that still has to run.
 
-        due: list[AutomaticRunLease] = []
-        earliest = now - timedelta(minutes=lookback_minutes)
+        A schedule that ran before makes up for a time that passed while the app was down, and a run
+        that was cut off starts again.
+        """
+        active = configuration.automatic_run_active
+        if active and _ensure_utc(active.claimed_at) > now - _LEASE_TIMEOUT:
+            return {}
+
+        due: dict[str, datetime] = {}
         for schedule in self._effective_schedules(configuration, now):
             scheduled_for = self._latest_occurrence(schedule, now)
-            if not earliest <= scheduled_for <= now:
-                continue
             last = configuration.automatic_run_last_occurrences.get(schedule.key)
-            if last and _ensure_utc(last) >= scheduled_for:
-                continue
-            due.append(
-                AutomaticRunLease(
-                    schedule_key=schedule.key,
-                    scheduled_for=scheduled_for,
-                    claimed_at=now,
-                )
+            if last:
+                open_since = _ensure_utc(last) + timedelta(seconds=1)
+            else:
+                open_since = now - _NEW_SCHEDULE_GRACE
+            cut_off = (
+                active is not None
+                and active.starts < _MAX_STARTS
+                and active.identity[:2] == (schedule.key, scheduled_for)
             )
-        return min(due, key=lambda item: item.scheduled_for) if due else None
+            if scheduled_for >= open_since or cut_off:
+                due[schedule.key] = scheduled_for
+        return due
 
     async def get_organization(self) -> str:
         """Description of the organization given to the agents.
@@ -545,7 +558,6 @@ class AdminConfigurationManager:
     async def claim_due_automatic_run(
         self,
         now: Optional[datetime] = None,
-        lookback_minutes: int = 7,
     ) -> Optional[AutomaticRunLease]:
         """Atomically claim one due schedule occurrence across Job executions."""
         current = _ensure_utc(now or datetime.now(timezone.utc))
@@ -554,38 +566,47 @@ class AdminConfigurationManager:
             if self.environment_only
             else await self._load(force=True)
         )
-        if self._due_schedule(preview, current, lookback_minutes) is None:
+        if not self._due_schedules(preview, current):
             return None
 
         claimed: list[AutomaticRunLease] = []
 
         def claim(configuration: ManagedAdminConfiguration) -> ManagedAdminConfiguration:
             claimed.clear()
-            candidate = self._due_schedule(configuration, current, lookback_minutes)
-            if candidate is None:
+            due = self._due_schedules(configuration, current)
+            if not due:
                 return configuration
-            claimed.append(candidate)
-            configuration.automatic_run_active = candidate
-            for schedule in self._effective_schedules(configuration, current):
-                if self._latest_occurrence(schedule, current) == candidate.scheduled_for:
-                    configuration.automatic_run_last_occurrences[schedule.key] = (
-                        candidate.scheduled_for
-                    )
+            key = min(due, key=due.__getitem__)
+            lease = AutomaticRunLease(schedule_key=key, scheduled_for=due[key], claimed_at=current)
+            cut_off = configuration.automatic_run_active
+            if cut_off and cut_off.identity[:2] == lease.identity[:2]:
+                lease.starts = cut_off.starts + 1
+            claimed.append(lease)
+            configuration.automatic_run_active = lease
+            # One run covers everything announced until now, so it settles all of these times.
+            configuration.automatic_run_last_occurrences.update(due)
             return configuration
 
         await self._mutate(claim)
         return claimed[-1] if claimed else None
+
+    async def renew_automatic_run(self, lease: AutomaticRunLease) -> None:
+        """Show that the claimed run is still going on."""
+
+        def renew(configuration: ManagedAdminConfiguration) -> ManagedAdminConfiguration:
+            active = configuration.automatic_run_active
+            if active and active.identity == lease.identity:
+                active.claimed_at = datetime.now(timezone.utc)
+            return configuration
+
+        await self._mutate(renew)
 
     async def release_automatic_run(self, lease: AutomaticRunLease) -> None:
         """Release the active lease after the claimed Job execution exits."""
 
         def release(configuration: ManagedAdminConfiguration) -> ManagedAdminConfiguration:
             active = configuration.automatic_run_active
-            if (
-                active
-                and active.schedule_key == lease.schedule_key
-                and _ensure_utc(active.scheduled_for) == _ensure_utc(lease.scheduled_for)
-            ):
+            if active and active.identity == lease.identity:
                 configuration.automatic_run_active = None
             return configuration
 

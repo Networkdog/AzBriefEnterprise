@@ -21,7 +21,8 @@ actionable hint:
   resolved settings. Successful response bodies are not consumed.
 * **Mail** - Logic App trigger validation and an independently opted-in test
   submission, or the Graph ``Mail.Send`` application role in the identity token.
-* **Network** - outbound access to the Azure Update RSS feed.
+* **Network** - outbound access to the Azure Update RSS feed and to every public site a run
+  reads. Behind a firewall this names the addresses that still need a rule.
 
 Results never contain tokens, SAS signatures, secret values, or full callback
 URLs; HTTP exception text is never echoed because it can embed the request URL.
@@ -57,6 +58,7 @@ from src.services.blob_client import (
     validate_blob_container_url,
     validate_blob_object_url,
 )
+from src.services.microsoft_learn import ALLOWED_FETCH_DOMAINS, DOCUMENTATION_REDIRECT_DOMAINS
 from src.ui.auth import is_unresolved_keyvault_reference
 
 logger = get_logger()
@@ -76,6 +78,11 @@ PROBE_CALLER_APP = "azbrief-diagnostics"
 # The service rejects a request that is larger than the deployment's limit per minute however often
 # it is retried. An update with long documents reaches about 60,000 tokens in one request.
 MIN_TOKENS_PER_MINUTE = 100_000
+
+# Four in ten announcements reach their documentation through aka.ms, and nearly all of it is on
+# Learn. Without the other sites an article only loses single pages.
+GRAPH_HOST = "graph.microsoft.com"
+REQUIRED_SITES = frozenset({"learn.microsoft.com", "aka.ms", GRAPH_HOST})
 
 DEFAULT_PROBE_TIMEOUT_S = 20.0
 DEFAULT_ROUNDTRIP_TIMEOUT_S = 90.0
@@ -115,8 +122,7 @@ GROUP_TITLES = {
 }
 
 HINT_FOUNDRY_RBAC = (
-    "Grant 'Foundry User' (formerly 'Azure AI User') on the Foundry account (or project) "
-    "to the web app's "
+    "Grant 'Foundry User' (formerly 'Azure AI User') on the Foundry project to the web app's "
     "user-assigned managed identity, then retry after role propagation (up to 10 min)."
 )
 HINT_SMALL_DEPLOYMENT = (
@@ -140,7 +146,11 @@ HINT_STORAGE_NETWORK = (
 HINT_PRIVATE_DNS = (
     "The host name did not resolve or the connection was refused. Check VNet "
     "integration, the private endpoint, and that the privatelink DNS zone is linked "
-    "to the integrated VNet (or that customDnsServers forward to Azure DNS)."
+    "to the integrated VNet (or that its own DNS servers forward to Azure DNS)."
+)
+HINT_EGRESS = (
+    "Allow outbound HTTPS to the address shown. With vnetRouteAllEnabled=true internet traffic "
+    "follows the routes of the VNet, so it needs a rule on that firewall or a NAT gateway."
 )
 HINT_KV_RBAC = (
     "Grant 'Key Vault Secrets User' on the vault to the identity configured as the "
@@ -151,9 +161,9 @@ HINT_KV_NETWORK = (
     "the vault private endpoint with privatelink.vaultcore.azure.net linked to the VNet."
 )
 HINT_KV_REFRESH = (
-    "App Service caches reference values. Restart the web app or POST "
-    "<site resource id>/config/configreferences/appsettings/refresh?api-version=2022-03-01 "
-    "to resolve the reference again."
+    "App Service keeps an unresolved reference for 24 hours, even over a restart. POST "
+    "<site resource id>/config/configreferences/appsettings/refresh?api-version=2023-12-01 "
+    "to read it again."
 )
 
 
@@ -434,7 +444,8 @@ class AdminDiagnostics:
         """Return ``(setting_name, raw_reference)`` for literal Key Vault references."""
         found: dict[str, str] = {}
         for name, value in self._environ.items():
-            if is_unresolved_keyvault_reference(value):
+            # App Service passes every setting a second time with this prefix.
+            if is_unresolved_keyvault_reference(value) and not name.startswith("APPSETTING_"):
                 found[name] = value
         for setting_name, field_name in _KNOWN_SECRET_SETTINGS.items():
             value = getattr(self.settings, field_name, None)
@@ -1693,11 +1704,38 @@ class AdminDiagnostics:
                 "failed",
                 f"HTTP {response.status_code}",
                 target=target,
-                hint=(
-                    "Outbound internet is filtered. With vnetRouteAllEnabled=true the "
-                    "integration subnet needs a NAT gateway or firewall rule for www.microsoft.com."
-                ),
+                hint=HINT_EGRESS,
                 response=response,
+                started=started,
+            )
+        ]
+
+    async def _probe_sites(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
+        """Name the public sites a run reads that do not answer from this network."""
+        sites = ALLOWED_FETCH_DOMAINS | DOCUMENTATION_REDIRECT_DOMAINS
+        if self.settings.mail_enabled and not (self.settings.mail_logic_app_url or "").strip():
+            sites |= {GRAPH_HOST}
+        started = time.monotonic()
+
+        async def answers(site: str) -> bool:
+            try:
+                await client.head(f"https://{site}/", timeout=self._probe_timeout_s / 2)
+            except httpx.HTTPError:
+                return False
+            return True
+
+        names = sorted(sites)
+        reached = await asyncio.gather(*(answers(site) for site in names))
+        blocked = [site for site, answered in zip(names, reached) if not answered]
+        required = REQUIRED_SITES.intersection(blocked)
+        return [
+            _result(
+                "network_sites",
+                "network",
+                "Public sites",
+                "failed" if required else "warning" if blocked else "ok",
+                f"No answer from {', '.join(blocked)}" if blocked else f"{len(names)} sites answer",
+                hint=HINT_EGRESS,
                 started=started,
             )
         ]
@@ -1742,12 +1780,14 @@ class AdminDiagnostics:
         probe: Awaitable[list[DiagnosticResult]],
         timeout_s: float,
         target: str = "",
+        hint: str = "",
     ) -> list[DiagnosticResult]:
         started = time.monotonic()
         try:
             return await asyncio.wait_for(probe, timeout_s)
         except Exception as exc:
-            message, hint = classify_request_error(exc)
+            message, general_hint = classify_request_error(exc)
+            hint = hint or general_hint
             if isinstance(exc, asyncio.TimeoutError):
                 message = f"No answer within {timeout_s:g}s"
             elif not isinstance(exc, httpx.HTTPError):
@@ -1795,6 +1835,7 @@ class AdminDiagnostics:
                     self._probe_environment(client),
                     self._probe_timeout_s * 3,
                     ARM_ENDPOINT,
+                    HINT_EGRESS,
                 ),
                 self._guard(
                     "key_vault_references",
@@ -1818,6 +1859,15 @@ class AdminDiagnostics:
                     self._probe_network(client),
                     self._probe_timeout_s,
                     urlsplit(AZURE_UPDATE_RSS_URL).hostname or "",
+                    HINT_EGRESS,
+                ),
+                self._guard(
+                    "network_sites",
+                    "network",
+                    "Public sites",
+                    self._probe_sites(client),
+                    self._probe_timeout_s,
+                    hint=HINT_EGRESS,
                 ),
             ]
             storage_reads: list[Awaitable[list[DiagnosticResult]]] = [

@@ -12,7 +12,7 @@ LABELS: dict[str, str] = {
     "relevance_relevant": "관련 있음",
     "relevance_opportunity": "개선 기회",
     "relevance_not_relevant": "직접 관련 없음",
-    "relevance_unknown": "판단 불가",
+    "relevance_unknown": "확인 필요",
     "subscription": "구독",
     "resource_group": "리소스 그룹",
     # Report
