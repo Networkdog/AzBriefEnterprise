@@ -4,9 +4,9 @@ The archive holds the control-plane code (``src/``), the Linux startup script, t
 WebJob under ``App_Data/jobs/triggered`` and, with ``--vendor-dependencies``, the Linux wheels of
 ``requirements.txt`` under ``.python_packages/lib/site-packages``. Vendoring replaces the Oryx
 build on purpose: Oryx serves a Python app from an extracted copy in ``/tmp/<uid>`` instead of
-``/home/site/wwwroot``, where the WebJob runs, and its build outlives the front-end timeout. ``.sh`` files are written with LF endings and the
-execute bit because a package zipped on Windows would otherwise carry neither, and Kudu
-refuses to start a WebJob script it cannot execute.
+``/home/site/wwwroot``, where the WebJob runs, and its build outlives the front-end timeout.
+``.sh`` files are written with LF endings and the execute bit because a package zipped on Windows
+would otherwise carry neither, and Kudu refuses to start a WebJob script it cannot execute.
 
     python -m scripts.package_appservice --output dist/azbrief-appservice.zip
 """
@@ -41,7 +41,6 @@ _LINUX_PLATFORMS = (
 
 _EXCLUDED_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache"}
 _EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
-_EXCLUDED_FILE_NAMES: set[str] = set()
 _NCRONTAB_RE = re.compile(r"^\S+( \S+){5}$")
 
 _FILE_MODE = 0o644
@@ -67,7 +66,7 @@ def _iter_files(root: Path) -> Iterator[Path]:
         relative_parts = path.relative_to(root).parts
         if any(part in _EXCLUDED_DIR_NAMES for part in relative_parts):
             continue
-        if path.suffix in _EXCLUDED_SUFFIXES or path.name in _EXCLUDED_FILE_NAMES:
+        if path.suffix in _EXCLUDED_SUFFIXES:
             continue
         yield path
 
@@ -173,6 +172,12 @@ def vendor_dependencies(target: Path, python_version: str = DEFAULT_PYTHON_VERSI
         raise RuntimeError(
             f"pip could not vendor the Linux wheels:\n{result.stdout[-1500:]}\n{result.stderr[-1500:]}"
         )
+    # Launchers for the packaging host: of no use on Linux, and different in every build. The
+    # packages record the hash of theirs.
+    shutil.rmtree(target / "bin", ignore_errors=True)
+    for record in target.glob("*.dist-info/RECORD"):
+        lines = record.read_bytes().splitlines(keepends=True)
+        record.write_bytes(b"".join(line for line in lines if not line.startswith(b"../../bin/")))
 
 
 def build_package(

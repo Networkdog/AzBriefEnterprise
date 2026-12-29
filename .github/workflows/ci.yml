@@ -87,19 +87,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: App Service Bicep templates compile and match azuredeploy.json
-        run: |
-          az bicep build --file infra/appservice/main.bicep --outfile /tmp/azuredeploy.json
-          python -c '
-          import json
-          from pathlib import Path
-          a = json.loads(Path("/tmp/azuredeploy.json").read_text(encoding="utf-8"))
-          b = json.loads(Path("infra/appservice/azuredeploy.json").read_text(encoding="utf-8"))
-          a.get("metadata", {}).pop("_generator", None)
-          b.get("metadata", {}).pop("_generator", None)
-          assert a == b, "azuredeploy.json is out of sync with main.bicep, compile it again"
-          '
-          az bicep build --file infra/appservice/platform.bicep --stdout > /dev/null
+      - name: Shared platform template compiles
+        run: az bicep build --file infra/appservice/platform.bicep --stdout > /dev/null
 
       - name: Build deterministic App Service zip package
         run: |

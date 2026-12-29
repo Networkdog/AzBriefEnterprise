@@ -825,14 +825,14 @@ try {
     $prevEap = $ErrorActionPreference
     try {
       $ErrorActionPreference = 'Continue'
-      $dirCode = ((& $curlCmd -sS -o $nullDevice -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $tok" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
+      $dirCode = ((& $curlCmd -s -o $nullDevice -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $tok" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
     } finally { $ErrorActionPreference = $prevEap }
     if ($dirCode -eq '200') { $deployMode = 'kudu_direct'; break }
     if ($peScmIp) {
       $prevEap = $ErrorActionPreference
       try {
         $ErrorActionPreference = 'Continue'
-        $resCode = ((& $curlCmd -sS -o $nullDevice -w '%{http_code}' --connect-timeout 4 --max-time 15 --resolve "$LogicAppName.scm.azurewebsites.net:443:$peScmIp" -H "Authorization: Bearer $tok" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
+        $resCode = ((& $curlCmd -s -o $nullDevice -w '%{http_code}' --connect-timeout 4 --max-time 15 --resolve "$LogicAppName.scm.azurewebsites.net:443:$peScmIp" -H "Authorization: Bearer $tok" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
       } finally { $ErrorActionPreference = $prevEap }
       if ($resCode -eq '200') { $deployMode = 'kudu_resolve'; $useResolve = $true; break }
     }
@@ -851,7 +851,7 @@ try {
         $prevEap = $ErrorActionPreference
         try {
           $ErrorActionPreference = 'Continue'
-          $candIp = ((& $curlCmd -4 -fsS --connect-timeout 4 --max-time 8 $ipSvc 2>$null) -join '').Trim()
+          $candIp = ((& $curlCmd -4 -fs --connect-timeout 4 --max-time 8 $ipSvc 2>$null) -join '').Trim()
         } finally { $ErrorActionPreference = $prevEap }
         if ($candIp -match '^\d{1,3}(\.\d{1,3}){3}$' -and $seenCaller.Add($candIp)) {
           $callerIps.Add($candIp)
@@ -892,7 +892,7 @@ try {
         $prevEap = $ErrorActionPreference
         try {
           $ErrorActionPreference = 'Continue'
-          $chkCode = ((& $curlCmd -4 -sS -o $nullDevice -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $t" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
+          $chkCode = ((& $curlCmd -4 -s -o $nullDevice -w '%{http_code}' --connect-timeout 5 --max-time 15 -H "Authorization: Bearer $t" "https://$LogicAppName.scm.azurewebsites.net/api/deployments" 2>$null) -join '').Trim()
         } finally { $ErrorActionPreference = $prevEap }
         if ($chkCode -eq '200') { $scmReady = $true; break }
         Start-Sleep -Seconds 6
@@ -906,7 +906,7 @@ try {
     $uploadedCode = ''
     for ($upAttempt = 1; $upAttempt -le 5; $upAttempt++) {
       $t = (Invoke-Az account get-access-token --resource https://management.azure.com --query accessToken -o tsv).Trim()
-      $cArgs = @('-4', '-sS', '-o', $nullDevice, '-w', '%{http_code}', '--connect-timeout', '15', '--max-time', '300')
+      $cArgs = @('-4', '-s', '-o', $nullDevice, '-w', '%{http_code}', '--connect-timeout', '15', '--max-time', '300')
       if ($useResolve) { $cArgs += @('--resolve', "$LogicAppName.scm.azurewebsites.net:443:$peScmIp") }
       $cArgs += @(
         '-X', 'POST',
@@ -932,7 +932,7 @@ try {
       for ($dp = 1; $dp -le 45; $dp++) {
         Start-Sleep -Seconds 4
         $t = (Invoke-Az account get-access-token --resource https://management.azure.com --query accessToken -o tsv).Trim()
-        $dArgs = @('-4', '-fsS', '--connect-timeout', '8', '--max-time', '20')
+        $dArgs = @('-4', '-fs', '--connect-timeout', '8', '--max-time', '20')
         if ($useResolve) { $dArgs += @('--resolve', "$LogicAppName.scm.azurewebsites.net:443:$peScmIp") }
         $dArgs += @('-H', "Authorization: Bearer $t", "https://$LogicAppName.scm.azurewebsites.net/api/deployments/latest")
         $prevEap = $ErrorActionPreference
@@ -954,7 +954,7 @@ try {
 
     # Verify 'send-mail/workflow.json' is physically deployed on wwwroot via Kudu VFS
     $t = (Invoke-Az account get-access-token --resource https://management.azure.com --query accessToken -o tsv).Trim()
-    $vfsArgs = @('-4', '-sS', '-o', $nullDevice, '-w', '%{http_code}', '--connect-timeout', '8', '--max-time', '20')
+    $vfsArgs = @('-4', '-s', '-o', $nullDevice, '-w', '%{http_code}', '--connect-timeout', '8', '--max-time', '20')
     if ($useResolve) { $vfsArgs += @('--resolve', "$LogicAppName.scm.azurewebsites.net:443:$peScmIp") }
     $vfsArgs += @('-H', "Authorization: Bearer $t", "https://$LogicAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/send-mail/workflow.json")
     $prevEap = $ErrorActionPreference

@@ -80,10 +80,11 @@ Blob 컨테이너 azbrief        entries/ (해설서)  state/ (체크포인트, 
 - **요청은 상태를 남기지 않습니다**(`store=false`). 환경 정보가 담긴 대화가 Foundry 프로젝트에 쌓이지 않습니다.
 - **reviewer**는 두 가지 일만 합니다. 해야 할 일에 명령이 있으면 문서로 확인되는지 검증하고, 확인되지 않으면
   명령을 싣지 않습니다. 구독자의 역할에 업데이트가 얼마나 중요한지도 평가합니다.
-- **검사는 또 다른 모델의 의견이 아니라 코드입니다.** 출처에 없는 숫자, 날짜, 링크, 리소스 이름이 있으면
-  초안을 한 번 돌려보내고, 그래도 근거가 없으면 제거합니다.
+- **검사는 또 다른 모델의 의견이 아니라 코드입니다.** 영향받는 리소스 묶음이 비었거나 일부만 담고 있으면 조사
+  결과를 한 번 돌려보냅니다. 출처에 없는 숫자, 날짜, 링크, 리소스 이름이 있으면 초안을 한 번 돌려보내고, 그래도
+  근거가 없으면 제거합니다.
 
-업데이트 하나에 약 1분, 입력 토큰 3만~16만 개를 쓰며 그중 상당 부분은 캐시됩니다.
+업데이트 하나에 보통 1~2분, 입력 토큰 3만~20만 개를 쓰며 그중 상당 부분은 캐시됩니다.
 
 ## 대규모 환경
 
@@ -103,7 +104,7 @@ Blob 컨테이너 azbrief        entries/ (해설서)  state/ (체크포인트, 
 ## 빠른 시작
 
 Python 3.10 이상, Azure CLI, Microsoft Foundry 프로젝트와 분당 10만 토큰 이상의 `gpt-6-luna` 배포가 필요합니다.
-계정에는 Foundry 계정의 **Foundry User**와 조사할 구독의 **Reader** 역할이 있어야 합니다.
+계정에는 Foundry 프로젝트의 **Foundry User**와 조사할 구독의 **Reader** 역할이 있어야 합니다.
 
 ```powershell
 git clone https://github.com/Networkdog/AzBriefEnterprise.git
@@ -142,13 +143,13 @@ python -m scripts.preview_web          # http://127.0.0.1:8765/archive, /admin
 [`infra/appservice/Deploy-AppService.ps1`](infra/appservice/Deploy-AppService.ps1)과
 [`deploy-appservice.sh`](infra/appservice/deploy-appservice.sh)는 설정 파일 하나를 읽어 Bicep 템플릿과
 패키지를 배포하고, Foundry 프로젝트와 모델 배포가 없으면 함께 만듭니다. 여러 번 실행해도 안전합니다. 배포자는
-**Contributor**면 됩니다. 스크립트는 따로 요청하지 않는 한 역할을 할당하지 않습니다.
+**Contributor**면 됩니다. 필요한 역할은 권한 관리자가 실행할 명령으로 출력하고, 요청할 때만 스크립트가 직접 할당합니다.
 
 ```powershell
 az login
 Copy-Item infra/appservice/deploy.config.example.json infra/appservice/deploy.config.json
 # 아래 표를 보고 deploy.config.json 수정
-./infra/appservice/Deploy-AppService.ps1 -WhatIfPreview      # 변경 사항만 확인
+./infra/appservice/Deploy-AppService.ps1 -WhatIfPreview      # 변경 사항만 확인(리소스 그룹이 없으면 만듦)
 ./infra/appservice/Deploy-AppService.ps1
 ```
 
@@ -163,12 +164,13 @@ Foundry **계정**은 미리 있어야 합니다. Foundry의 나머지 구성은
 만들어지는 리소스는 Linux 웹 앱(`PYTHON|3.12`, HTTPS 전용, FTPS와 기본 인증 게시 차단), 사용자 할당 관리 ID,
 패키지에 포함된 WebJob, 선택 사항인 Private Endpoint입니다. 비밀을 쓸 때만 전용 Key Vault를 만듭니다.
 
-배포가 끝나면 [권한](#권한)을 할당하고 앱을 다시 시작한 뒤, `/admin`에서 **Run diagnostics**를 선택합니다. 모든
-연결을 확인하고 에이전트를 게시합니다.
+스크립트는 새 버전이 실제로 시작했는지 확인한 뒤에만 성공이라고 알립니다. 그다음 [권한](#권한)을 할당하고 앱을 다시
+시작한 뒤, `/admin`에서 **Run diagnostics**를 선택합니다. 모든 연결을 확인하고 에이전트를 게시합니다.
 
 **GitHub Actions.** [`deploy-appservice.yml`](.github/workflows/deploy-appservice.yml)은 `main`에 푸시할 때마다
-OIDC로 테스트, 패키징, 배포를 수행합니다. 코드만 갱신합니다. 처음 한 번
-[`scripts/setup_github_actions.ps1`](scripts/setup_github_actions.ps1) `-ApplyGitHubVariables`로 준비합니다.
+테스트와 패키징을 거친 뒤 OIDC로 로그인해 코드만 배포합니다. [배포 준비](.github/workflows/README.md)에 따라
+구독과 기존 웹 앱을 한 번 지정합니다. 수동으로 배포할 때는 **Actions → Deploy to App Service → Run workflow**에서
+`main`을 선택합니다.
 
 **개발용 기반.** [`scripts/provision_appservice_platform.ps1`](scripts/provision_appservice_platform.ps1)은 고객의
 플랫폼팀이 갖고 있을 VNet, Plan, 사설 Storage Account, Private Endpoint를 만들고 알맞은 `deploy.config.json`을
@@ -181,7 +183,7 @@ OIDC로 테스트, 패키징, 배포를 수행합니다. 코드만 갱신합니�
 | 역할 | 범위 | 용도 |
 |---|---|---|
 | **Reader** | 조사할 구독 또는 상위 관리 그룹 | Resource Graph와 ARM 조회. 이 ID가 읽을 수 있는 리소스만 해설에 나옵니다 |
-| **Foundry User**(이전 이름 Azure AI User) | Foundry 계정 | 에이전트 게시와 호출 |
+| **Foundry User**(이전 이름 Azure AI User) | Foundry 프로젝트. 계정에 주면 다른 앱의 프로젝트까지 열립니다 | 에이전트 게시와 호출 |
 | **Storage Blob Data Contributor** | 컨테이너 `azbrief` | Archive, 체크포인트, Admin 설정 |
 | **Mail.Send**(Microsoft Graph 애플리케이션 권한) | 테넌트, 보내는 사서함으로 제한 가능 | Logic App 없이 직접 메일을 보낼 때 |
 | **Key Vault Secrets User** | 전용 Key Vault | Key Vault 참조를 쓸 때만 |
@@ -194,22 +196,26 @@ OIDC로 테스트, 패키징, 배포를 수행합니다. 코드만 갱신합니�
 | 설정(`deploy.config.json`) | 효과 |
 |---|---|
 | `vnetIntegrationSubnetId` | 아웃바운드 VNet 통합. Storage, Key Vault, Foundry의 Private Endpoint에 연결할 때 씁니다 |
-| `vnetRouteAllEnabled` | `true`면 인터넷 트래픽도 VNet으로 보냅니다 |
+| `vnetRouteAllEnabled` | `true`(기본값)면 인터넷 트래픽도 VNet과 방화벽을 거칩니다. `false`면 App Service에서 바로 나가며, KT에서는 쓸 수 없습니다 |
 | `webAppPublicNetworkAccess`, `allowedIpCidrs` | 인바운드 접근을 차단하거나, 지정한 주소에만 엽니다 |
 | `privateEndpointSubnetId`, `enableWebAppPrivateEndpoint` | 사이트의 인바운드 Private Endpoint |
 
 앱은 Azure Resource Manager, Resource Graph, Foundry, Blob Storage, Microsoft Entra ID,
 `www.microsoft.com`(피드), `learn.microsoft.com`, 그리고 공지가 링크하는 호스트에 연결합니다. 이름, 포트, DNS
-영역은 [NETWORK_REQUIREMENTS.md](infra/NETWORK_REQUIREMENTS.md)에 있습니다.
+영역은 [NETWORK_REQUIREMENTS.md](infra/NETWORK_REQUIREMENTS.md)에 있습니다. 첫 실행 전에 방화벽에서 허용하십시오.
+응답하지 않는 사이트는 진단이 모두 알려 줍니다.
 
 ## 운영
 
 **일정.** `scheduleCronExpression`(기본값 `0 2 * * *`, UTC)은 보호된 일정입니다. 매일 실행할 시각은
 **Admin → Schedules**에서 추가합니다. WebJob은 5분마다 시작해 시간이 된 일정만 선점합니다. 임대(lease)로 보호하므로
-실행이 겹쳐도 같은 다이제스트를 두 번 만들지 않습니다.
+실행이 겹쳐도 같은 다이제스트를 두 번 만들지 않습니다. 앱이 내려가 있어 놓친 시각은 앱이 돌아오면 바로 실행하고,
+실행하는 도중에 앱이 다시 시작되어 끊기면 20분 안에 처음부터 다시 실행합니다(최대 두 번).
 
-**실행.** 체크포인트 이후의 업데이트를 골라 한 번에 `MAX_CONCURRENT_ANALYSES`개씩 해설하고, 해설서마다 Archive에
-저장한 뒤 게시 주차와 수신자별로 다이제스트를 하나씩 보냅니다. 마지막으로 체크포인트를 옮깁니다.
+**실행.** 체크포인트 이후에 공지된 업데이트를 골라 한 번에 `MAX_CONCURRENT_ANALYSES`개씩 해설하고, 해설서마다
+Archive에 저장한 뒤 게시 주차와 수신자별로 다이제스트를 하나씩 보냅니다. 마지막으로 체크포인트를 옮깁니다. 첫 실행은
+직전 24시간부터 시작합니다. preview가 정식 출시로 바뀌거나 지원 종료일이 미뤄져 공지 내용이 달라지면 그날의 새
+소식으로 다시 다룹니다.
 
 | 상태 | 의미 |
 |---|---|
@@ -220,7 +226,8 @@ OIDC로 테스트, 패키징, 배포를 수행합니다. 코드만 갱신합니�
 - 업데이트 하나만 실패하면 다이제스트에 공지 링크와 함께 표시합니다. 세 번 연속 실패하면 실행을 멈추고, 다음 실행에서
   그 업데이트를 다시 처리합니다.
 - 해설서를 Archive에 저장하지 못하면 메일을 보내지 않고 체크포인트도 옮기지 않습니다.
-- 체크포인트는 빠짐없이 처리한 구간까지만 움직이고 뒤로 가지 않습니다.
+- 체크포인트는 빠짐없이 처리한 구간까지만 움직이고 뒤로 가지 않습니다. 피드에는 최근 공지 200건만 있으므로, 오래
+  멈췄다가 다시 시작하면 그보다 앞선 공지는 공지 API에서 가져옵니다.
 - `RUN_TIME_BUDGET_S`(11시간)를 넘기면 플랫폼이 프로세스를 중단하기 전에 나머지를 다음 실행으로 미룹니다.
 
 **메일.** `MAIL_ENABLED=true`면 관리 ID로 Microsoft Graph에서 보냅니다. `MAIL_LOGIC_APP_URL`이 있으면 공용
@@ -253,7 +260,7 @@ Logic App을 거칩니다. Office 365 Outlook 방식을 포함한 릴레이는 [
 | Microsoft Foundry | 에이전트 3개가 이 버전과 같은지 확인하고(없거나 다르면 게시), 짧은 모델 응답을 받아 봅니다 |
 | Azure 환경 | 읽을 수 있는 구독 수와 보이는 리소스 수 |
 | Storage, Key Vault | 읽기, 쓰기, 목록 권한과 참조하는 모든 비밀 |
-| 메일, 네트워크 | Logic App 트리거 또는 `Mail.Send`, Azure Updates 피드 |
+| 메일, 네트워크 | Logic App 트리거 또는 `Mail.Send`, Azure Updates 피드와 앱이 여는 모든 공개 사이트 |
 
 **Configuration status**가 정상이면 설정값이 있다는 뜻일 뿐입니다. 실제로 동작하는지는 진단으로 확인하고, 실행이 실패한
 이유는 **Manual runs → View → Issues**에서 확인하십시오.
@@ -291,7 +298,8 @@ Archive에는 모두가 함께 보는 해설서만 저장합니다. 구독자별
 ## 설정
 
 프로세스를 시작하는 데 필요한 설정은 `AZURE_TENANT_ID` 하나이고, 해설서를 쓰려면 `FOUNDRY_PROJECT_ENDPOINT`가 더
-필요합니다. App Service에서는 템플릿이 모두 설정합니다.
+필요합니다. App Service에서는 템플릿이 필요한 값을 설정합니다. 그 밖의 설정은 `deploy.config.json`의 `appSettings`에
+넣으십시오. 배포할 때마다 앱 설정을 모두 새로 쓰므로 Portal에서 바꾼 값은 사라집니다.
 
 <details>
 <summary>전체 설정</summary>
@@ -321,7 +329,7 @@ Archive에는 모두가 함께 보는 해설서만 저장합니다. 구독자별
 | `ADMIN_ALLOWED_PRINCIPALS`, `ARCHIVE_ALLOWED_PRINCIPALS` | 허용할 UPN, 개체 ID, (Archive는) 그룹 ID | |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `ADMIN_PASSWORD` | 내장 로그인. 비밀번호는 Key Vault 참조로도 넣을 수 있습니다 | `admin` |
 | `AUTH_SESSION_HOURS` | 내장 로그인 세션의 유지 시간 | `8` |
-| `API_KEY` | `/api/analyze`의 키 | |
+| `API_KEY` | `/api/analyze`의 키. 없으면 이 API를 쓸 수 없습니다. Key Vault 참조로 넣는 편이 좋습니다 | |
 | `MAIL_ENABLED` | 로그 대신 메일로 보냅니다 | `false` |
 | `EMAIL_SENDER_ADDRESS`, `EMAIL_RECIPIENT_ADDRESS` | 보내는 사서함과 기본 수신자 | |
 | `MAIL_LOGIC_APP_URL`, `MAIL_LOGIC_APP_AUDIENCE` | 공용 Logic App 릴레이 | |
@@ -340,16 +348,18 @@ Content-Type: application/json
 {"update_url": "https://azure.microsoft.com/updates?id=568586", "send_email": false}
 ```
 
-해설서를 Archive에 저장한 뒤 응답합니다.
+`API_KEY`를 설정해야 쓸 수 있습니다. 키가 없어도 Admin 콘솔에 로그인하면 같은 분석을 실행할 수 있습니다. 해설서를
+Archive에 저장한 뒤 응답합니다.
 
 ```json
-{"status": "completed", "update_id": "568586", "headline": "...", "summary": "...",
+{"status": "success", "update_id": "568586", "headline": "...", "summary": "...",
  "is_relevant": true, "relevance": "relevant", "affected_resources_count": 2, "action_count": 1,
  "email_sent": false, "archive_id": "...", "archive_url": "..."}
 ```
 
-분석은 약 1분 걸리며 App Service의 요청 제한 시간 안에 끝납니다. `GET /health`는 프로세스가 준비되었는지 알려 줍니다.
-`/api/admin/*`와 `/api/archive/*`는 화면에서 쓰는 API이고 로그인 세션이 필요합니다.
+분석은 보통 1~2분 걸립니다. App Service는 230초가 지나면 요청을 끊지만 분석은 계속되고, 해설서는 Archive에 남습니다.
+`GET /health`는 프로세스가 준비되었는지 알려 줍니다. `/api/admin/*`와 `/api/archive/*`는 화면에서 쓰는 API이고 로그인
+세션이 필요합니다.
 
 ## 개발
 
@@ -400,11 +410,13 @@ az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azu
 | 증상 | 원인과 해결 |
 |---|---|
 | 모든 해설서가 우리 환경과 관련 없다고 나옵니다 | 관리 ID가 구독을 읽지 못합니다. 진단의 **Azure environment** 항목을 확인하십시오 |
-| Foundry 진단이 403입니다 | Foundry 계정에 **Foundry User**가 없거나, 할당한 지 10분이 지나지 않았습니다 |
+| Foundry 진단이 403입니다 | Foundry 프로젝트에 **Foundry User**가 없거나, 할당한 지 10분이 지나지 않았습니다 |
 | Foundry 진단이 404입니다 | 프로젝트 엔드포인트가 다르거나 `FOUNDRY_MODEL_DEPLOYMENT`에 적은 배포가 없습니다 |
 | 실행이 느리거나 429로 끝납니다 | 모델 배포의 분당 토큰이 부족합니다. 한도보다 큰 요청은 항상 거절되므로 10만 이상이어야 합니다. 그래도 느리면 용량을 늘리거나 `MAX_CONCURRENT_ANALYSES`를 낮춥니다 |
-| 역할이 있는데도 연결하지 못합니다 | Private DNS 영역이 통합 VNet에 연결되지 않았거나 Storage 방화벽이 막고 있습니다. 진단에서 어느 쪽인지 알 수 있습니다 |
+| 역할이 있는데도 연결하지 못합니다 | Private DNS 영역이 통합 VNet에 연결되지 않았거나, Storage 방화벽이 막고 있거나, 네트워크가 공개 사이트를 막고 있습니다. 진단에서 어느 쪽인지 알 수 있습니다 |
+| 사이트가 `403 Ip Forbidden`으로 답합니다 | 응답 헤더 `x-ms-forbidden-ip`의 주소를 `allowedIpCidrs`에 넣고 다시 배포합니다. 프록시를 거치면 IP 확인 사이트에 나오는 주소와 다를 수 있습니다 |
 | `/admin`이 404입니다 | 콘솔이 꺼져 있거나, `entra` 로그인에 클라이언트 ID나 허용 목록이 없습니다 |
+| 로그인이나 `/api/analyze`가 503이고 Key Vault 참조를 읽지 못했다고 나옵니다 | **Key Vault Secrets User**가 없거나, 역할을 할당한 뒤 참조를 새로 고치지 않았습니다. 다시 시작하는 것만으로는 다시 읽지 않습니다: `az rest --method post --url "https://management.azure.com/<웹 앱 리소스 ID>/config/configreferences/appsettings/refresh?api-version=2023-12-01"` |
 | 다이제스트가 시작되지 않습니다 | Always On이 꺼져 있거나, WebJob이 멈췄거나, `WEBSITE_SKIP_RUNNING_KUDUAGENT`가 `false`가 아닙니다 |
 | 메일이 로그에만 남습니다 | `MAIL_ENABLED`가 `false`이거나 보내는 사서함 또는 수신자가 없습니다 |
 | 같은 업데이트를 두 번 처리합니다 | 체크포인트가 움직이기 전에 실행이 멈췄습니다. 업데이트를 건너뛰지 않으려는 동작입니다 |

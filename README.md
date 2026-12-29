@@ -82,10 +82,12 @@ Blob container azbrief       entries/ (articles)  state/ (checkpoint, Admin sett
   Foundry project.
 - **The reviewer** is used only when an action contains a command, which is withheld unless it is
   confirmed against the documentation, and to rate updates for a subscriber's role.
-- **Checks are code, not a second opinion.** A number, date, link, or resource name that does not
+- **Checks are code, not a second opinion.** A research result goes back once when a group of affected
+  resources is empty or covers only part of them. A number, date, link, or resource name that does not
   appear in the sources sends the draft back once; what is still unsupported is removed.
 
-One update takes about one minute and 30,000 to 160,000 input tokens, a large part of it cached.
+One update usually takes one to two minutes and 30,000 to 200,000 input tokens, a large part of it
+cached.
 
 ## Large environments
 
@@ -106,7 +108,7 @@ The design assumes hundreds of subscriptions and more than 100,000 resources.
 ## Quick start
 
 You need Python 3.10 or later, the Azure CLI, a Microsoft Foundry project with a `gpt-6-luna`
-deployment of at least 100,000 tokens per minute, **Foundry User** on the Foundry account, and
+deployment of at least 100,000 tokens per minute, **Foundry User** on the Foundry project, and
 **Reader** on the subscriptions to inspect.
 
 ```powershell
@@ -146,14 +148,14 @@ python -m scripts.preview_web          # http://127.0.0.1:8765/archive and /admi
 [`infra/appservice/Deploy-AppService.ps1`](infra/appservice/Deploy-AppService.ps1) and
 [`deploy-appservice.sh`](infra/appservice/deploy-appservice.sh) read one configuration file and
 deploy everything: the Bicep template, the package, and, if missing, the Foundry project and the
-model deployment. Running them again is safe. The operator needs **Contributor**; the scripts
-assign no roles unless asked to.
+model deployment. Running them again is safe. The operator needs **Contributor**; the scripts print the
+role assignments as commands for an administrator and run them only when asked to.
 
 ```powershell
 az login
 Copy-Item infra/appservice/deploy.config.example.json infra/appservice/deploy.config.json
 # edit deploy.config.json, see below
-./infra/appservice/Deploy-AppService.ps1 -WhatIfPreview      # show the changes only
+./infra/appservice/Deploy-AppService.ps1 -WhatIfPreview      # show the changes (creates a missing resource group)
 ./infra/appservice/Deploy-AppService.ps1
 ```
 
@@ -169,12 +171,14 @@ What is created: a Linux web app (`PYTHON|3.12`, HTTPS only, FTPS and basic publ
 user-assigned managed identity, the triggered WebJob inside the package, optional private endpoints,
 and a dedicated Key Vault only when secrets are used.
 
-After the deployment, assign the [permissions](#permissions), restart the app, open `/admin`, and
-select **Run diagnostics**. It verifies every connection and publishes the agents.
+The scripts report success only after the new version has really started. After that, assign the
+[permissions](#permissions), restart the app, open `/admin`, and select **Run diagnostics**. It
+verifies every connection and publishes the agents.
 
 **GitHub Actions.** [`deploy-appservice.yml`](.github/workflows/deploy-appservice.yml) tests, packages,
-and deploys every push to `main` with OIDC. It updates code only. Set it up once with
-[`scripts/setup_github_actions.ps1`](scripts/setup_github_actions.ps1) `-ApplyGitHubVariables`.
+and deploys every push to `main` with OIDC. It updates code only. Follow the
+[one-time setup](.github/workflows/README.md) to select the subscription and existing web app.
+For a manual deployment, run **Actions → Deploy to App Service → Run workflow** on `main`.
 
 **Development foundation.** [`scripts/provision_appservice_platform.ps1`](scripts/provision_appservice_platform.ps1)
 creates the VNet, plan, private Storage Account, and private endpoints that a customer platform team
@@ -187,7 +191,7 @@ One user-assigned managed identity serves the web app and the WebJob. No other i
 | Role | Scope | Used for |
 |---|---|---|
 | **Reader** | Target subscriptions, or the management group above them | Resource Graph and ARM. Articles describe only what this identity can read |
-| **Foundry User** (formerly Azure AI User) | Foundry account | Publishing and calling the agents |
+| **Foundry User** (formerly Azure AI User) | Foundry project. On the account it would include the projects of other applications | Publishing and calling the agents |
 | **Storage Blob Data Contributor** | Container `azbrief` | Archive, checkpoint, Admin settings |
 | **Mail.Send** (Microsoft Graph application permission) | Tenant, optionally limited to the sender mailbox | Direct mail without a Logic App |
 | **Key Vault Secrets User** | Dedicated vault | Only when Key Vault references are used |
@@ -200,23 +204,28 @@ The person who deploys needs no Foundry data permission, because the app publish
 | Setting (`deploy.config.json`) | Effect |
 |---|---|
 | `vnetIntegrationSubnetId` | Outbound VNet integration to reach private endpoints of Storage, Key Vault, and Foundry |
-| `vnetRouteAllEnabled` | `true` also sends internet traffic through the VNet |
+| `vnetRouteAllEnabled` | `true` (default) also sends internet traffic through the VNet and its firewall. `false` lets it leave directly from App Service, except in KT |
 | `webAppPublicNetworkAccess`, `allowedIpCidrs` | Inbound access: disabled, or enabled for listed addresses only |
 | `privateEndpointSubnetId`, `enableWebAppPrivateEndpoint` | Inbound private endpoint of the site |
 
 The app calls Azure Resource Manager, Resource Graph, Foundry, Blob Storage, Microsoft Entra ID,
 `www.microsoft.com` (feed), `learn.microsoft.com`, and the hosts that announcements link to.
-[NETWORK_REQUIREMENTS.md](infra/NETWORK_REQUIREMENTS.md) lists the names, ports, and DNS zones.
+[NETWORK_REQUIREMENTS.md](infra/NETWORK_REQUIREMENTS.md) lists the names, ports, and DNS zones. Allow
+them on the firewall before the first run; the diagnostics name every site that does not answer.
 
 ## Operation
 
 **Schedule.** `scheduleCronExpression` (default `0 2 * * *`, UTC) is the protected schedule. Further
 daily times are added under **Admin → Schedules**. The WebJob starts every five minutes and only
-claims a due time, protected by a lease, so overlapping starts cannot run the same digest twice.
+claims a due time, protected by a lease, so overlapping starts cannot run the same digest twice. A time
+missed while the app was down is made up as soon as it is back. A run that a restart cut off starts
+again within 20 minutes, twice at most.
 
-**A run.** It selects the updates since the checkpoint, explains `MAX_CONCURRENT_ANALYSES` of them at a
-time, stores each article in the Archive, sends one digest per publication week and recipient, and
-then moves the checkpoint.
+**A run.** It selects the updates announced since the checkpoint, explains `MAX_CONCURRENT_ANALYSES` of
+them at a time, stores each article in the Archive, sends one digest per publication week and
+recipient, and then moves the checkpoint. The first run looks back 24 hours. An announcement whose text
+changes later, for example when a preview becomes generally available or a retirement is postponed,
+counts as news of that day.
 
 | Status | Meaning |
 |---|---|
@@ -227,7 +236,8 @@ then moves the checkpoint.
 - An update that fails on its own is listed in the digest with a link to the announcement. After three
   failures in a row the run stops, and the next run retries those updates.
 - If an article cannot be stored in the Archive, neither the mail nor the checkpoint proceeds.
-- The checkpoint only moves over a complete sequence of processed updates and never backwards.
+- The checkpoint only moves over a complete sequence of processed updates and never backwards. The feed
+  lists the latest 200 announcements; after a longer pause the older ones come from the release API.
 - `RUN_TIME_BUDGET_S` (11 hours) postpones the rest before the platform would interrupt the process.
 
 **Mail.** With `MAIL_ENABLED=true` the app sends through Microsoft Graph with its managed identity, or
@@ -263,7 +273,7 @@ request ID, and a hint:
 | Microsoft Foundry | The three agents match this version (missing or outdated ones are published), and one short model answer |
 | Azure environment | Number of readable subscriptions and visible resources |
 | Storage, Key Vault | Read, write, and list access; every referenced secret |
-| Mail, network | Logic App trigger or `Mail.Send`; the Azure Updates feed |
+| Mail, network | Logic App trigger or `Mail.Send`; the Azure Updates feed and every public site the app reads |
 
 A passed configuration check only means that a setting exists. Use the diagnostics to find out whether
 it works, and **Manual runs → View → Issues** to see why a run failed.
@@ -302,7 +312,9 @@ labels come from the language named in `fallback`, which is Korean unless you se
 ## Configuration
 
 `AZURE_TENANT_ID` is the only setting the process needs to start, and `FOUNDRY_PROJECT_ENDPOINT` the only
-further one to write articles. The template sets all of them on App Service.
+further one to write articles. On App Service the template sets what the app needs. Put further settings
+into `appSettings` of `deploy.config.json`: every deployment replaces all settings of the app, so a value
+changed in the portal is lost.
 
 <details>
 <summary>All settings</summary>
@@ -332,7 +344,7 @@ further one to write articles. The template sets all of them on App Service.
 | `ADMIN_ALLOWED_PRINCIPALS`, `ARCHIVE_ALLOWED_PRINCIPALS` | Allowed UPNs, object IDs, or (Archive) group IDs | |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `ADMIN_PASSWORD` | Built-in sign-in; the password can be a Key Vault reference | `admin` |
 | `AUTH_SESSION_HOURS` | Lifetime of a built-in session | `8` |
-| `API_KEY` | Key for `/api/analyze` | |
+| `API_KEY` | Key for `/api/analyze`, which is disabled without one. Prefer a Key Vault reference | |
 | `MAIL_ENABLED` | Send mail instead of logging it | `false` |
 | `EMAIL_SENDER_ADDRESS`, `EMAIL_RECIPIENT_ADDRESS` | Sender mailbox and default recipient | |
 | `MAIL_LOGIC_APP_URL`, `MAIL_LOGIC_APP_AUDIENCE` | Shared Logic App relay | |
@@ -351,16 +363,18 @@ Content-Type: application/json
 {"update_url": "https://azure.microsoft.com/updates?id=568586", "send_email": false}
 ```
 
-The article is stored in the Archive before the response is sent:
+The endpoint is disabled until `API_KEY` is configured; the Admin console runs the same analysis after a
+sign-in. The article is stored in the Archive before the response is sent:
 
 ```json
-{"status": "completed", "update_id": "568586", "headline": "...", "summary": "...",
+{"status": "success", "update_id": "568586", "headline": "...", "summary": "...",
  "is_relevant": true, "relevance": "relevant", "affected_resources_count": 2, "action_count": 1,
  "email_sent": false, "archive_id": "...", "archive_url": "..."}
 ```
 
-An analysis takes about a minute, which is within the App Service request limit. `GET /health` reports
-whether the process is ready. `/api/admin/*` and `/api/archive/*` serve the pages and require a session.
+An analysis usually takes one to two minutes. App Service closes a request after 230 seconds; the
+analysis continues even then, and its article appears in the Archive. `GET /health` reports whether the
+process is ready. `/api/admin/*` and `/api/archive/*` serve the pages and require a session.
 
 ## Development
 
@@ -414,11 +428,13 @@ an older version can no longer read `state/admin-config.json`.
 | Symptom | Cause and remedy |
 |---|---|
 | Articles say that nothing relates to us | The identity cannot read the subscriptions. Check **Azure environment** in the diagnostics |
-| Foundry checks answer 403 | **Foundry User** is missing on the Foundry account, or the assignment is less than ten minutes old |
+| Foundry checks answer 403 | **Foundry User** is missing on the Foundry project, or the assignment is less than ten minutes old |
 | Foundry checks answer 404 | Wrong project endpoint, or the deployment in `FOUNDRY_MODEL_DEPLOYMENT` does not exist |
 | Runs are slow or end with 429 | The model deployment has too few tokens per minute. It needs at least 100,000, because a request larger than the limit is always rejected. Beyond that, lower `MAX_CONCURRENT_ANALYSES` or raise the capacity |
-| Connections fail although roles are assigned | Private DNS zone not linked to the integrated VNet, or a storage firewall. The diagnostics tell which |
+| Connections fail although roles are assigned | Private DNS zone not linked to the integrated VNet, a storage firewall, or a public site that the network blocks. The diagnostics tell which |
+| The site answers `403 Ip Forbidden` | Add the address in the response header `x-ms-forbidden-ip` to `allowedIpCidrs` and deploy again. Behind a proxy it can differ from the address that IP services report |
 | `/admin` answers 404 | The console is disabled, or `entra` sign-in has no client ID or allow-list |
+| Sign-in or `/api/analyze` answers 503 and names a Key Vault reference | **Key Vault Secrets User** is missing, or the references were not refreshed after the role was assigned. A restart does not read them again: `az rest --method post --url "https://management.azure.com/<web app resource ID>/config/configreferences/appsettings/refresh?api-version=2023-12-01"` |
 | The digest never starts | Always On is off, the WebJob is stopped, or `WEBSITE_SKIP_RUNNING_KUDUAGENT` is not `false` |
 | Mail is only logged | `MAIL_ENABLED` is `false`, or sender and recipients are missing |
 | The same updates are processed twice | A run stopped before the checkpoint moved. This is intended; no update is skipped |

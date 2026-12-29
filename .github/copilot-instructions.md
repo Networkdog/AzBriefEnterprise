@@ -50,8 +50,9 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
 
 ### Pipeline
 
-- The sequence is code. Only research is a loop, and a draft is rewritten at most once. Do not add an agent framework,
-  a second runtime, or an agent that plans or supervises other agents.
+- The sequence is code. Only research is a loop. Its answer is returned once when an impact group is empty or covers
+  only part of the resources (`ResearchSession.review`), and a draft is rewritten at most once. Do not add an agent
+  framework, a second runtime, or an agent that plans or supervises other agents.
 - Checks are code. A model does not judge whether a number, date, link, or resource name is supported; `checks.py`
   compares it with the sources. What survives the rewrite is removed or disclosed, never delivered silently.
 - `src/agent` knows nothing about FastAPI, HTML, mail, or storage of results. `src/services` is data access only.
@@ -80,7 +81,10 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
 
 - The Archive comes first. If an article cannot be stored, neither the mail nor the checkpoint proceeds.
 - The checkpoint covers only a complete sequence of processed updates and never moves backwards. Updates finish out of
-  order, so committing the newest one would skip the gaps.
+  order, so committing the newest one would skip the gaps, and many share their time, so it stays before the first open
+  one. The first scheduled run stores its start before it works. A run that could not read the checkpoint does not move it.
+- A schedule that ran before makes up for a time missed while the app was down. A new one waits for its next time.
+  A run renews its lease; one that a restart cut off starts again after 15 minutes, three times at most.
 - One failed update does not stop the others. Three in a row stop the run, and the next run retries them.
 - Causes go through `RunRecord.add_issue()` or `add_exception_issue()`, which redact and bound them. Recipients appear
   as `recipient #N`.
@@ -97,7 +101,10 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
   `textContent`, never `innerHTML`.
 - One renderer, `src/report_html.py`, produces the article for the Archive and for mail. Mail gets inline styles.
 - `numberOfWorkers` is 1: run records, sessions, and the rate limiter live in process memory.
-- A disabled Admin console or Archive answers 404, and an empty allow-list denies everyone.
+- A disabled Admin console or Archive answers 404, and an empty allow-list denies everyone. `/api/analyze` answers 403
+  until an `API_KEY` is configured, because it can mail a report about the environment to any address.
+- The client address is the last entry of `X-Forwarded-For`, the one App Service adds. The caller can send the others, and
+  counting them let anyone guess passwords without being locked out.
 - Configuration status proves only that a setting exists. Whether it works is the job of **Run diagnostics**, which
   makes the same calls as a run. Extend it whenever a run gets a new dependency.
 
@@ -105,17 +112,31 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
 
 - One deployment path: `infra/appservice/Deploy-AppService.ps1` or its bash twin with `deploy.config.json`. Change both
   scripts together, and compile `main.bicep` to `azuredeploy.json` after every change.
-- Shared resources are referenced, not modified. Roles are assigned only on request; otherwise the script lists them.
+- Shared resources are referenced, not modified. Roles are assigned only on request; otherwise the script prints
+  the commands. It never assigns them through the template, because ARM fails on an assignment that exists.
+- A deployment succeeded when a process started after the upload answers (`started_at` of `/api/health`). The old
+  version answers for another minute while the new one fails, and ARM calls the repair of a broken version a failure.
+- Kudu can restart again minutes after the settings changed. The deployment it was unpacking then never ends, so the
+  scripts send the package again when there is no result.
+- App Service reads a failed Key Vault reference again after a refresh, not after a restart. Bind only a secret that the
+  deployment also writes.
+- An option of a script wins over the file, and an update keeps the admin password of the app. The PowerShell scripts run on
+  5.1 too: ASCII only, and nothing that writes to stderr behind `2>$null`.
+- Customers open their firewall from `infra/NETWORK_REQUIREMENTS.md` and `CUSTOMER_DEPLOY_KO.md`. A new public host
+  belongs in both; a test compares them with the code.
 - KT rules (dedicated resource group, no shared Key Vault, public access off during changes, fixed guide structure) are
   in the [`kt-private-deployment`](skills/kt-private-deployment/SKILL.md) skill.
 
 ## Conventions
 
-- Python 3.10 is the minimum: no `ExceptionGroup`, `TaskGroup`, or `tomllib`. Black with 100 columns, isort with the
-  black profile, type hints everywhere, Google style docstrings.
+- Python 3.10 is the minimum: no `ExceptionGroup`, `TaskGroup`, or `tomllib`. CI lints and tests with 3.11, so newer
+  syntax such as a backslash or a reused quote inside an f-string expression passes locally and fails there.
+- Black with 100 columns, isort with the black profile, type hints everywhere, Google style docstrings.
 - Pydantic models at every boundary with `extra="forbid"`. When validation guarantees a key, use `data["key"]`.
 - `structlog` for logging, `httpx` for HTTP, `html.parser` for HTML (not `lxml`).
-- Settings are fields of `Settings` in `src/config.py`. App settings in the Bicep template must match them.
+- Settings are fields of `Settings` in `src/config.py`. App settings in the Bicep template must match them. The template
+  holds only those that differ from the default in the code; customers put others into `appSettings` of
+  `deploy.config.json`, because a deployment replaces all settings of the app.
 - `requirements.txt` and `pyproject.toml` list the same dependencies. Every one needs a Linux wheel for Python 3.12,
   because App Service does not build anything.
 - Comment only what the code cannot say. Tests cover behaviour, not constants or framework features.
@@ -164,10 +185,16 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 **Evidence**
 
 - When results differ between runs, compare the evidence first. The cause used to be a cut-off query result.
+- An instruction did not keep the researcher from reporting only the Windows apps of a retirement, whose runtime is in
+  another table than that of Linux apps. A note in the query result and a check of its answer did. Run the same update
+  five times in the `enterprise` environment before trusting a change of the research step.
+- The invented environment has to behave like the real service. An escape in a regular expression, a missing table, and
+  an incomplete resource each looked like a mistake of the agent.
 - A tool that reports success with zero results is suspicious. The Learn search API once dropped a field, and a filter
   on it silently removed every document.
-- The announcement feed holds about 200 updates. Older dates come from the local history of
-  `scripts/crawl_azure_updates.py`.
+- The feed keeps the publication date when a preview becomes generally available or a retirement is postponed, and it
+  lists 200 announcements only. Selecting by that date silently dropped such news, and a long pause dropped the oldest
+  ones. `published_date` is therefore the day of the current text, and `get_updates_since()` asks the API for the rest.
 
 **Operation**
 

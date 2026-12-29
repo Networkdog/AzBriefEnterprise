@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "94857849555557134"
+      "templateHash": "631857012942837267"
     }
   },
   "parameters": {
@@ -116,7 +116,10 @@
     },
     "vnetRouteAllEnabled": {
       "type": "bool",
-      "defaultValue": false
+      "defaultValue": true,
+      "metadata": {
+        "description": "Send internet traffic through the VNet as well, where the firewall of the network decides about it."
+      }
     },
     "privateEndpointSubnetId": {
       "type": "string",
@@ -157,12 +160,8 @@
       "type": "bool",
       "defaultValue": false,
       "metadata": {
-        "description": "Excluded by default (false) so Contributor operators never trigger Microsoft.Authorization/*/write."
+        "description": "Only for a first deployment of this template without the scripts, which assign roles with the CLI: ARM rejects an assignment that exists already."
       }
-    },
-    "resourceScopedDataPlaneRbac": {
-      "type": "bool",
-      "defaultValue": true
     },
     "provisionStorageResources": {
       "type": "bool",
@@ -196,14 +195,6 @@
     },
     "adminPassword": {
       "type": "securestring",
-      "defaultValue": ""
-    },
-    "apiKey": {
-      "type": "securestring",
-      "defaultValue": ""
-    },
-    "apiKeySecretName": {
-      "type": "string",
       "defaultValue": ""
     },
     "entraTenantId": {
@@ -240,41 +231,16 @@
         "description": "Model deployment of the Foundry account used by the Prompt Agents this app publishes."
       }
     },
-    "maxConcurrentAnalyses": {
-      "type": "int",
-      "defaultValue": 3,
-      "minValue": 1,
-      "metadata": {
-        "description": "Updates analyzed at the same time. Lower it when the model deployment has few tokens per minute."
-      }
-    },
-    "organizationProfile": {
-      "type": "string",
-      "defaultValue": "",
-      "maxLength": 4000,
-      "metadata": {
-        "description": "What the organization runs on Azure, used to explain what an update means here. Editable in the Admin console."
-      }
-    },
     "scheduleCronExpression": {
       "type": "string",
       "defaultValue": "0 2 * * *"
     },
-    "adminConfigurationSource": {
-      "type": "string",
-      "defaultValue": "managed"
-    },
-    "automaticRunTimesUtc": {
-      "type": "string",
-      "defaultValue": "[[]"
-    },
-    "runTimeBudgetSeconds": {
-      "type": "int",
-      "defaultValue": 39600
-    },
-    "webJobIdleTimeoutSeconds": {
-      "type": "int",
-      "defaultValue": 7200
+    "appSettings": {
+      "type": "secureObject",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Further app settings by name, for example { \"MAX_CONCURRENT_ANALYSES\": \"2\" }. They win over the ones below. A deployment replaces all settings of the app, so a value changed in the portal is lost."
+      }
     },
     "enableMail": {
       "type": "bool",
@@ -289,14 +255,6 @@
       "defaultValue": ""
     },
     "mailLogicAppSecretName": {
-      "type": "string",
-      "defaultValue": ""
-    },
-    "mailLogicAppAudience": {
-      "type": "string",
-      "defaultValue": ""
-    },
-    "subscribers": {
       "type": "string",
       "defaultValue": ""
     },
@@ -325,7 +283,7 @@
     "createPlan": "[empty(parameters('existingAppServicePlanId'))]",
     "createManagedIdentity": "[empty(parameters('existingManagedIdentityId'))]",
     "createStorage": "[empty(parameters('existingStorageAccountId'))]",
-    "needsKeyVault": "[contains(createArray(parameters('useKeyVaultSecret'), not(empty(parameters('existingKeyVaultId'))), not(empty(parameters('dedicatedKeyVaultName'))), not(empty(parameters('adminPassword'))), not(empty(parameters('apiKey'))), and(equals(parameters('authProvider'), 'entra'), or(not(empty(parameters('entraClientId'))), not(empty(parameters('entraClientSecret'))))), and(parameters('enableMail'), not(empty(parameters('mailLogicAppSecretName'))))), true())]",
+    "needsKeyVault": "[contains(createArray(parameters('useKeyVaultSecret'), not(empty(parameters('existingKeyVaultId'))), not(empty(parameters('dedicatedKeyVaultName'))), not(empty(parameters('adminPassword'))), and(equals(parameters('authProvider'), 'entra'), or(not(empty(parameters('entraClientId'))), not(empty(parameters('entraClientSecret'))))), and(parameters('enableMail'), not(empty(parameters('mailLogicAppSecretName'))))), true())]",
     "createKeyVault": "[and(variables('needsKeyVault'), empty(parameters('existingKeyVaultId')))]",
     "hasKeyVault": "[or(variables('createKeyVault'), not(empty(parameters('existingKeyVaultId'))))]",
     "defaultIdentityName": "[take(if(startsWith(toLower(parameters('webAppName')), 'app-'), format('umi-{0}', substring(parameters('webAppName'), 4)), if(startsWith(toLower(parameters('webAppName')), 'as-'), format('umi-{0}', substring(parameters('webAppName'), 3)), format('umi-{0}', parameters('webAppName')))), 128)]",
@@ -347,7 +305,6 @@
     "namespace": "[take(if(empty(variables('rawNamespace')), 'azbrief', variables('rawNamespace')), 44)]",
     "containerName": "[if(not(empty(parameters('storageNamespaceOverride'))), format('{0}-artifacts', variables('namespace')), parameters('blobContainerName'))]",
     "adminSecretName": "[format('{0}-admin-password', parameters('webAppName'))]",
-    "effectiveApiKeySecretName": "[if(not(empty(parameters('apiKeySecretName'))), parameters('apiKeySecretName'), format('{0}-api-key', parameters('webAppName')))]",
     "entraSecretName": "[format('{0}-entra-client-secret', parameters('webAppName'))]",
     "generatedStorageName": "[take(format('st{0}{1}', take(variables('cleanAlphaNum'), 10), variables('uniqueSuffix')), 24)]",
     "defaultDedicatedKvName": "[take(format('kv-{0}-{1}', take(variables('cleanAlphaNum'), 13), take(variables('uniqueSuffix'), 6)), 24)]",
@@ -372,16 +329,15 @@
     "entraUiEnabled": "[and(and(equals(parameters('authProvider'), 'entra'), not(empty(parameters('entraClientId')))), not(empty(parameters('operatorObjectIds'))))]",
     "browserUiEnabled": "[or(equals(parameters('authProvider'), 'password'), variables('entraUiEnabled'))]",
     "bindKvPassword": "[and(and(equals(parameters('authProvider'), 'password'), variables('hasKeyVault')), or(parameters('useKeyVaultSecret'), not(empty(parameters('adminPassword')))))]",
-    "bindKvApiKey": "[and(variables('hasKeyVault'), or(parameters('useKeyVaultSecret'), not(empty(parameters('apiKey')))))]",
     "bindKvMailRelay": "[and(and(parameters('enableMail'), variables('hasKeyVault')), not(empty(parameters('mailLogicAppSecretName'))))]",
-    "keyVaultReferences": {
-      "API_KEY": "[if(variables('bindKvApiKey'), format('@Microsoft.KeyVault(SecretUri={0}secrets/{1})', variables('vaultUri'), variables('effectiveApiKeySecretName')), '')]",
+    "secretSettings": {
       "ADMIN_PASSWORD": "[if(variables('bindKvPassword'), format('@Microsoft.KeyVault(SecretUri={0}secrets/{1})', variables('vaultUri'), variables('adminSecretName')), '')]",
       "MAIL_LOGIC_APP_URL": "[if(variables('bindKvMailRelay'), format('@Microsoft.KeyVault(SecretUri={0}secrets/{1})', variables('vaultUri'), parameters('mailLogicAppSecretName')), '')]",
       "MICROSOFT_PROVIDER_AUTHENTICATION_SECRET": "[if(and(and(equals(parameters('authProvider'), 'entra'), variables('hasKeyVault')), not(empty(parameters('entraClientId')))), format('@Microsoft.KeyVault(SecretUri={0}secrets/{1})', variables('vaultUri'), variables('entraSecretName')), '')]"
     },
-    "passwordAuthSettings": "[if(equals(parameters('authProvider'), 'password'), createArray(createObject('name', 'ADMIN_USERNAME', 'value', parameters('adminUsername')), createObject('name', 'ADMIN_PASSWORD_HASH', 'value', parameters('adminPasswordHash')), createObject('name', 'ADMIN_PASSWORD', 'value', variables('keyVaultReferences').ADMIN_PASSWORD)), createArray())]",
-    "entraAuthSettings": "[if(equals(parameters('authProvider'), 'entra'), concat(createArray(createObject('name', 'ADMIN_ALLOWED_PRINCIPALS', 'value', parameters('operatorObjectIds')), createObject('name', 'ARCHIVE_ALLOWED_PRINCIPALS', 'value', parameters('operatorObjectIds'))), if(and(variables('hasKeyVault'), not(empty(parameters('entraClientId')))), createArray(createObject('name', 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET', 'value', variables('keyVaultReferences').MICROSOFT_PROVIDER_AUTHENTICATION_SECRET)), createArray())), createArray())]",
+    "keyVaultReferences": "[toObject(filter(items(union(variables('secretSettings'), parameters('appSettings'))), lambda('setting', startsWith(string(lambdaVariables('setting').value), '@Microsoft.KeyVault('))), lambda('setting', lambdaVariables('setting').key), lambda('setting', lambdaVariables('setting').value))]",
+    "passwordAuthSettings": "[if(equals(parameters('authProvider'), 'password'), createArray(createObject('name', 'ADMIN_USERNAME', 'value', parameters('adminUsername')), createObject('name', 'ADMIN_PASSWORD_HASH', 'value', parameters('adminPasswordHash')), createObject('name', 'ADMIN_PASSWORD', 'value', variables('secretSettings').ADMIN_PASSWORD)), createArray())]",
+    "entraAuthSettings": "[if(equals(parameters('authProvider'), 'entra'), concat(createArray(createObject('name', 'ADMIN_ALLOWED_PRINCIPALS', 'value', parameters('operatorObjectIds')), createObject('name', 'ARCHIVE_ALLOWED_PRINCIPALS', 'value', parameters('operatorObjectIds'))), if(and(variables('hasKeyVault'), not(empty(parameters('entraClientId')))), createArray(createObject('name', 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET', 'value', variables('secretSettings').MICROSOFT_PROVIDER_AUTHENTICATION_SECRET)), createArray())), createArray())]",
     "restrictInboundIps": "[or(equals(parameters('webAppPublicNetworkAccess'), 'Disabled'), not(empty(parameters('allowedIpCidrs'))))]",
     "webAppResourceTags": "[if(contains(parameters('tags'), 'Name'), union(parameters('tags'), createObject('Name', parameters('webAppName'))), parameters('tags'))]",
     "hasPeSubnet": "[not(empty(variables('effectivePeSubnetId')))]",
@@ -391,7 +347,7 @@
     "sharedStoragePeRgName": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), variables('storageRgName'))]",
     "sharedKvPeRgName": "[if(not(empty(parameters('privateEndpointResourceGroup'))), parameters('privateEndpointResourceGroup'), variables('kvRgName'))]",
     "shouldRunStorageSetup": "[or(or(variables('createStorage'), parameters('assignDataPlaneRbac')), parameters('provisionStorageResources'))]",
-    "hasKeyVaultSecretPayload": "[or(or(not(empty(parameters('adminPassword'))), not(empty(parameters('apiKey')))), not(empty(parameters('entraClientSecret'))))]",
+    "hasKeyVaultSecretPayload": "[or(not(empty(parameters('adminPassword'))), not(empty(parameters('entraClientSecret'))))]",
     "shouldRunKeyVaultSetup": "[and(variables('hasKeyVault'), or(or(variables('createKeyVault'), parameters('assignDataPlaneRbac')), variables('hasKeyVaultSecretPayload')))]"
   },
   "resources": [
@@ -504,7 +460,7 @@
           "scmIpSecurityRestrictionsDefaultAction": "[if(variables('restrictInboundIps'), 'Deny', 'Allow')]",
           "scmIpSecurityRestrictionsUseMain": false,
           "healthCheckPath": "/api/health",
-          "appSettings": "[concat(createArray(createObject('name', 'WEBSITES_PORT', 'value', '8000'), createObject('name', 'SCM_DO_BUILD_DURING_DEPLOYMENT', 'value', if(parameters('useOryxBuild'), '1', '0')), createObject('name', 'ENABLE_ORYX_BUILD', 'value', if(parameters('useOryxBuild'), 'true', 'false')), createObject('name', 'WEBSITE_SKIP_RUNNING_KUDUAGENT', 'value', 'false'), createObject('name', 'WEBJOBS_IDLE_TIMEOUT', 'value', string(parameters('webJobIdleTimeoutSeconds'))), createObject('name', 'PYTHONUNBUFFERED', 'value', '1'), createObject('name', 'AZURE_TENANT_ID', 'value', if(not(empty(parameters('entraTenantId'))), parameters('entraTenantId'), tenant().tenantId)), createObject('name', 'AZURE_CLIENT_ID', 'value', if(variables('createManagedIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)), createObject('name', 'AZBRIEF_MANAGED_IDENTITY_CLIENT_ID', 'value', if(variables('createManagedIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)), createObject('name', 'AZBRIEF_MANAGED_IDENTITY_RESOURCE_ID', 'value', variables('effectiveIdentityId')), createObject('name', 'AZBRIEF_KEY_VAULT_REFERENCES', 'value', string(variables('keyVaultReferences'))), createObject('name', 'AZBRIEF_SUBSCRIPTION_IDS', 'value', parameters('targetSubscriptionIds')), createObject('name', 'FOUNDRY_PROJECT_ENDPOINT', 'value', parameters('foundryEndpoint')), createObject('name', 'FOUNDRY_MODEL_DEPLOYMENT', 'value', parameters('foundryModelDeployment')), createObject('name', 'MAX_CONCURRENT_ANALYSES', 'value', string(parameters('maxConcurrentAnalyses'))), createObject('name', 'ORGANIZATION_PROFILE', 'value', parameters('organizationProfile')), createObject('name', 'SCHEDULE_CRON_EXPRESSION', 'value', parameters('scheduleCronExpression')), createObject('name', 'SCHEDULE_DISPATCH_ENABLED', 'value', 'true'), createObject('name', 'ADMIN_CONFIGURATION_SOURCE', 'value', parameters('adminConfigurationSource')), createObject('name', 'AUTOMATIC_RUN_TIMES_UTC', 'value', parameters('automaticRunTimesUtc')), createObject('name', 'RUN_TIME_BUDGET_S', 'value', string(parameters('runTimeBudgetSeconds'))), createObject('name', 'CHECKPOINT_BLOB_URL', 'value', format('{0}/{1}/state/checkpoint.json', variables('blobEndpoint'), variables('containerName'))), createObject('name', 'ADMIN_CONFIG_BLOB_URL', 'value', if(equals(parameters('adminConfigurationSource'), 'environment'), '', format('{0}/{1}/state/admin-config.json', variables('blobEndpoint'), variables('containerName')))), createObject('name', 'ARCHIVE_BLOB_CONTAINER_URL', 'value', format('{0}/{1}', variables('blobEndpoint'), variables('containerName'))), createObject('name', 'ARCHIVE_BASE_URL', 'value', variables('webAppUrl')), createObject('name', 'ARCHIVE_UI_ENABLED', 'value', string(variables('browserUiEnabled'))), createObject('name', 'ADMIN_UI_ENABLED', 'value', string(variables('browserUiEnabled'))), createObject('name', 'AUTH_PROVIDER', 'value', parameters('authProvider')), createObject('name', 'MAIL_ENABLED', 'value', string(parameters('enableMail'))), createObject('name', 'MAIL_LOGIC_APP_URL', 'value', variables('keyVaultReferences').MAIL_LOGIC_APP_URL), createObject('name', 'MAIL_LOGIC_APP_AUDIENCE', 'value', parameters('mailLogicAppAudience')), createObject('name', 'EMAIL_SENDER_ADDRESS', 'value', parameters('emailSenderAddress')), createObject('name', 'EMAIL_RECIPIENT_ADDRESS', 'value', parameters('emailRecipientAddress')), createObject('name', 'SUBSCRIBERS', 'value', parameters('subscribers')), createObject('name', 'API_KEY', 'value', variables('keyVaultReferences').API_KEY), createObject('name', 'LOG_LEVEL', 'value', 'INFO'), createObject('name', 'LOG_FILE_ENABLED', 'value', 'false'), createObject('name', 'TRUST_PROXY_HEADERS', 'value', 'true'), createObject('name', 'OTEL_ENABLED', 'value', 'false')), variables('passwordAuthSettings'), variables('entraAuthSettings'))]"
+          "appSettings": "[map(items(union(toObject(concat(createArray(createObject('name', 'WEBSITES_PORT', 'value', '8000'), createObject('name', 'SCM_DO_BUILD_DURING_DEPLOYMENT', 'value', if(parameters('useOryxBuild'), '1', '0')), createObject('name', 'ENABLE_ORYX_BUILD', 'value', if(parameters('useOryxBuild'), 'true', 'false')), createObject('name', 'WEBSITE_SKIP_RUNNING_KUDUAGENT', 'value', 'false'), createObject('name', 'WEBJOBS_IDLE_TIMEOUT', 'value', '7200'), createObject('name', 'PYTHONUNBUFFERED', 'value', '1'), createObject('name', 'AZURE_TENANT_ID', 'value', if(not(empty(parameters('entraTenantId'))), parameters('entraTenantId'), tenant().tenantId)), createObject('name', 'AZURE_CLIENT_ID', 'value', if(variables('createManagedIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)), createObject('name', 'AZBRIEF_MANAGED_IDENTITY_CLIENT_ID', 'value', if(variables('createManagedIdentity'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').clientId, reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').clientId)), createObject('name', 'AZBRIEF_MANAGED_IDENTITY_RESOURCE_ID', 'value', variables('effectiveIdentityId')), createObject('name', 'AZBRIEF_KEY_VAULT_REFERENCES', 'value', string(variables('keyVaultReferences'))), createObject('name', 'AZBRIEF_SUBSCRIPTION_IDS', 'value', parameters('targetSubscriptionIds')), createObject('name', 'FOUNDRY_PROJECT_ENDPOINT', 'value', parameters('foundryEndpoint')), createObject('name', 'FOUNDRY_MODEL_DEPLOYMENT', 'value', parameters('foundryModelDeployment')), createObject('name', 'SCHEDULE_CRON_EXPRESSION', 'value', parameters('scheduleCronExpression')), createObject('name', 'SCHEDULE_DISPATCH_ENABLED', 'value', 'true'), createObject('name', 'CHECKPOINT_BLOB_URL', 'value', format('{0}/{1}/state/checkpoint.json', variables('blobEndpoint'), variables('containerName'))), createObject('name', 'ADMIN_CONFIG_BLOB_URL', 'value', format('{0}/{1}/state/admin-config.json', variables('blobEndpoint'), variables('containerName'))), createObject('name', 'ARCHIVE_BLOB_CONTAINER_URL', 'value', format('{0}/{1}', variables('blobEndpoint'), variables('containerName'))), createObject('name', 'ARCHIVE_BASE_URL', 'value', variables('webAppUrl')), createObject('name', 'ARCHIVE_UI_ENABLED', 'value', string(variables('browserUiEnabled'))), createObject('name', 'ADMIN_UI_ENABLED', 'value', string(variables('browserUiEnabled'))), createObject('name', 'AUTH_PROVIDER', 'value', parameters('authProvider')), createObject('name', 'MAIL_ENABLED', 'value', string(parameters('enableMail'))), createObject('name', 'MAIL_LOGIC_APP_URL', 'value', variables('secretSettings').MAIL_LOGIC_APP_URL), createObject('name', 'EMAIL_SENDER_ADDRESS', 'value', parameters('emailSenderAddress')), createObject('name', 'EMAIL_RECIPIENT_ADDRESS', 'value', parameters('emailRecipientAddress')), createObject('name', 'LOG_FILE_ENABLED', 'value', 'false'), createObject('name', 'TRUST_PROXY_HEADERS', 'value', 'true')), variables('passwordAuthSettings'), variables('entraAuthSettings')), lambda('setting', lambdaVariables('setting').name), lambda('setting', lambdaVariables('setting').value)), parameters('appSettings'))), lambda('setting', createObject('name', lambdaVariables('setting').key, 'value', lambdaVariables('setting').value)))]"
         }
       },
       "dependsOn": [
@@ -1402,9 +1358,6 @@
           "principalId": "[if(variables('createManagedIdentity'), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').principalId), createObject('value', reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').principalId))]",
           "assignRbac": {
             "value": "[parameters('assignDataPlaneRbac')]"
-          },
-          "resourceScopedRbac": {
-            "value": "[parameters('resourceScopedDataPlaneRbac')]"
           }
         },
         "template": {
@@ -1567,12 +1520,6 @@
           "storeSecret": {
             "value": "[and(equals(parameters('authProvider'), 'password'), not(empty(parameters('adminPassword'))))]"
           },
-          "apiKeySecretName": {
-            "value": "[variables('effectiveApiKeySecretName')]"
-          },
-          "apiKey": {
-            "value": "[parameters('apiKey')]"
-          },
           "entraClientSecretName": {
             "value": "[variables('entraSecretName')]"
           },
@@ -1582,9 +1529,6 @@
           "principalId": "[if(variables('createManagedIdentity'), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('effectiveIdentityName')), '2023-01-31').principalId), createObject('value', reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('miSubId'), variables('miRgName')), 'Microsoft.ManagedIdentity/userAssignedIdentities', variables('existingMiName')), '2023-01-31').principalId))]",
           "assignRbac": {
             "value": "[parameters('assignDataPlaneRbac')]"
-          },
-          "secretScopedRbac": {
-            "value": "[parameters('resourceScopedDataPlaneRbac')]"
           }
         },
         "template": {
@@ -1594,7 +1538,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "14671370848630522932"
+              "templateHash": "1772928277845207669"
             }
           },
           "parameters": {
@@ -1612,14 +1556,6 @@
               "type": "bool",
               "defaultValue": false
             },
-            "apiKeySecretName": {
-              "type": "string",
-              "defaultValue": ""
-            },
-            "apiKey": {
-              "type": "securestring",
-              "defaultValue": ""
-            },
             "entraClientSecretName": {
               "type": "string",
               "defaultValue": ""
@@ -1634,10 +1570,6 @@
             "assignRbac": {
               "type": "bool",
               "defaultValue": false
-            },
-            "secretScopedRbac": {
-              "type": "bool",
-              "defaultValue": true
             }
           },
           "variables": {
@@ -1655,16 +1587,6 @@
               }
             },
             {
-              "condition": "[and(not(empty(parameters('apiKeySecretName'))), not(empty(parameters('apiKey'))))]",
-              "type": "Microsoft.KeyVault/vaults/secrets",
-              "apiVersion": "2023-07-01",
-              "name": "[format('{0}/{1}', parameters('keyVaultName'), parameters('apiKeySecretName'))]",
-              "properties": {
-                "value": "[parameters('apiKey')]",
-                "contentType": "text/plain"
-              }
-            },
-            {
               "condition": "[and(not(empty(parameters('entraClientSecretName'))), not(empty(parameters('entraClientSecret'))))]",
               "type": "Microsoft.KeyVault/vaults/secrets",
               "apiVersion": "2023-07-01",
@@ -1675,22 +1597,7 @@
               }
             },
             {
-              "condition": "[and(and(parameters('assignRbac'), parameters('storeSecret')), parameters('secretScopedRbac'))]",
-              "type": "Microsoft.Authorization/roleAssignments",
-              "apiVersion": "2022-04-01",
-              "scope": "[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), parameters('secretName'))]",
-              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), parameters('secretName'), parameters('principalId'), variables('keyVaultSecretsUserRoleId'))]",
-              "properties": {
-                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRoleId'))]",
-                "principalId": "[parameters('principalId')]",
-                "principalType": "ServicePrincipal"
-              },
-              "dependsOn": [
-                "[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), parameters('secretName'))]"
-              ]
-            },
-            {
-              "condition": "[and(parameters('assignRbac'), or(not(parameters('secretScopedRbac')), not(parameters('storeSecret'))))]",
+              "condition": "[parameters('assignRbac')]",
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
@@ -1776,10 +1683,6 @@
     "keyVaultEntryName": {
       "type": "string",
       "value": "[variables('adminSecretName')]"
-    },
-    "apiKeySecretName": {
-      "type": "string",
-      "value": "[variables('effectiveApiKeySecretName')]"
     },
     "mailLogicAppSecretName": {
       "type": "string",

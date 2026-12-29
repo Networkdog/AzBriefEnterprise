@@ -57,7 +57,8 @@ param allowedIpCidrs array = []
 param useOryxBuild bool = false
 param enablePrivateNetworking bool = true
 param vnetIntegrationSubnetId string = ''
-param vnetRouteAllEnabled bool = false
+@description('Send internet traffic through the VNet as well, where the firewall of the network decides about it.')
+param vnetRouteAllEnabled bool = true
 param privateEndpointSubnetId string = ''
 param privateEndpointResourceGroup string = ''
 param enableWebAppPrivateEndpoint bool = true
@@ -69,9 +70,8 @@ param sitesPrivateDnsZoneId string = ''
 param blobPrivateDnsZoneId string = ''
 param vaultPrivateDnsZoneId string = ''
 
-@description('Excluded by default (false) so Contributor operators never trigger Microsoft.Authorization/*/write.')
+@description('Only for a first deployment of this template without the scripts, which assign roles with the CLI: ARM rejects an assignment that exists already.')
 param assignDataPlaneRbac bool = false
-param resourceScopedDataPlaneRbac bool = true
 
 @description('False by default: AzBrief lazily auto-creates its isolated Blob container via Managed Identity at runtime.')
 param provisionStorageResources bool = false
@@ -91,10 +91,6 @@ param adminPasswordHash string = 'pbkdf2_sha256:600000:0505ade079a8a3dabbe87ed58
 @secure()
 param adminPassword string = ''
 
-@secure()
-param apiKey string = ''
-param apiKeySecretName string = ''
-
 param entraTenantId string = tenant().tenantId
 param entraClientId string = ''
 @secure()
@@ -106,25 +102,15 @@ param targetSubscriptionIds string = ''
 param foundryEndpoint string = ''
 @description('Model deployment of the Foundry account used by the Prompt Agents this app publishes.')
 param foundryModelDeployment string = 'gpt-6-luna'
-@minValue(1)
-@description('Updates analyzed at the same time. Lower it when the model deployment has few tokens per minute.')
-param maxConcurrentAnalyses int = 3
-@maxLength(4000)
-@description('What the organization runs on Azure, used to explain what an update means here. Editable in the Admin console.')
-param organizationProfile string = ''
-
 param scheduleCronExpression string = '0 2 * * *'
-param adminConfigurationSource string = 'managed'
-param automaticRunTimesUtc string = '[]'
-param runTimeBudgetSeconds int = 39600
-param webJobIdleTimeoutSeconds int = 7200
+@description('Further app settings by name, for example { "MAX_CONCURRENT_ANALYSES": "2" }. They win over the ones below. A deployment replaces all settings of the app, so a value changed in the portal is lost.')
+@secure()
+param appSettings object = {}
 
 param enableMail bool = false
 param emailSenderAddress string = ''
 param emailRecipientAddress string = ''
 param mailLogicAppSecretName string = ''
-param mailLogicAppAudience string = ''
-param subscribers string = ''
 
 param tags object = {
   Application: 'azbrief'
@@ -141,7 +127,6 @@ var needsKeyVault = contains(
     !empty(existingKeyVaultId)
     !empty(dedicatedKeyVaultName)
     !empty(adminPassword)
-    !empty(apiKey)
     authProvider == 'entra' && (!empty(entraClientId) || !empty(entraClientSecret))
     enableMail && !empty(mailLogicAppSecretName)
   ],
@@ -179,7 +164,6 @@ var namespace = take(empty(rawNamespace) ? 'azbrief' : rawNamespace, 44)
 var containerName = !empty(storageNamespaceOverride) ? '${namespace}-artifacts' : blobContainerName
 
 var adminSecretName = '${webAppName}-admin-password'
-var effectiveApiKeySecretName = !empty(apiKeySecretName) ? apiKeySecretName : '${webAppName}-api-key'
 var entraSecretName = '${webAppName}-entra-client-secret'
 
 var generatedStorageName = take('st${take(cleanAlphaNum, 10)}${uniqueSuffix}', 24)
@@ -284,16 +268,22 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = if (createKeyVault) {
 var entraUiEnabled = authProvider == 'entra' && !empty(entraClientId) && !empty(operatorObjectIds)
 var browserUiEnabled = authProvider == 'password' || entraUiEnabled
 var bindKvPassword = authProvider == 'password' && hasKeyVault && (useKeyVaultSecret || !empty(adminPassword))
-var bindKvApiKey = hasKeyVault && (useKeyVaultSecret || !empty(apiKey))
 var bindKvMailRelay = enableMail && hasKeyVault && !empty(mailLogicAppSecretName)
 
-// App Service는 참조를 해석한 뒤 환경 변수에 값만 남기므로 진단에는 참조 경로만 별도로 전달합니다.
-var keyVaultReferences = {
-  API_KEY: bindKvApiKey ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${effectiveApiKeySecretName})' : ''
+var secretSettings = {
   ADMIN_PASSWORD: bindKvPassword ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${adminSecretName})' : ''
   MAIL_LOGIC_APP_URL: bindKvMailRelay ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${mailLogicAppSecretName})' : ''
   MICROSOFT_PROVIDER_AUTHENTICATION_SECRET: authProvider == 'entra' && hasKeyVault && !empty(entraClientId) ? '@Microsoft.KeyVault(SecretUri=${vaultUri}secrets/${entraSecretName})' : ''
 }
+// App Service는 참조를 해석한 뒤 환경 변수에 값만 남기므로 진단에는 참조 경로만 별도로 전달합니다.
+var keyVaultReferences = toObject(
+  filter(
+    items(union(secretSettings, appSettings)),
+    setting => startsWith(string(setting.value), '@Microsoft.KeyVault(')
+  ),
+  setting => setting.key,
+  setting => setting.value
+)
 
 var baseAppSettings = [
   { name: 'WEBSITES_PORT', value: '8000' }
@@ -301,7 +291,7 @@ var baseAppSettings = [
   { name: 'ENABLE_ORYX_BUILD', value: useOryxBuild ? 'true' : 'false' }
   // Linux App Service runs the triggered WebJob (azbrief-digest-dispatcher) only when Kudu agent is enabled.
   { name: 'WEBSITE_SKIP_RUNNING_KUDUAGENT', value: 'false' }
-  { name: 'WEBJOBS_IDLE_TIMEOUT', value: string(webJobIdleTimeoutSeconds) }
+  { name: 'WEBJOBS_IDLE_TIMEOUT', value: '7200' }
   { name: 'PYTHONUNBUFFERED', value: '1' }
   { name: 'AZURE_TENANT_ID', value: !empty(entraTenantId) ? entraTenantId : tenant().tenantId }
   { name: 'AZURE_CLIENT_ID', value: effectiveIdentityClientId }
@@ -311,50 +301,28 @@ var baseAppSettings = [
   { name: 'AZBRIEF_SUBSCRIPTION_IDS', value: targetSubscriptionIds }
   { name: 'FOUNDRY_PROJECT_ENDPOINT', value: foundryEndpoint }
   { name: 'FOUNDRY_MODEL_DEPLOYMENT', value: foundryModelDeployment }
-  { name: 'MAX_CONCURRENT_ANALYSES', value: string(maxConcurrentAnalyses) }
-  { name: 'ORGANIZATION_PROFILE', value: organizationProfile }
   { name: 'SCHEDULE_CRON_EXPRESSION', value: scheduleCronExpression }
   { name: 'SCHEDULE_DISPATCH_ENABLED', value: 'true' }
-  { name: 'ADMIN_CONFIGURATION_SOURCE', value: adminConfigurationSource }
-  { name: 'AUTOMATIC_RUN_TIMES_UTC', value: automaticRunTimesUtc }
-  { name: 'RUN_TIME_BUDGET_S', value: string(runTimeBudgetSeconds) }
   { name: 'CHECKPOINT_BLOB_URL', value: '${blobEndpoint}/${containerName}/state/checkpoint.json' }
-  {
-    name: 'ADMIN_CONFIG_BLOB_URL'
-    value: adminConfigurationSource == 'environment' ? '' : '${blobEndpoint}/${containerName}/state/admin-config.json'
-  }
+  { name: 'ADMIN_CONFIG_BLOB_URL', value: '${blobEndpoint}/${containerName}/state/admin-config.json' }
   { name: 'ARCHIVE_BLOB_CONTAINER_URL', value: '${blobEndpoint}/${containerName}' }
   { name: 'ARCHIVE_BASE_URL', value: webAppUrl }
   { name: 'ARCHIVE_UI_ENABLED', value: string(browserUiEnabled) }
   { name: 'ADMIN_UI_ENABLED', value: string(browserUiEnabled) }
   { name: 'AUTH_PROVIDER', value: authProvider }
   { name: 'MAIL_ENABLED', value: string(enableMail) }
-  {
-    name: 'MAIL_LOGIC_APP_URL'
-    value: keyVaultReferences.MAIL_LOGIC_APP_URL
-  }
-  { name: 'MAIL_LOGIC_APP_AUDIENCE', value: mailLogicAppAudience }
+  { name: 'MAIL_LOGIC_APP_URL', value: secretSettings.MAIL_LOGIC_APP_URL }
   { name: 'EMAIL_SENDER_ADDRESS', value: emailSenderAddress }
   { name: 'EMAIL_RECIPIENT_ADDRESS', value: emailRecipientAddress }
-  { name: 'SUBSCRIBERS', value: subscribers }
-  {
-    name: 'API_KEY'
-    value: keyVaultReferences.API_KEY
-  }
-  { name: 'LOG_LEVEL', value: 'INFO' }
   { name: 'LOG_FILE_ENABLED', value: 'false' }
   { name: 'TRUST_PROXY_HEADERS', value: 'true' }
-  { name: 'OTEL_ENABLED', value: 'false' }
 ]
 
 var passwordAuthSettings = authProvider == 'password'
   ? [
       { name: 'ADMIN_USERNAME', value: adminUsername }
       { name: 'ADMIN_PASSWORD_HASH', value: adminPasswordHash }
-      {
-        name: 'ADMIN_PASSWORD'
-        value: keyVaultReferences.ADMIN_PASSWORD
-      }
+      { name: 'ADMIN_PASSWORD', value: secretSettings.ADMIN_PASSWORD }
     ]
   : []
 
@@ -368,12 +336,18 @@ var entraAuthSettings = authProvider == 'entra'
         ? [
             {
               name: 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET'
-              value: keyVaultReferences.MICROSOFT_PROVIDER_AUTHENTICATION_SECRET
+              value: secretSettings.MICROSOFT_PROVIDER_AUTHENTICATION_SECRET
             }
           ]
         : []
     )
   : []
+
+var defaultAppSettings = toObject(
+  concat(baseAppSettings, passwordAuthSettings, entraAuthSettings),
+  setting => setting.name,
+  setting => setting.value
+)
 
 var restrictInboundIps = webAppPublicNetworkAccess == 'Disabled' || !empty(allowedIpCidrs)
 var inboundIpRules = [
@@ -423,7 +397,10 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
       scmIpSecurityRestrictionsDefaultAction: restrictInboundIps ? 'Deny' : 'Allow'
       scmIpSecurityRestrictionsUseMain: false
       healthCheckPath: '/api/health'
-      appSettings: concat(baseAppSettings, passwordAuthSettings, entraAuthSettings)
+      appSettings: map(items(union(defaultAppSettings, appSettings)), setting => {
+        name: setting.key
+        value: setting.value
+      })
     }
   }
 }
@@ -554,7 +531,7 @@ module sharedKvPrivateEndpoint './shared-private-endpoints.bicep' = if (shouldCr
 }
 
 var shouldRunStorageSetup = createStorage || assignDataPlaneRbac || provisionStorageResources
-var hasKeyVaultSecretPayload = !empty(adminPassword) || !empty(apiKey) || !empty(entraClientSecret)
+var hasKeyVaultSecretPayload = !empty(adminPassword) || !empty(entraClientSecret)
 var shouldRunKeyVaultSetup = hasKeyVault && (createKeyVault || assignDataPlaneRbac || hasKeyVaultSecretPayload)
 
 module storageSetup './storage-setup.bicep' = if (shouldRunStorageSetup) {
@@ -565,7 +542,6 @@ module storageSetup './storage-setup.bicep' = if (shouldRunStorageSetup) {
     containerName: containerName
     principalId: effectiveIdentityPrincipalId
     assignRbac: assignDataPlaneRbac
-    resourceScopedRbac: resourceScopedDataPlaneRbac
   }
 }
 
@@ -577,13 +553,10 @@ module keyVaultSetup './keyvault-setup.bicep' = if (shouldRunKeyVaultSetup) {
     secretName: adminSecretName
     adminPassword: adminPassword
     storeSecret: authProvider == 'password' && !empty(adminPassword)
-    apiKeySecretName: effectiveApiKeySecretName
-    apiKey: apiKey
     entraClientSecretName: entraSecretName
     entraClientSecret: entraClientSecret
     principalId: effectiveIdentityPrincipalId
     assignRbac: assignDataPlaneRbac
-    secretScopedRbac: resourceScopedDataPlaneRbac
   }
 }
 
@@ -602,7 +575,6 @@ output storageContainerName string = containerName
 output keyVaultId string = createKeyVault ? keyVault!.id : existingKeyVaultId
 output keyVaultName string = effectiveKeyVaultName
 output keyVaultEntryName string = adminSecretName
-output apiKeySecretName string = effectiveApiKeySecretName
 output mailLogicAppSecretName string = mailLogicAppSecretName
 output webAppPublicNetworkAccess string = webAppPublicNetworkAccess
 output webAppPrivateEndpointId string = shouldCreateWebAppPe ? sharedPrivateEndpoints!.outputs.webAppPrivateEndpointId : ''

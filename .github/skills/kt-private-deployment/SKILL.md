@@ -26,9 +26,10 @@ description: 'Deploy AzBrief to the KT Azure environment and build the customer 
 ## Rules
 
 1. The deploying person has **Contributor** only. The script creates and attaches the identity and **assigns no roles**; it
-   lists them for the administrator.
+   prints the commands for the administrator.
 2. **Never use the shared Key Vault** `kv-az01-stg-cloudwiz-msp`. The default needs none: password hash in the app
-   settings, mail through Microsoft Graph. If a secret is needed, a vault is created in the app's resource group.
+   settings, mail through Microsoft Graph. If a secret is needed, a vault is created in the app's resource group. The
+   references then need a refresh after the role was assigned; the script prints the command.
 3. Azure Policy: **public network access is `Disabled` during every configuration change** of an App Service and restored
    to selected networks afterwards, with the KT outbound addresses `211.47.20.25/32` and `211.47.20.26/32`. The script
    does this; do the same for changes by hand.
@@ -37,6 +38,14 @@ description: 'Deploy AzBrief to the KT Azure environment and build the customer 
    creates it.
 6. No VMs, no containers, no databases, no direct writes of the deploying person to the storage account.
 7. Existing private endpoints and DNS links of the shared Foundry account belong to KT. Do not recreate them.
+8. Internet traffic leaves through the VNet and the Hub Firewall. `vnetRouteAllEnabled` is always `true` here, and a
+   deployment without an integration subnet stops. KT opens its firewall from the list in `CUSTOMER_DEPLOY_KO.md`, so a
+   new host of the app belongs there and in `NETWORK_REQUIREMENTS.md`; a test compares both with the code.
+9. **Foundry User** belongs on the project. On the account it would open the projects of other applications.
+10. The model deployment carries the name of the app (`azbrief-gpt-6-luna`), so that nobody else spends its tokens.
+11. A script reports success only when a process started after the upload answers on `/api/health` (`started_at`), or, if
+    the site cannot be opened from there, when ARM confirms the start (`deploymentStatus`). HTTP 200 alone proves
+    nothing: the old version answers for another minute while the new one fails.
 
 ## Build and check the kit
 
@@ -61,9 +70,13 @@ Ask for the result of **Run diagnostics** first. It calls every service with the
 | Foundry 403 | **Foundry User** is missing, or was assigned less than ten minutes ago |
 | Foundry: host not found, connection failed | `privatelink.services.ai.azure.com` does not resolve in the integrated VNet |
 | Model answer: warning about tokens per minute | Capacity below 100. Long updates fail with 429 however often they are retried |
+| The script ends with `NOT verified` | It could neither ask ARM nor open the site. Open `/api/health` from the KT network |
+| `403 Ip Forbidden` from the site or Kudu | App Service names the address it refused in the header `x-ms-forbidden-ip`. Behind a proxy it differs from what IP services report. The scripts open it for the upload only; add it to `allowedIpCidrs` for the browser |
 | 0 subscriptions readable | **Reader** is missing for the app's identity. It used to belong to the Hosted Agent |
 | Storage: permission mismatch | **Storage Blob Data Contributor** is missing |
+| Sign-in answers 503 and names a Key Vault reference | **Key Vault Secrets User** is missing, or the references were not refreshed. A restart does not read them again |
 | Storage: access denied, firewall | No blob private endpoint, or its DNS zone is not linked |
 | Mail: `Mail.Send` missing | An administrator has to grant the Graph application permission |
+| Public sites: no answer from … | The Hub Firewall has no rule for the sites named there |
 
 Everything passed but a run failed: **Manual runs → View → Issues** shows stage, status, and request ID.

@@ -81,7 +81,7 @@ jobs:
     needs: package
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write
@@ -234,18 +234,7 @@ jobs:
           DEPLOYMENTS_URL="https://management.azure.com${SITE_ID}/deployments?api-version=2023-12-01"
           PREV_ID="$(az rest --method get --url "$DEPLOYMENTS_URL" --query "value[0].properties.id" -o tsv 2>/dev/null | tr -d '\r' || true)"
 
-          if ! az webapp deploy \
-            --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$AZURE_WEBAPP_NAME" \
-            --src-path dist/azbrief-appservice.zip \
-            --type zip \
-            --clean true \
-            --restart true \
-            --async true \
-            --track-status false \
-            --only-show-errors >/dev/null; then
-            echo "==> Retrying zip upload once after 10s..."
-            sleep 10
+          upload() {
             az webapp deploy \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_WEBAPP_NAME" \
@@ -256,15 +245,22 @@ jobs:
               --async true \
               --track-status false \
               --only-show-errors >/dev/null
+          }
+          if ! upload; then
+            echo "==> Retrying zip upload once after 10s..."
+            sleep 10
+            upload
           fi
 
           echo "==> Polling ARM deployment status (previous id: ${PREV_ID:-none})..."
           DEPLOY_OK="false"
           DEPLOY_ID=""
-          for _ in $(seq 1 60); do
+          for check in $(seq 1 90); do
             sleep 10
-            LATEST_JSON="$(az rest --method get --url "$DEPLOYMENTS_URL" --query "value[0].properties.{id:id,status:status}" -o json 2>/dev/null || echo '{}')"
-            read -r STATE CUR_ID < <(python3 -c '
+            # The temporary access rules can restart Kudu, which never finishes the package it was unpacking then.
+            case "$check" in 30|60) echo "==> No result yet; uploading the package again..."; upload || true ;; esac
+            LATEST_JSON="$(az rest --method get --url "$DEPLOYMENTS_URL" --query "value[0].properties.{id:id,status:status,start:start_time}" -o json 2>/dev/null || echo '{}')"
+            read -r STATE CUR_ID DEPLOY_START < <(python3 -c '
           import json, sys
           prev_id = sys.argv[1]
           latest = json.loads(sys.argv[2]) if sys.argv[2].strip() else {}
@@ -273,7 +269,7 @@ jobs:
           if not cur_id or (prev_id and cur_id == prev_id):
               print("pending", "none")
           elif status == 4:
-              print("succeeded", cur_id)
+              print("succeeded", cur_id, latest.get("start"))
           elif status == 3:
               print("failed", cur_id)
           else:
@@ -299,11 +295,20 @@ jobs:
           HEALTH_OK="false"
           HEALTH_STATUS="unknown"
           for _ in $(seq 1 30); do
-            STATUS="$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 15 "https://${HOST}/health" || true)"
-            if [ "$STATUS" = "200" ]; then
+            curl -s -o /tmp/health.json --max-time 15 "https://${HOST}/health" || true
+            # The previous version goes on answering until the new one is up, or has failed for a while.
+            read -r IS_NEW HEALTH_STATUS < <(python3 -c '
+          import json, sys
+          try:
+              health = json.load(open("/tmp/health.json", encoding="utf-8"))
+          except (OSError, ValueError):
+              health = {}
+          is_new = str(health.get("started_at", ""))[:19] > sys.argv[1][:19]
+          print("yes" if is_new else "no", health.get("status", "unknown"))
+          ' "$DEPLOY_START")
+            if [ "$IS_NEW" = "yes" ]; then
               cat /tmp/health.json
               echo ""
-              HEALTH_STATUS="$(python3 -c 'import json; print(json.load(open("/tmp/health.json", encoding="utf-8")).get("status", "unknown"))' 2>/dev/null || echo "unknown")"
               if [ "$HEALTH_STATUS" != "healthy" ]; then
                 echo "::warning::App is reachable but /health reported status='${HEALTH_STATUS}'."
               fi
@@ -313,7 +318,7 @@ jobs:
             sleep 10
           done
           if [ "$HEALTH_OK" != "true" ]; then
-            echo "::error::https://${HOST}/health did not return 200."
+            echo "::error::The new version does not answer on https://${HOST}/health. Inspect: az webapp log tail -g ${AZURE_RESOURCE_GROUP} -n ${AZURE_WEBAPP_NAME}"
             exit 1
           fi
 

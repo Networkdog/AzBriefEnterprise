@@ -2,6 +2,9 @@
 # KT Shared Multi-Tool Email Relay ('logic-az01-stg-cloudwiz-msp-sendbot-01') Bash Deployment Script.
 set -euo pipefail
 
+# The bash 3.2 of macOS has no lowercase expansion.
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY_HELPER=""
 for cand in python3 python; do
@@ -135,19 +138,19 @@ TENANT_ID="$(az account show --query tenantId -o tsv | tr -d '\r')"
 KT_TENANT_ID="e6c9ec09-8430-4a99-bf15-242bc089b409"
 KT_STG_CLOUDWIZ_SUB_ID="85917d52-02ad-493b-a2f7-d6180b0750aa"
 ALLOW_IP_RULES=0
-if [ "${CURRENT_SUB,,}" = "$KT_STG_CLOUDWIZ_SUB_ID" ] || [ "${TENANT_ID,,}" != "$KT_TENANT_ID" ]; then
+if [ "$(lower "$CURRENT_SUB")" = "$KT_STG_CLOUDWIZ_SUB_ID" ] || [ "$(lower "$TENANT_ID")" != "$KT_TENANT_ID" ]; then
   ALLOW_IP_RULES=1
 fi
 
-if [[ "${RESOURCE_GROUP,,}" =~ -(network|ai)-[0-9]+$ ]]; then
+if [[ "$(lower "$RESOURCE_GROUP")" =~ -(network|ai)-[0-9]+$ ]]; then
   echo "[ERROR] Shared Mail Logic App must be placed in 'rg-az01-og084902-stg-cloudwiz-msp-common-01' (got '$RESOURCE_GROUP')." >&2
   exit 1
 fi
-if [[ "${STORAGE_ACCOUNT,,}" == *"/staz01stgcloudwizmsp01" ]]; then
+if [[ "$(lower "$STORAGE_ACCOUNT")" == *"/staz01stgcloudwizmsp01" ]]; then
   echo "[ERROR] staz01stgcloudwizmsp01 is reserved for general app data; use Logic App runtime storage 'staz01stgcloudwizmsprt01'." >&2
   exit 1
 fi
-if [ -n "$KEY_VAULT" ] && { [[ "${KEY_VAULT,,}" =~ (^|/)kv-az01-stg-cloudwiz-msp$ ]] || [[ "${KEY_VAULT,,}" =~ /resourcegroups/[^/]*-(common|network|ai)-[0-9]+/providers/microsoft\.keyvault/vaults/ ]]; }; then
+if [ -n "$KEY_VAULT" ] && { [[ "$(lower "$KEY_VAULT")" =~ (^|/)kv-az01-stg-cloudwiz-msp$ ]] || [[ "$(lower "$KEY_VAULT")" =~ /resourcegroups/[^/]*-(common|network|ai)-[0-9]+/providers/microsoft\.keyvault/vaults/ ]]; }; then
   echo "[ERROR] Shared hosting Key Vault ('kv-az01-stg-cloudwiz-msp') must NOT be used. Specify a dedicated Key Vault ARM ID or leave keyVault empty." >&2
   exit 1
 fi
@@ -163,7 +166,7 @@ if [ "$RG_EXISTS" != "true" ] && [ "$WHAT_IF_ONLY" -eq 0 ]; then
 fi
 
 IS_WORKFLOW_STANDARD="true"
-if [ -n "$EXISTING_PLAN_ID" ] && [ "$EXPLICIT_EX_PLAN" -eq 0 ] && [[ "${EXISTING_PLAN_ID,,}" != "/subscriptions/${CURRENT_SUB,,}/"* ]]; then
+if [ -n "$EXISTING_PLAN_ID" ] && [ "$EXPLICIT_EX_PLAN" -eq 0 ] && [[ "$(lower "$EXISTING_PLAN_ID")" != "/subscriptions/$(lower "$CURRENT_SUB")/"* ]]; then
   EXISTING_PLAN_ID=""
 fi
 if [ -n "$EXISTING_PLAN_ID" ]; then
@@ -193,7 +196,7 @@ except Exception: print("")' || true)"
       fi
       EXISTING_PLAN_ID=""
     else
-      [ "${PLAN_TIER,,}" != "workflowstandard" ] && IS_WORKFLOW_STANDARD="false"
+      [ "$(lower "$PLAN_TIER")" != "workflowstandard" ] && IS_WORKFLOW_STANDARD="false"
     fi
   else
     EXISTING_PLAN_ID=""
