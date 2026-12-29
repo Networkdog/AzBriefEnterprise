@@ -26,7 +26,10 @@ logger = get_logger()
 
 # 분당 토큰 한도(429)는 최대 1분 안에 풀리므로 그만큼 기다릴 수 있게 재시도한다.
 MAX_REQUEST_RETRIES = 10
+MAX_PUBLISH_ATTEMPTS = 4
+CORRECTION_ROUNDS = 4
 ToolCaller = Callable[[str, str], Awaitable[str]]
+AnswerReview = Callable[[str], Awaitable[str]]
 
 
 class FoundryAgentError(RuntimeError):
@@ -91,18 +94,27 @@ class FoundryAgents:
         Returns:
             The version to call and the parts that had to be published anew.
         """
-        from azure.core.exceptions import ResourceNotFoundError
+        from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
         project = self._open()
         name = agent_name(role)
         expected = agent_definition(role, self._settings.foundry_model_deployment)
-        try:
-            latest = project.agents.get(name).versions.latest
-            changed = differences(expected, latest.definition.as_dict())
-        except ResourceNotFoundError:
-            changed = differences(expected, None)
-        if changed:
-            latest = project.agents.create_version(name, body={"definition": expected})
+        for attempt in range(1, MAX_PUBLISH_ATTEMPTS + 1):
+            try:
+                latest = project.agents.get(name).versions.latest
+                changed = differences(expected, latest.definition.as_dict())
+            except ResourceNotFoundError:
+                changed = differences(expected, None)
+            if not changed:
+                break
+            try:
+                latest = project.agents.create_version(name, body={"definition": expected})
+            except HttpResponseError as exc:
+                # 웹 앱과 WebJob이 함께 게시하면 한쪽이 거절된다. 먼저 게시된 버전을 다시 비교한다.
+                if exc.status_code not in (409, 412) or attempt == MAX_PUBLISH_ATTEMPTS:
+                    raise
+                time.sleep(attempt)
+                continue
             logger.info(
                 "foundry_agent_published",
                 role=role,
@@ -111,6 +123,7 @@ class FoundryAgents:
                 model=expected["model"],
                 changed=changed,
             )
+            break
         return str(latest.version), changed
 
     def _respond(self, role: str, request: dict[str, Any]) -> Any:
@@ -131,6 +144,7 @@ class FoundryAgents:
         *,
         call_tool: Optional[ToolCaller] = None,
         max_tool_rounds: int = 0,
+        review: Optional[AnswerReview] = None,
         trace_id: str = "",
     ) -> AgentReply:
         """Run one agent to completion, executing the function tools it asks for.
@@ -141,6 +155,8 @@ class FoundryAgents:
             call_tool: Executes one function call and returns its text output. It reports
                 failures as text so the model can correct its own arguments.
             max_tool_rounds: Rounds after which the agent has to answer without more tools.
+            review: Checks the answer and returns what is wrong with it, or an empty string. The
+                agent gets one chance to correct its answer, with a few more rounds of tools.
             trace_id: Correlates every request of one analysis in the logs.
 
         Raises:
@@ -168,7 +184,14 @@ class FoundryAgents:
 
                 calls = [item for item in response.output or [] if item.type == "function_call"]
                 if not calls or call_tool is None:
-                    break
+                    correction = await review(response.output_text or "") if review else ""
+                    if not correction:
+                        break
+                    review = None
+                    max_tool_rounds = requests + CORRECTION_ROUNDS
+                    history.extend(item.model_dump(exclude_none=True) for item in response.output)
+                    history.append({"role": "user", "content": correction})
+                    continue
                 outputs = await asyncio.gather(
                     *(call_tool(item.name, item.arguments) for item in calls)
                 )

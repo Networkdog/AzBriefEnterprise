@@ -9,6 +9,11 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from azure.core.exceptions import (
+    HttpResponseError,
+    ServiceRequestError,
+    ServiceResponseError,
+)
 from azure.mgmt.resourcegraph import ResourceGraphClient
 from azure.mgmt.resourcegraph.models import QueryRequest, QueryRequestOptions
 from structlog import get_logger
@@ -21,9 +26,15 @@ from src.services.kql import KQL_LITERAL, KQL_TABLE, sanitize_kql
 logger = get_logger()
 
 PAGE_SIZE = 1000
+MAX_ATTEMPTS = 3
 # 사용자(ID)당 5초에 약 15회까지 허용되므로 여러 분석이 함께 돌아도 넘지 않게 간격을 둔다.
 _REQUESTS_PER_WINDOW = 12
 _WINDOW_S = 5.0
+_JOINED_TABLE = re.compile(r"\|\s*join\s+(?:kind\s*=\s*\w+\s*)?\(\s*(\w+)", re.IGNORECASE)
+
+
+class QueryRejected(ValueError):
+    """Resource Graph refused a query; the message says why and where."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +69,8 @@ class ResourceGraphService:
 
         Raises:
             ValueError: The query cannot be restricted to the scope, or nothing is readable.
-            HttpResponseError: Resource Graph rejected the query.
+            QueryRejected: The query is not valid.
+            HttpResponseError: Resource Graph could not be read.
         """
         scope = current_analysis_scope()
         names = {item["id"].casefold(): item["name"] for item in await self.arm.subscriptions()}
@@ -87,8 +99,13 @@ class ResourceGraphService:
                     skip_token=skip_token,
                 ),
             )
-            await self._wait_for_slot()
-            response = await asyncio.to_thread(self._client.resources, request)
+            try:
+                response = await self._send(request)
+            except HttpResponseError as exc:
+                reason = _rejection(exc, kql)
+                if reason:
+                    raise QueryRejected(reason) from exc
+                raise
             page = response.data or []
             rows.extend(page)
             total = max(total, response.total_records or 0, len(rows))
@@ -109,6 +126,17 @@ class ResourceGraphService:
         )
         return QueryResult(kql=kql, rows=rows, total=total)
 
+    async def _send(self, request: QueryRequest) -> Any:
+        """Send a query, again after a lost connection because reading twice does no harm."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            await self._wait_for_slot()
+            try:
+                return await asyncio.to_thread(self._client.resources, request)
+            except (ServiceRequestError, ServiceResponseError) as exc:
+                if attempt == MAX_ATTEMPTS:
+                    raise
+                logger.warning("resource_graph_connection_lost", attempt=attempt, error=str(exc))
+
     async def _wait_for_slot(self) -> None:
         async with self._pace:
             if len(self._sent) == _REQUESTS_PER_WINDOW:
@@ -116,6 +144,25 @@ class ResourceGraphService:
                 if delay > 0:
                     await asyncio.sleep(delay)
             self._sent.append(time.monotonic())
+
+
+def _rejection(error: HttpResponseError, kql: str) -> str:
+    """Reason for refusing a query; the text of the exception omits where the syntax fails."""
+    try:
+        details = error.response.json()["error"]["details"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return ""
+    reasons = []
+    for item in details:
+        if item.get("code") == "ParserFailure" and item.get("token"):
+            line = kql.splitlines()[item.get("line", 1) - 1]
+            before = line[: item.get("characterPositionInLine", 0)]
+            reasons.append(f"Syntax error at '{item['token']}' after: {before[-80:]}")
+        elif item.get("code") == "ParserFailure":
+            reasons.append("Syntax error, for example in a string or a parenthesis.")
+        elif item.get("code") != "InvalidQuery":
+            reasons.append(str(item.get("message", "")))
+    return " ".join(dict.fromkeys(reason for reason in reasons if reason))
 
 
 def apply_scope(kql: str, scope: AnalysisScope) -> str:
@@ -147,9 +194,20 @@ def apply_scope(kql: str, scope: AnalysisScope) -> str:
         return kql
 
     code = KQL_LITERAL.sub(lambda match: " " * len(match.group(0)), kql)
-    if re.search(r"\b(?:union|join)\b", code, re.IGNORECASE):
-        raise ValueError("A scoped Resource Graph query cannot contain union or join")
     table = KQL_TABLE.match(code)
     if table is None:
         raise ValueError("The query must start with a Resource Graph table name")
-    return f"{kql[: table.end()]}\n| where {' and '.join(predicates)}{kql[table.end():]}"
+    joined = list(_JOINED_TABLE.finditer(code))
+    if re.search(r"\bunion\b", code, re.IGNORECASE) or len(joined) != len(
+        re.findall(r"\bjoin\b", code, re.IGNORECASE)
+    ):
+        raise ValueError("A scoped Resource Graph query cannot contain union")
+    if scope.resource_groups and joined and table[1].casefold() == "resourcecontainers":
+        # The filter on resource groups removes the subscriptions, and the join finds nothing.
+        raise ValueError("Start with the resources and join ResourceContainers to them")
+    inside = " and ".join(predicates)
+    # 구독처럼 리소스 그룹이 없는 행은 이어 붙일 때 필요하므로 오른쪽 테이블에서만 남긴다.
+    beside = f"({inside}) or isempty(resourceGroup)" if scope.resource_groups else inside
+    for match in reversed(joined):
+        kql = f"{kql[: match.end()]}\n| where {beside} {kql[match.end():]}"
+    return f"{kql[: table.end()]}\n| where {inside}{kql[table.end():]}"

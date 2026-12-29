@@ -1,0 +1,120 @@
+{
+  "environment": "enterprise",
+  "update": {
+    "id": "579952",
+    "title": "Retirement: Support for Azure Functions OpenAI Extension ends on April 20, 2027",
+    "description": "Support for Azure Functions OpenAI extension will end on April 20, 2027. Please migrate to OpenAI, Microsoft Foundry, or Azure AI Search SDKs directly, depending on your scenario, by that date. Until you migrate to the appropriate scenario SDK, .NET apps will continue to run, and non-.NET apps can continue to run if configured to use a preview extension bundle version earlier than 4.60.0. However, after April 20, 2027, these apps will be unsupported, and Microsoft will no longer provide security updates, patches, or technical support for the Azure Functions OpenAI extension. Running function apps on unsupported extension, runtime or language version, may lead to issues and degraded performance. Recommended action To avoid potential security vulnerabilities, minimize risk for your Azure Functions apps, and take advantage of latest features, migrate to the OpenAI, Microsoft Foundry, or Azure AI Search SDKs directly before April 20, 2027. Learn more: Azure Functions OpenAI Extension documentation Bundle for Azure Functions OpenAI Extension",
+    "link": "https://azure.microsoft.com/updates?id=579952",
+    "published_date": "2026-11-20T23:16:31+00:00",
+    "categories": [
+      "Compute",
+      "Containers",
+      "Internet of Things",
+      "Azure Functions",
+      "Retirements",
+      "Microsoft Ignite"
+    ],
+    "azure_services": [
+      "Azure Functions"
+    ],
+    "update_type": "Retirement",
+    "status": null,
+    "learn_more_links": [
+      {
+        "text": "Azure Functions OpenAI Extension\ndocumentation",
+        "url": "https://learn.microsoft.com/azure/azure-functions/functions-bindings-openai"
+      },
+      {
+        "text": "Bundle\nfor Azure Functions OpenAI Extension",
+        "url": "https://learn.microsoft.com/azure/azure-functions/functions-bindings-openai?tabs=isolated-process%2Cai-connection-name&pivots=programming-language-java#install-bundle"
+      }
+    ]
+  },
+  "report": {
+    "update_id": "579952",
+    "update_title": "Retirement: Support for Azure Functions OpenAI Extension ends on April 20, 2027",
+    "language": "ko",
+    "headline": "Azure Functions OpenAI 확장 지원이 2027년 4월 종료됩니다",
+    "summary": "Azure Functions OpenAI 확장 지원이 2027년 4월 20일 종료되며, 기존 사용 앱은 시나리오에 맞는 SDK로 이전해야 합니다.",
+    "category": "retirement",
+    "importance": "high",
+    "impact_level": "medium",
+    "relevance": "unknown",
+    "effective_date": "2027-04-20",
+    "body": "### 기존 바인딩 호출을 직접 SDK 사용으로 옮깁니다\nAzure Functions에서 OpenAI를 호출하는 앱은 바인딩 사용 여부부터 살펴야 합니다. Azure Functions OpenAI 확장은 텍스트 생성, 임베딩, assistant 호출을 함수의 트리거·바인딩에 연결했습니다. 바인딩은 서비스 연결을 함수 매개변수에 선언하는 방법입니다. [트리거는 함수를 실행하고 바인딩은 서비스 데이터를 주고받습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-triggers-bindings).\n\n이제 기존 바인딩 대신 시나리오에 맞는 SDK를 직접 호출해야 합니다. 선택지는 OpenAI, Microsoft Foundry, Azure AI Search SDK입니다. SDK는 서비스 기능을 코드에서 직접 호출하는 개발 도구입니다. 호출부와 인증·연결 설정도 선택한 SDK 방식에 맞춰 바꿉니다. [이전할 SDK의 인증·연결 지침을 따라야 합니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai).\n\n[[F1]]\n\n### 번들 설정으로 지원 종료를 피할 수 없습니다\n2027년 4월 20일까지 비-.NET 앱은 [4.60.0 미만 preview 번들로 실행할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). [4.60.0 이상 번들에는 확장이 포함되지 않습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). .NET 앱은 관련 NuGet 패키지를 직접 사용해 계속 실행할 수 있습니다. 두 방법 모두 종료일 뒤까지 지원을 연장하지 않습니다.\n\n지원은 2027년 4월 20일 종료됩니다. 이후 보안 업데이트·패치·기술 지원이 중단됩니다. 미지원 확장으로 운영하면 문제나 성능 저하가 생길 수 있습니다. 사용 앱은 종료일 전에 시나리오에 맞는 SDK로 이전해야 합니다.",
+    "figures": [
+      {
+        "id": "F1",
+        "kind": "comparison",
+        "title": "지원 종료 전후 앱별 실행 조건",
+        "caption": "실행을 이어가는 설정도 종료일 이후 지원을 연장하지 않습니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [
+          "구분",
+          "2027년 4월 20일 전",
+          "2027년 4월 20일부터"
+        ],
+        "rows": [
+          [
+            "비-.NET 앱",
+            "4.60.0 미만 번들에서 실행 가능",
+            "지원 종료"
+          ],
+          [
+            ".NET 앱",
+            "관련 NuGet 패키지 직접 사용 가능",
+            "지원 종료"
+          ]
+        ],
+        "lanes": [],
+        "points": [],
+        "unit": ""
+      }
+    ],
+    "environment": "후보 Function App은 720개 구독에 12,561개이며, 운영 4,195개·검증 4,253개·개발 4,113개입니다. 리소스 설정으로는 확장 사용 여부와 .NET 여부를 가릴 수 없습니다. 팀은 코드·프로젝트 패키지와 host.json의 extensionBundle을 점검하고, 사용 앱을 월간 점검 일정에 맞춰 SDK로 이전하십시오.",
+    "impact_groups": [
+      {
+        "id": "G1",
+        "label": "OpenAI 확장 사용 여부와 마이그레이션 필요성을 확인해야 하는 Function App",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' | extend siteId=tolower(id) | project id, name, type, resourceGroup, subscriptionId, location, siteId, ['kind']=tostring(kind), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, windowsJava=tostring(properties.JavaVersion), windowsNode=tostring(properties.NodeVersion), windowsDotnet=tostring(properties.NetFrameworkVersion)) on siteId | project id, name, type, resourceGroup, subscriptionId, location, kind, planTier, linuxRuntime, windowsJava, windowsNode, windowsDotnet"
+      }
+    ],
+    "actions": [
+      {
+        "task": "OpenAI 확장 사용 앱을 찾아 시나리오별 SDK로 이전합니다.",
+        "why": "2027년 4월 20일 이후 확장 지원과 보안 업데이트가 종료됩니다.",
+        "deadline": "2027-04-20",
+        "targets": [
+          "G1"
+        ],
+        "steps": [
+          "소스 코드와 프로젝트 파일에서 OpenAI 트리거·바인딩 및 관련 NuGet 패키지를 찾습니다.",
+          "host.json의 extensionBundle 설정과 버전을 확인합니다.",
+          "사용 앱은 시나리오에 맞는 SDK로 이전하고 종료일 전에 배포합니다."
+        ],
+        "command": "",
+        "caution": "이전 번들 고정이나 .NET NuGet 패키지 직접 사용은 종료일 뒤 지원을 보장하지 않습니다.",
+        "rollback": "",
+        "reference_url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai",
+        "command_withheld": false
+      }
+    ],
+    "open_questions": [],
+    "references": [
+      {
+        "title": "Azure OpenAI extension for Azure Functions",
+        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai",
+        "note": "확장 지원 종료, 번들 조건 및 SDK 이전 지침"
+      },
+      {
+        "title": "Azure Functions triggers and bindings",
+        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-triggers-bindings",
+        "note": "Azure Functions 트리거와 바인딩의 역할"
+      }
+    ],
+    "trace_id": ""
+  }
+}

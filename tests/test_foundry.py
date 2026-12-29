@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 
 from src.agent.definitions import AGENT_ROLES, agent_definition, differences
 from src.agent.foundry import FoundryAgentError, FoundryAgents
@@ -98,6 +98,52 @@ async def test_the_first_call_publishes_what_the_project_lacks_and_names_that_ve
     published = client._project.definitions["azbrief-writer"][-1]
     assert differences(agent_definition("writer", "gpt-6-luna"), published) == []
     assert client.publish("writer") == ("2", [])
+
+
+def test_a_version_that_another_process_published_meanwhile_is_used(agents, monkeypatch) -> None:
+    monkeypatch.setattr("src.agent.foundry.time.sleep", lambda _: None)
+    client, _ = agents()
+    project = client._project
+
+    def lose_the_race(name: str, body: dict) -> None:
+        project.definitions[name] = [{**body["definition"], "instructions": "older"}] * 2
+        project.definitions[name].append(body["definition"])
+        conflict = ResourceExistsError("modified concurrently")
+        conflict.status_code = 409
+        raise conflict
+
+    monkeypatch.setattr(project, "create_version", lose_the_race)
+    assert client.publish("writer") == ("3", [])
+
+    def always_refused(name: str, body: dict) -> None:
+        project.definitions.clear()
+        lose_the_race("another-agent", body)
+
+    monkeypatch.setattr(project, "create_version", always_refused)
+    project.definitions.clear()
+    with pytest.raises(ResourceExistsError):
+        client.publish("writer")
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_problems_is_corrected_once_with_further_tools(agents) -> None:
+    lookup = _response(calls=(("lookup", "{}"),))
+    client, requests = agents(_response("draft"), lookup, _response("final"))
+    reviewed: list[str] = []
+
+    async def review(text: str) -> str:
+        reviewed.append(text)
+        return "One group is empty."
+
+    async def call_tool(name: str, arguments: str) -> str:
+        return "found"
+
+    reply = await client.invoke("researcher", "go", call_tool=call_tool, review=review)
+
+    assert (reply.text, reply.requests, reviewed) == ("final", 3, ["draft"])
+    assert requests[1]["input"][-1] == {"role": "user", "content": "One group is empty."}
+    assert "tool_choice" not in requests[1]
+    assert requests[2]["input"][-1]["output"] == "found"
 
 
 @pytest.mark.asyncio

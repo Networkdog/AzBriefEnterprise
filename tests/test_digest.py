@@ -78,6 +78,13 @@ def test_the_article_limit_never_drops_a_call_to_action(factory) -> None:
     assert 'href="https://azure.microsoft.com/updates?id=101"' in message.html
 
 
+def test_a_retirement_that_owners_have_to_check_is_counted_down_too(factory) -> None:
+    unclear = _item(factory, 1, relevance="unknown", effective_date="2027-04-20")
+    unrelated = _item(factory, 2, relevance="not_relevant", effective_date="2027-05-20", actions=[])
+    html = build_digest([unclear, unrelated], today=TODAY).html
+    assert "D-117" in html and "D-147" not in html
+
+
 def test_role_fit_orders_the_list_and_is_shown_with_its_reason(factory) -> None:
     first, second = _item(factory, 1), _item(factory, 2)
     rated = DigestItem(

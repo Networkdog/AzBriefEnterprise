@@ -169,6 +169,17 @@ def _virtual_machine(
     name: str, group: str, size: str, publisher: str, offer: str, sku: str, **extra: Any
 ) -> dict[str, Any]:
     windows = "Windows" in publisher or "SQL" in publisher
+    data_disks = extra.pop("data_disks", ())
+
+    def disk(suffix: str, storage: str, size_gb: int) -> dict[str, Any]:
+        disk_name = f"{name}-{suffix}"
+        disk_id = (
+            f"/subscriptions/{_GROUPS[group][0]}/resourceGroups/{group}"
+            f"/providers/Microsoft.Compute/disks/{disk_name}"
+        )
+        managed = {"id": disk_id, "storageAccountType": storage}
+        return {"name": disk_name, "diskSizeGB": size_gb, "managedDisk": managed}
+
     return _resource(
         name,
         "Microsoft.Compute/virtualMachines",
@@ -179,13 +190,40 @@ def _virtual_machine(
                 "imageReference": {"publisher": publisher, "offer": offer, "sku": sku},
                 "osDisk": {
                     "osType": "Windows" if windows else "Linux",
-                    "managedDisk": {"storageAccountType": "Premium_LRS"},
+                    **disk("os", "Premium_LRS", 128),
                 },
+                "dataDisks": [
+                    {"lun": lun, **disk(f"data{lun}", storage, size_gb)}
+                    for lun, (storage, size_gb) in enumerate(data_disks)
+                ],
             },
             "licenseType": "Windows_Server" if windows else None,
             **extra,
         },
     )
+
+
+def _disks(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Managed disks of the virtual machines; Azure lists them as resources of their own."""
+    rows = []
+    for machine in resources:
+        if machine["type"] != "microsoft.compute/virtualmachines":
+            continue
+        profile = machine["properties"]["storageProfile"]
+        for disk in (profile["osDisk"], *profile["dataDisks"]):
+            storage = disk["managedDisk"]["storageAccountType"]
+            rows.append(
+                {
+                    **machine,
+                    "id": disk["managedDisk"]["id"],
+                    "name": disk["name"],
+                    "type": "microsoft.compute/disks",
+                    "sku": {"name": storage, "tier": storage.split("_")[0]},
+                    "managedBy": machine["id"],
+                    "properties": {"diskState": "Attached", "diskSizeGB": disk["diskSizeGB"]},
+                }
+            )
+    return rows
 
 
 def _cluster(name: str, group: str, version: str, tier: str, **extra: Any) -> dict[str, Any]:
@@ -492,6 +530,7 @@ def _resources() -> list[dict[str, Any]]:
             "MicrosoftSQLServer",
             "sql2019-ws2019",
             "enterprise",
+            data_disks=(("Premium_LRS", 1024), ("Premium_LRS", 512)),
         ),
         _resource(
             "vm-erp-db01",
@@ -704,13 +743,12 @@ def sample_tables() -> dict[str, list[dict[str, Any]]]:
         }
         for group, (subscription, tags) in _GROUPS.items()
     ]
-    empty = ("AdvisorResources", "HealthResources", "ServiceHealthResources", "PolicyResources")
     resources = _resources()
+    resources += _disks(resources)
     return {
         "Resources": resources,
         "AppServiceResources": _site_settings(resources),
         "ResourceContainers": containers,
-        **{name: [] for name in empty},
     }
 
 
@@ -942,5 +980,4 @@ def large_sample_tables(
         "Resources": rows,
         "AppServiceResources": _site_settings(rows),
         "ResourceContainers": containers,
-        "AdvisorResources": [],
     }

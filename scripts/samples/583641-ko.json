@@ -1,5 +1,5 @@
 {
-  "environment": "retail",
+  "environment": "enterprise",
   "update": {
     "id": "583641",
     "title": "[Launched] Generally Available: Service Tags for Inbound Access Rules in network security perimeter",
@@ -29,32 +29,52 @@
     "update_id": "583641",
     "update_title": "[Launched] Generally Available: Service Tags for Inbound Access Rules in network security perimeter",
     "language": "ko",
-    "headline": "Network Security Perimeter가 인바운드 규칙에서 Service Tags를 정식 지원합니다",
-    "summary": "Network Security Perimeter를 사용하는 타사 리소스에서 인바운드 규칙의 IP 허용 목록 대신 Service Tags를 정식으로 사용할 수 있습니다.",
+    "headline": "Network Security Perimeter 인바운드 규칙이 Service Tag를 지원합니다",
+    "summary": "Network Security Perimeter에서 Azure 서비스의 IP 대역을 자동 갱신하는 Service Tag를 인바운드 접근 규칙의 소스로 정식 지원합니다.",
     "category": "feature_change",
-    "importance": "low",
+    "importance": "medium",
     "impact_level": "low",
-    "relevance": "opportunity",
+    "relevance": "not_relevant",
     "effective_date": "2026-12",
-    "body": "### IP 목록 대신 서비스 태그로 허용 범위를 관리합니다\n외부 Azure 서비스의 공용 연결을 허용하려면 IP 허용 목록을 직접 관리해야 했습니다. 주소가 바뀌면 규칙도 갱신해야 합니다. Network Security Perimeter(NSP)는 가상 네트워크 밖 관리형 서비스의 공용 접근 경계를 만들고 예외 연결을 제어합니다 [NSP의 경계와 접근 제어 방식을 확인합니다](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts).\n\nService Tags는 Azure 서비스가 사용하는 IP 대역을 묶은 이름입니다. Microsoft가 주소 변경을 자동 반영하므로 인바운드 규칙에서 태그를 원본으로 선택하면 IP 목록을 직접 고치지 않아도 됩니다.\n\n[[F1]]\n\n### 지원 범위와 신뢰 수준을 확인해야 합니다\n2026년 12월, 타사 리소스를 대상으로 Service Tags 인바운드 규칙이 정식 출시되었습니다. 규칙을 추가할 때 원본 유형으로 Service Tag를 고르고 지원 태그를 선택합니다 [구성 방법과 지원 태그를 확인합니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). 이 규칙은 NSP 프로필에 연결된 지원 리소스에 적용됩니다.\n\n지원 서비스는 Key Vault, Azure Monitor, Azure AI Search, Event Hubs, Service Bus입니다. Storage는 지원되지 않으므로 태그로 인바운드 접근을 제어하지 마십시오 [지원 범위와 Storage 예외를 확인합니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). Service Tags는 여러 Microsoft 소유 인스턴스의 트래픽을 포함할 수 있습니다. 지역 태그가 있으면 우선하고, Transition mode와 접근 로그에서 연결을 검증한 뒤 Enforced mode로 전환하십시오 [태그 범위와 검증 방법을 확인합니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).",
+    "body": "Azure 서비스가 PaaS 리소스에 접근하도록 허용할 때, IP 대역 변경은 허용 목록 수정으로 이어졌습니다. Network Security Perimeter는 [가상 네트워크 밖 PaaS의 공용 접근을 규칙으로 제어합니다](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts).\n\n### 인바운드 규칙에서 IP 목록 대신 태그를 선택합니다\n2026년 12월부터 인바운드 규칙의 소스로 Service Tag를 정식 지원합니다. Service Tag는 Azure 서비스 IP 접두사 묶음이며, [Microsoft가 주소 변경을 자동 반영합니다](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview). 예전에는 CIDR(IP 대역 표기)이나 개별 IP를 규칙에 넣었습니다. 이제 태그 이름으로 허용 대상을 지정하며, [기존 CIDR 규칙도 계속 사용할 수 있습니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).\n\n[[F1]]\n\n### 지원 서비스와 신뢰 범위를 확인합니다\nKey Vault, Azure Monitor, Azure AI Search가 대상입니다. Event Hubs와 Azure Service Bus도 지원됩니다. Azure Storage에는 이 규칙을 적용하지 마십시오. Service Tag에는 [여러 Microsoft 소유 인스턴스의 트래픽이 포함될 수 있습니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). 따라서 IP 한 개를 지정할 때보다 신뢰 범위가 넓어집니다. 필요한 태그만 고르고, 지역 태그가 있으면 우선 선택하십시오.\n\nTransition mode(기존 접근을 관찰하는 모드)에서 연결과 로그를 확인하십시오. 검증 뒤 Enforced mode(허용 규칙으로 접근을 제한하는 모드)로 전환하십시오.",
     "figures": [
       {
         "id": "F1",
-        "kind": "image",
-        "title": "인바운드 규칙에서 Service Tag 선택",
-        "caption": "원본 유형에서 Service Tag를 선택합니다.",
-        "image_url": "https://learn.microsoft.com/en-us/azure/private-link/media/configure-network-security-perimeter-service-tag/add-service-tag.png",
-        "image_alt": "Screenshot of selecting Service Tag as the source type for a network security perimeter inbound access rule.",
-        "source_title": "Configure service tag access in Azure Network Security Perimeter",
-        "source_url": "https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag",
-        "columns": [],
-        "rows": [],
+        "kind": "comparison",
+        "title": "인바운드 규칙에서 IP와 Service Tag 비교",
+        "caption": "주소 갱신 부담은 줄지만, 허용 범위는 서비스 단위로 넓어집니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [
+          "기준",
+          "IP/CIDR 규칙",
+          "Service Tag 규칙"
+        ],
+        "rows": [
+          [
+            "규칙에 지정",
+            "주소 또는 대역",
+            "태그 이름"
+          ],
+          [
+            "주소 변경 반영",
+            "운영자가 갱신",
+            "Microsoft가 자동 갱신"
+          ],
+          [
+            "기존 규칙",
+            "계속 사용 가능",
+            "추가 선택지"
+          ]
+        ],
         "lanes": [],
         "points": [],
         "unit": ""
       }
     ],
-    "environment": "현재 Network Security Perimeter 연결 여부와 인바운드 규칙 구성은 확인되지 않았습니다. hanbit-prod / sb-order-prod와 hanbit-prod / evhns-data-prod는 공용 네트워크 접근이 켜진 지원 후보입니다. 두 리소스를 perimeter로 통제한다면 적용 전 허용 범위와 접근 로그를 검증하십시오. 주문·결제에는 PCI DSS 요구도 반영해야 합니다.",
+    "environment": "720개 구독에서 Network Security Perimeter 리소스가 확인되지 않아 현재 적용할 워크로드는 없습니다. Storage나 Key Vault가 있어도 perimeter에 연결하지 않았다면 이 인바운드 규칙 변경의 영향은 없습니다. 향후 perimeter를 도입할 때는 지원 서비스와 태그의 허용 범위를 따져 적용하십시오.",
     "impact_groups": [],
     "actions": [],
     "open_questions": [],
@@ -62,12 +82,17 @@
       {
         "title": "Configure service tag access in Azure Network Security Perimeter",
         "url": "https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag",
-        "note": "Service Tag 인바운드 규칙 구성과 지원 범위"
+        "note": "인바운드 Service Tag 규칙의 설정, 지원 범위와 주의사항"
       },
       {
         "title": "What is a network security perimeter?",
         "url": "https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts",
-        "note": "Network Security Perimeter의 경계와 접근 모드"
+        "note": "Network Security Perimeter의 PaaS 접근 제어와 모드"
+      },
+      {
+        "title": "Azure service tags overview for virtual network security",
+        "url": "https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview",
+        "note": "Service Tag의 IP 접두사 관리 방식"
       }
     ],
     "trace_id": ""

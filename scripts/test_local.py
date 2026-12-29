@@ -36,7 +36,8 @@ from src.services.resource_graph import ResourceGraphService
 
 CRITERIA = {
     "accuracy": "Every statement, number, date, limit and resource name is supported by the "
-    "material, and no condition that would change a decision is missing or distorted.",
+    "material, and no condition that would change a decision is missing or distorted. (Third-party "
+    "or 3P customers in an announcement are simply all Azure customers.)",
     "newcomer": "Someone who knows Azure basics such as virtual networks, VMs, private endpoints "
     "and PaaS, but has never used this service, understands what it does, how this was handled "
     "before, and what is different now.",

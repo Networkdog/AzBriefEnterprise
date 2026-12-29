@@ -20,6 +20,29 @@ from src.agent.scope import current_analysis_scope
 from src.services.kql import sanitize_kql
 from src.services.resource_graph import PAGE_SIZE, QueryResult, apply_scope
 
+_COLUMNS = (
+    "id name type tenantId kind location resourceGroup subscriptionId managedBy sku plan "
+    "properties tags identity zones extendedLocation"
+).split()
+_DYNAMIC = re.compile(
+    r"(?:properties|sku|plan|tags|identity|zones|extendedLocation)\b[\w.\[\]'\"]*"
+)
+_WORDS = frozenset(
+    "and or not in has contains startswith endswith matches regex between asc desc by true false "
+    "null nulls first last to typeof has_any has_all has_cs contains_cs".split()
+)
+# A real tenant answers these with no rows when nothing of the kind exists.
+_OTHER_TABLES = frozenset(
+    "advisorresources aksresources alertsmanagementresources appserviceresources "
+    "authorizationresources batchresources cognitiveservicesresources computeresources "
+    "desktopvirtualizationresources dnsresources extendedlocationresources featureresources "
+    "guestconfigurationresources healthresources insightsresources "
+    "kubernetesconfigurationresources kustoresources maintenanceresources "
+    "managedservicesresources networkresources patchassessmentresources "
+    "patchinstallationresources policyresources recoveryservicesresources resourcechanges "
+    "securityresources servicefabricresources servicehealthresources".split()
+)
+
 
 class KqlError(ValueError):
     """The offline engine cannot run this query."""
@@ -73,7 +96,7 @@ def _get_path(row: Any, path: str) -> Any:
                 return None
             current = current[index]
         elif isinstance(current, dict):
-            current = _casefold_key(current, token)
+            current = current.get(token)  # names are case-sensitive in Resource Graph as well
         else:
             return None
     return current
@@ -174,10 +197,18 @@ def _strip_outer_parentheses(text: str) -> str:
 @lru_cache(maxsize=4096)
 def _parse_string(value: str) -> str:
     value = value.strip()
+    verbatim = value.startswith("@")
+    value = value.removeprefix("@")
     if len(value) < 2 or value[0] not in ("'", '"') or value[-1] != value[0]:
         raise KqlError(f"InvalidQuery: expected a quoted string, got {value!r}")
     quote = value[0]
-    return value[1:-1].replace(quote * 2, quote)
+    text = value[1:-1].replace(quote * 2, quote)
+    if verbatim:
+        return text
+    if re.search(r"(?<!\\)(?:\\\\)*\\[^\\'\"ntr0abfvxu]", text):
+        raise KqlError("ParserFailure")
+    escapes = {"n": "\n", "t": "\t", "r": "\r"}
+    return re.sub(r"\\(.)", lambda match: escapes.get(match[1], match[1]), text, flags=re.S)
 
 
 @lru_cache(maxsize=4096)
@@ -210,8 +241,11 @@ def _split_assignment(text: str) -> Optional[tuple[str, str]]:
             if previous not in ("!", "<", ">", "=") and following not in ("=", "~"):
                 name = text[:position].strip()
                 expression = text[position + 1 :].strip()
-                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-                    return name, expression
+                if name.casefold() == "kind":
+                    raise KqlError("ParserFailure")
+                match = re.fullmatch(r"\['(\w+)'\]|([A-Za-z_]\w*)", name)
+                if match:
+                    return match[1] or match[2], expression
         position += 1
     return None
 
@@ -306,6 +340,8 @@ def _eval_function(name: str, arguments: list[str], row: dict[str, Any]) -> Any:
             if _eval_expression(arguments[index], row):
                 return _eval_value(arguments[index + 1], row)
         return _eval_value(arguments[-1], row)
+    if name == "not":
+        return not _eval_expression(arguments[0], row)
     values = [_eval_value(argument, row) for argument in arguments]
     if name == "tostring":
         return _json_text(values[0] if values else None)
@@ -429,7 +465,7 @@ def _eval_value(expression: str, row: dict[str, Any]) -> Any:
     if not text:
         return None
     lowered = text.casefold()
-    if text[0] in ("'", '"') and text[-1] == text[0]:
+    if re.match(r"@?['\"]", text) and text[-1] == text.removeprefix("@")[0]:
         return _parse_string(text)
     if lowered in ("true", "false"):
         return lowered == "true"
@@ -440,7 +476,7 @@ def _eval_value(expression: str, row: dict[str, Any]) -> Any:
     if re.fullmatch(r"-?(?:\d+\.\d*|\d*\.\d+)", text):
         return float(text)
     call = _parse_call(text)
-    if call is not None:
+    if call is not None and (not call[2] or call[2].startswith("[")):
         name, arguments, postfix = call
         return _apply_postfix(_eval_function(name, arguments, row), postfix)
     if text.startswith("(") and text.endswith(")"):
@@ -488,16 +524,19 @@ def _compare(left: Any, right: Any, operator: str) -> bool:
         found = right_text in left_text
         return not found if normalized == "!contains" else found
     if normalized in ("has", "!has"):
-        term = rf"(?<![^\W_]){re.escape(right_text)}(?![^\W_])"
-        found = re.search(term, left_text) is not None
+        # A whole term, but only where the search text itself begins or ends with a letter.
+        before = r"(?<![^\W_])" if re.match(r"[^\W_]", right_text) else ""
+        after = r"(?![^\W_])" if re.search(r"[^\W_]$", right_text) else ""
+        found = re.search(before + re.escape(right_text) + after, left_text) is not None
         return not found if normalized == "!has" else found
     if normalized == "startswith":
         return left_text.startswith(right_text)
     if normalized == "endswith":
         return left_text.endswith(right_text)
     if normalized == "matches regex":
+        flags = re.IGNORECASE if "(?i)" in right_text else 0
         try:
-            return re.search(right_text, left_text) is not None
+            return re.search(right_text.replace("(?i)", ""), left_text, flags) is not None
         except re.error as exc:
             raise KqlError(f"InvalidQuery: invalid regex {right_text!r}") from exc
     left_number = _to_number(left)
@@ -580,10 +619,21 @@ def _extend_rows(rows: Iterable[dict[str, Any]], specification: str) -> Iterator
         if assignment is None:
             raise KqlError(f"InvalidQuery: extend item requires alias = expression: {item!r}")
         assignments.append(assignment)
-    for source in rows:
-        row = dict(source)
-        for name, expression in assignments:
-            row[name] = _eval_value(expression, row)
+    for source in _with_columns(rows, [expression for _, expression in assignments]):
+        yield {**source, **{name: _eval_value(value, source) for name, value in assignments}}
+
+
+def _with_columns(
+    rows: Iterable[dict[str, Any]], expressions: list[str]
+) -> Iterator[dict[str, Any]]:
+    """Pass rows on, unless an expression names a column that did not exist before the clause."""
+    for number, row in enumerate(rows):
+        if number == 0:
+            for expression in expressions:
+                code = re.sub(r"@?'[^']*'|@?\"[^\"]*\"", "''", expression)
+                for match in re.finditer(r"(?<![\w.$\]'])[A-Za-z_]\w*(?!\s*[(\w])", code):
+                    if match[0].casefold() not in _WORDS and match[0] not in row:
+                        raise KqlError(f"Failed to resolve scalar expression named '{match[0]}'")
         yield row
 
 
@@ -592,12 +642,12 @@ def _project_rows(rows: Iterable[dict[str, Any]], specification: str) -> Iterato
     for item in _split_top_level(specification, ","):
         assignment = _split_assignment(item)
         projections.append(assignment or (_field_name(item), item))
-    for row in rows:
+    for row in _with_columns(rows, [expression for _, expression in projections]):
         yield {name: _eval_value(expression, row) for name, expression in projections}
 
 
 def _where_rows(rows: Iterable[dict[str, Any]], expression: str) -> Iterator[dict[str, Any]]:
-    for row in rows:
+    for row in _with_columns(rows, [expression]):
         if _eval_expression(expression, row):
             yield row
 
@@ -606,7 +656,7 @@ def _mv_expand_rows(rows: Iterable[dict[str, Any]], specification: str) -> Itera
     text = re.sub(r"\s+to\s+typeof\s*\([^)]*\)\s*$", "", specification, flags=re.I)
     assignment = _split_assignment(text)
     name, expression = assignment or (_field_name(text), text)
-    for source in rows:
+    for source in _with_columns(rows, [expression]):
         value = _eval_value(expression, source)
         if not isinstance(value, list):
             continue
@@ -662,8 +712,20 @@ def _summarize(rows: Iterable[dict[str, Any]], specification: str) -> list[dict[
         aggregate_specs.append((output_name, function, arguments))
 
     groups: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
-    for row in rows:
+    used = [expression for _, expression in group_specs]
+    used += [argument for _, _, arguments in aggregate_specs for argument in arguments]
+    for number, row in enumerate(_with_columns(rows, used)):
         raw_group = tuple(_eval_value(expression, row) for _, expression in group_specs)
+        if number == 0:
+            for (name, expression), value in zip(group_specs, raw_group):
+                # A column of the table is dynamic until a query replaces it with text.
+                if _DYNAMIC.fullmatch(expression.strip()) and (
+                    "." in expression or value is None or isinstance(value, (dict, list))
+                ):
+                    raise KqlError(
+                        f"Summarize group key '{name}' is of a 'dynamic' type. Please use an "
+                        f"explicit cast, for example tostring({expression.strip()})"
+                    )
         key = tuple(_hashable(value) for value in raw_group)
         state = groups.setdefault(
             key,
@@ -745,6 +807,7 @@ def _order_rows(rows: Iterable[dict[str, Any]], specification: str) -> list[dict
         if match is None:
             raise KqlError(f"InvalidQuery: invalid order by item {item!r}")
         keys.append((match.group(1).strip(), (match.group(2) or "asc").casefold()))
+    ordered = list(_with_columns(ordered, [expression for expression, _ in keys]))
     for expression, direction in reversed(keys):
         ordered.sort(
             key=lambda row, expr=expression: _sort_value(_eval_value(expr, row)),
@@ -757,13 +820,18 @@ class KqlEngine:
     """Execute a bounded Resource Graph KQL subset over in-memory tables."""
 
     def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
-        self.tables = {name.casefold(): rows for name, rows in tables.items()}
+        empty = dict.fromkeys(_COLUMNS)
+        self.tables = {
+            name.casefold(): [{**empty, **row} for row in rows] for name, rows in tables.items()
+        }
 
     def _rows(self, table: str) -> list[dict[str, Any]]:
         rows = self.tables.get(table.casefold())
+        if rows is None and table.casefold() in _OTHER_TABLES:
+            return []
         if rows is None:
             raise KqlError(
-                f"InvalidQuery: table '{table}' is not available offline. "
+                f"InvalidQuery: there is no table '{table}'. "
                 f"Available tables: {', '.join(sorted(self.tables))}"
             )
         return rows
@@ -781,6 +849,8 @@ class KqlEngine:
             sides = re.fullmatch(r"\$left\.(\w+)\s*==\s*\$right\.(\w+)", item.strip())
             pairs.append((sides[1], sides[2]) if sides else (item.strip(), item.strip()))
 
+        left = _with_columns(left, [name for name, _ in pairs])
+        right = list(_with_columns(right, [name for _, name in pairs]))
         matches: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         for row in right:
             matches.setdefault(tuple(_hashable(row.get(key)) for _, key in pairs), []).append(row)

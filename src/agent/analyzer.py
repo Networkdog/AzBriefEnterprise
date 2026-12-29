@@ -119,6 +119,7 @@ class UpdateAnalyzer:
                 ),
                 call_tool=session.call,
                 max_tool_rounds=MAX_TOOL_ROUNDS,
+                review=session.review,
                 trace_id=trace_id,
             )
             notes = _parse(ResearchNotes, research, "researcher", trace_id)

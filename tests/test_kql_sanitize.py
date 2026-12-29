@@ -2,7 +2,40 @@
 
 import pytest
 
-from src.services.kql import sanitize_kql
+from src.services.kql import join_problem, sanitize_kql
+
+SITES = "Resources | where type =~ 'microsoft.web/sites'"
+SETTINGS = "AppServiceResources | extend siteId = tolower(tostring(split(id, '/config/')[0]))"
+
+
+@pytest.mark.parametrize(
+    ("query", "matches"),
+    [
+        (f"{SETTINGS} | join kind=inner ({SITES} | project siteId = tolower(id)) on siteId", True),
+        (f"{SITES} | join kind=leftouter ({SETTINGS}) on $left.id == $right.siteId", False),
+        (f"{SETTINGS} | join kind=inner ({SITES} | project siteId = id) on siteId", False),
+        (f"{SITES} | join kind=inner ({SETTINGS}) on id", False),
+        (f"{SITES} | join kind=inner (ResourceContainers) on subscriptionId", True),
+        (SITES, True),
+    ],
+)
+def test_a_join_on_ids_needs_lower_case_on_both_sides(query, matches) -> None:
+    assert (join_problem(query) == "") is matches
+
+
+def test_a_join_must_not_hide_columns_behind_empty_ones() -> None:
+    right = f"{SITES} | project siteId = tolower(id), kind, plan = tostring(properties.sku)"
+    query = f"{SETTINGS} | join kind=inner ({right}) on siteId"
+    assert "'kind' is the column of the left table" in join_problem(query)
+    assert join_problem(query.replace(" | join", " | project siteId, java = 1 | join")) == ""
+    renamed = query.replace(", kind,", ", appKind = tostring(kind),").replace("plan =", "tier =")
+    assert join_problem(renamed) == ""
+
+
+def test_a_join_without_a_kind_keeps_every_row() -> None:
+    query = "Resources | join (ResourceContainers | project subscriptionId) on subscriptionId"
+    assert "| join kind=inner (" in sanitize_kql(query)
+    assert "kind=leftouter (" in sanitize_kql(query.replace("join (", "join kind=leftouter ("))
 
 
 class TestSanitizeKql:
@@ -47,10 +80,43 @@ class TestSanitizeKql:
         assert "project-away" in result
         assert "project-except" not in result
 
-    def test_kind_alias_requires_explicit_repair_not_silent_renaming(self):
-        """Repair must update the whole alias contract, not only its declaration."""
+    def test_kind_as_an_alias_is_quoted_and_keeps_its_name(self):
+        """The service answers 'ParserFailure' to kind=, but accepts ['kind']=."""
         query = "Resources | project id, kind=tostring(kind) | where kind == 'StorageV2'"
-        assert sanitize_kql(query) == query
+        repaired = "Resources | project id, ['kind']=tostring(kind) | where kind == 'StorageV2'"
+        assert sanitize_kql(query) == repaired
+        assert sanitize_kql(repaired) == repaired
+        for option in (
+            "join kind=inner (Resources | where kind =~ 'app') on name",
+            "union kind=outer (ResourceContainers)",
+            "parse kind=regex id with '/' name",
+            "mv-expand kind=array tags",
+        ):
+            assert sanitize_kql(f"Resources | {option}") == f"Resources | {option}"
+
+    def test_a_column_is_used_only_after_the_extend_that_defines_it(self):
+        query = "Resources | extend os=iff(kind has 'linux', 'L', 'W'), app=strcat(os, name), n=1"
+        assert sanitize_kql(query).splitlines() == [
+            "Resources | extend os=iff(kind has 'linux', 'L', 'W')",
+            "| extend app=strcat(os, name),",
+            "n=1",
+        ]
+        for unchanged in (
+            "Resources | project name | extend name=tolower(name), key=strcat(name, 'x')",
+            # sku.tier belongs to the column of the table; after a split it would be empty.
+            "Resources | extend sku=tostring(sku.name), tier=tostring(sku.tier)",
+        ):
+            assert sanitize_kql(unchanged) == unchanged
+
+    def test_a_comment_does_not_swallow_the_next_operator(self):
+        query = "Resources\n| extend a=tolower(id), b=strcat(a, 'x') // key\n| where type =~ 'x'"
+        assert sanitize_kql(query).splitlines()[-1] == "| where type =~ 'x'"
+
+    def test_a_regular_expression_in_an_ordinary_string_becomes_verbatim(self):
+        query = r"Resources | where name matches regex '^Java\|(8|11)$'"
+        assert r"matches regex @'^Java\|(8|11)$'" in sanitize_kql(query)
+        for valid in (r"'^Java\\|11$'", r"@'^Java\|11$'", "'plain|text'"):
+            assert sanitize_kql(f"Resources | where name matches regex {valid}").endswith(valid)
 
     @pytest.mark.parametrize(
         "expression",

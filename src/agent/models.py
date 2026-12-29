@@ -216,14 +216,17 @@ class UpdateReport(_Model):
 
     @property
     def reading_minutes(self) -> int:
-        """Estimated reading time of the prose, at least one minute."""
+        """Estimated reading time in whole minutes, at least one."""
+        return max(1, round(self.reading_time))
+
+    @property
+    def reading_time(self) -> float:
+        """Estimated minutes to read the prose, including the call to action."""
         text = " ".join([self.summary, self.body, self.environment, *self._action_text()])
         text = re.sub(r"\]\([^)]*\)", "]", text)
         if self.language in ("ko", "ja"):
-            minutes = len(re.sub(r"\s+", "", text)) / 550
-        else:
-            minutes = len(text.split()) / 220
-        return max(1, round(minutes))
+            return len(re.sub(r"\s+", "", text)) / 550
+        return len(text.split()) / 220
 
     def _action_text(self) -> Iterable[str]:
         for action in self.actions:
@@ -254,13 +257,13 @@ def parse_effective_date(value: str) -> Optional[date]:
 def retirement_countdowns(
     reports: Iterable[UpdateReport], today: date
 ) -> list[tuple[int, UpdateReport]]:
-    """Days left for retirements that affect this environment, most urgent first."""
+    """Days left for retirements that affect this environment or may do so, most urgent first."""
     rows = []
     for report in reports:
         effective = parse_effective_date(report.effective_date)
         if (
             report.category == "retirement"
-            and report.relevance == RelevanceStatus.RELEVANT
+            and report.relevance != RelevanceStatus.NOT_RELEVANT
             and effective
         ):
             rows.append(((effective - today).days, report))

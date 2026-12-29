@@ -24,6 +24,7 @@ from src.agent.models import (
 )
 from src.services.arm import ArmClient, ArmError
 from src.services.cost_management import CostManagementService
+from src.services.kql import join_problem, sanitize_kql
 from src.services.resource_graph import QueryResult, ResourceGraphService
 
 logger = get_logger()
@@ -35,6 +36,7 @@ MAX_COST_SUBSCRIPTIONS = 5
 MAX_IMPACT_GROUPS = 6
 MAX_STORED_RESOURCES = 5_000
 LISTED_ROWS = 60
+SAMPLE_ROWS = 10  # of a result whose distribution is shown as well
 DISTRIBUTION_VALUES = 8
 RESULT_CHARS = 12_000
 _IDENTITY_COLUMNS = frozenset(
@@ -54,7 +56,24 @@ _CHILD_TABLES = {
     "microsoft.recoveryservices": "RecoveryServicesResources",
     "microsoft.web": "AppServiceResources",
 }
+# Results that look complete although another table holds the rest: (used, not used, note).
+_PARTIAL_RESULTS = (
+    (
+        re.compile(r"\b(?:java|node|python|php|netFramework|powerShell)Version\b", re.IGNORECASE),
+        re.compile(r"linuxFxVersion", re.IGNORECASE),
+        "Only Windows apps have a value in this property. The runtime of Linux apps is in "
+        "Resources, properties.siteConfig.linuxFxVersion, for example Java|17 or PYTHON|3.12.",
+    ),
+    (
+        re.compile(r"linuxFxVersion", re.IGNORECASE),
+        re.compile(r"AppServiceResources", re.IGNORECASE),
+        "Only Linux apps have a value in linuxFxVersion. The runtime of Windows apps is in "
+        "AppServiceResources, type microsoft.web/sites/config, for example "
+        "properties.JavaVersion (Java 8 is written 1.8) or properties.NetFrameworkVersion.",
+    ),
+)
 MAX_CHILD_TYPES = 2
+MAX_COUNTED_COLUMNS = 4
 SAMPLED_RESOURCES = 10
 _EMPTY: tuple[Any, ...] = (None, "", [], {})
 _CONFIGURATION = re.compile(r"/config(?:/[^/]+)?$", re.IGNORECASE)
@@ -90,7 +109,9 @@ class SampleSchema(_Arguments):
     """Look up property paths."""
 
     resource_type: str = Field(description="Full type, e.g. Microsoft.Web/sites.")
-    keyword: str = Field(description="Only show paths containing this text. Empty shows all.")
+    keyword: str = Field(
+        description="Only show paths whose name or value contains this text. Empty shows all."
+    )
 
 
 class ReadArm(_Arguments):
@@ -190,6 +211,9 @@ class ImpactSelection(_Arguments):
     query: str = Field(description="Id of a query that returns one row per concerned resource.")
     column: str = Field(description="Projected column that separates the kinds, or empty.")
     values: list[str] = Field(description="Values of the column in this group; empty for all.")
+    resources: int = Field(
+        description="How many resources this group holds according to the counts you saw."
+    )
 
 
 class ResearchNotes(_Arguments):
@@ -213,6 +237,7 @@ class QueryRecord:
     id: str
     purpose: str
     result: QueryResult
+    counts: list[dict[str, Any]] = field(default_factory=list)  # exact, for truncated results
 
 
 @dataclass
@@ -226,6 +251,10 @@ class ResearchSession:
     arm_reads: dict[str, str] = field(default_factory=dict)
     calls: int = 0
     failures: int = 0
+    _counted: dict[tuple[str, str, tuple[str, ...]], Optional[ImpactGroup]] = field(
+        default_factory=dict
+    )
+    _first_answer: Optional[ResearchNotes] = None
 
     @property
     def arm(self) -> ArmClient:
@@ -270,10 +299,36 @@ class ResearchSession:
         )
 
     async def _query_resources(self, arguments: QueryResources) -> str:
+        problem = join_problem(sanitize_kql(arguments.kql))
+        if problem:
+            raise ValueError(problem)
         result = await self.graph.query(arguments.kql)
-        record = QueryRecord(f"Q{len(self.queries) + 1}", arguments.purpose, result)
+        counts = await self._distribution(result) if result.truncated else []
+        record = QueryRecord(f"Q{len(self.queries) + 1}", arguments.purpose, result, counts)
         self.queries[record.id] = record
         return render_query(record)
+
+    async def _distribution(self, result: QueryResult) -> list[dict[str, Any]]:
+        """Count all rows by their settings, because the fetched ones are only a part."""
+        columns = [
+            column
+            for column in result.rows[0]
+            if column not in _IDENTITY_COLUMNS
+            and _COLUMN.fullmatch(column)
+            and len({str(row.get(column)) for row in result.rows}) <= DISTRIBUTION_VALUES
+        ][:MAX_COUNTED_COLUMNS]
+        if not columns:
+            return []
+        keys = ", ".join(f"{column} = tostring({column})" for column in columns)
+        try:
+            counted = await self.graph.query(
+                f"{result.kql}\n| summarize resources = count() by {keys}\n"
+                "| order by resources desc"
+            )
+        except Exception as exc:
+            logger.warning("distribution_failed", error=str(exc)[:300])
+            return []
+        return counted.rows
 
     async def _sample_schema(self, arguments: SampleSchema) -> str:
         if not _RESOURCE_TYPE.fullmatch(arguments.resource_type):
@@ -303,7 +358,11 @@ class ResearchSession:
             if result.rows:
                 samples.append((f"{source}, type {name}", result.rows))
         if not samples:
-            return f"No {arguments.resource_type} exists in scope, so no path can be sampled."
+            return (
+                f"No {arguments.resource_type} exists in any subscription in scope. This is a "
+                "complete answer, not a gap: nothing here can be connected to one either, so a "
+                "change that concerns only this type does not affect the environment."
+            )
         budget = RESULT_CHARS // len(samples)
         parts = [_paths(title, rows, arguments.keyword, budget) for title, rows in samples]
         if others:
@@ -358,24 +417,94 @@ class ResearchSession:
             )
         return "\n".join(lines)
 
-    async def impact_groups(self, notes: ResearchNotes) -> list[ImpactGroup]:
-        """Resolve the researcher's selections into groups with exact counts."""
-        groups: list[ImpactGroup] = []
+    async def review(self, answer: str) -> str:
+        """Say what the researcher has to correct, or return an empty string.
+
+        A selection that matches nothing and a group that covers half of the apps are easy to
+        miss, and the article would then report too few affected resources.
+        """
+        try:
+            notes = ResearchNotes.model_validate_json(answer)
+        except ValidationError:
+            return ""
+        self._first_answer = notes
+        problems = []
+        if not notes.impact_groups and notes.relevance in (
+            RelevanceStatus.RELEVANT,
+            RelevanceStatus.OPPORTUNITY,
+        ):
+            problems.append(
+                f"The relevance is {notes.relevance.value}, but no impact group names the "
+                "resources. Name them, or answer not_relevant when no existing resource is "
+                "concerned."
+            )
         for choice in notes.impact_groups[:MAX_IMPACT_GROUPS]:
-            record = self.queries.get(choice.query)
-            if record is None:
+            group = await self._count(choice)
+            if group is None:
+                problems.append(
+                    f"Impact group '{choice.label}' contains no resource. It needs a query that "
+                    f"returns one row per concerned resource; check {choice.query or 'the query'}, "
+                    "the column, and its values."
+                )
+            elif abs(group.resource_count - choice.resources) > group.resource_count * 0.01:
+                problems.append(
+                    f"Impact group '{choice.label}' contains {group.resource_count} resources, not "
+                    f"{choice.resources}. Correct the query if it leaves out or adds resources, "
+                    "otherwise the number."
+                )
+        chosen = [self.queries.get(choice.query) for choice in notes.impact_groups]
+        kql = "\n".join(record.result.kql for record in chosen if record is not None)
+        problems += [
+            f"The impact groups cover only part of the apps. {note} Add the others, unless a query "
+            "shows that none of them is concerned."
+            for used, missing, note in _PARTIAL_RESULTS
+            if used.search(kql) and not missing.search(kql)
+        ]
+        if not problems:
+            return ""
+        logger.info("research_correction_requested", problems=problems)
+        listed = "\n".join(f"- {problem}" for problem in problems)
+        return (
+            f"Your answer cannot be used yet:\n{listed}\n"
+            "Correct it, with further tool calls where needed, and return the complete answer again."
+        )
+
+    async def impact_groups(self, notes: ResearchNotes) -> list[ImpactGroup]:
+        """Resolve the researcher's selections into groups with exact counts.
+
+        A selection that cannot be counted is added to the unknowns, so the article mentions it.
+        """
+        choices = notes.impact_groups[:MAX_IMPACT_GROUPS]
+        found = [(choice, await self._count(choice)) for choice in choices]
+        if choices and not any(group for _, group in found) and self._first_answer is not None:
+            # 고친 답이 개별 리소스로 이어지지 않으면 처음 답에서 셀 수 있던 묶음을 쓴다.
+            choices = self._first_answer.impact_groups[:MAX_IMPACT_GROUPS]
+            found = [(choice, await self._count(choice)) for choice in choices]
+        groups: list[ImpactGroup] = []
+        for choice, group in found:
+            if group is None:
+                notes.unknowns.append(f"Which resources are concerned: {choice.label}")
                 continue
-            kql = group_query(record.result.kql, choice.column, choice.values)
-            complete = not record.result.truncated and kql == record.result.kql
-            try:
-                result = record.result if complete else await self.graph.query(kql)
-                group = await build_group(self.graph, f"G{len(groups) + 1}", choice.label, result)
-            except Exception as exc:
-                logger.warning("impact_group_failed", label=choice.label, error=str(exc)[:300])
-                continue
-            if group is not None:
-                groups.append(group)
+            changes = {"id": f"G{len(groups) + 1}", "label": choice.label.strip()}
+            groups.append(group.model_copy(update=changes))
         return groups
+
+    async def _count(self, choice: ImpactSelection) -> Optional[ImpactGroup]:
+        """Resources of one selection, or None when it does not lead to individual resources."""
+        key = (choice.query, choice.column, tuple(choice.values))
+        if key not in self._counted:
+            record = self.queries.get(choice.query)
+            group = None
+            if record is not None:
+                kql = group_query(record.result.kql, choice.column, choice.values)
+                complete = not record.result.truncated and kql == record.result.kql
+                try:
+                    result = record.result if complete else await self.graph.query(kql)
+                    group = await build_group(self.graph, choice.query, choice.label, result)
+                except Exception as exc:
+                    logger.warning("impact_group_failed", label=choice.label, error=str(exc)[:300])
+            self._counted[key] = group
+        return self._counted[key]
 
     def cited_queries(self, notes: ResearchNotes) -> list[QueryRecord]:
         """Queries behind the findings and impact groups, in execution order."""
@@ -476,12 +605,27 @@ def render_query(record: QueryRecord) -> str:
     header = f"[{record.id}] {result.total} row(s)"
     if not result.rows:
         return (
-            f"{header}. The query itself is valid. If a filter was used, check the property path "
-            "and value with sample_schema before concluding that nothing matches."
+            f"{header} in all subscriptions in scope. The query is valid: a filter on the type "
+            "alone means that no such resource exists and nothing is connected to one. Check the "
+            "path and value of a filter on a property with sample_schema before concluding that "
+            "nothing matches."
         )
     parts = [f"{header}:"]
-    if result.total > LISTED_ROWS:
-        basis = "all rows" if not result.truncated else f"the first {len(result.rows)} rows"
+    parts += [
+        f"Note: {note}"
+        for used, missing, note in _PARTIAL_RESULTS
+        if used.search(result.kql) and not missing.search(result.kql)
+    ]
+    listed = SAMPLE_ROWS if record.counts else LISTED_ROWS
+    if record.counts:
+        parts.append(f"Exact distribution over all {result.total} rows:")
+        parts += [
+            json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
+            for row in record.counts[:LISTED_ROWS]
+        ]
+        parts.append(f"First {listed} rows:")
+    elif result.total > LISTED_ROWS:
+        basis = "all rows" if not result.truncated else f"only the first {len(result.rows)} rows"
         parts.append(f"Distribution over {basis}:")
         parts += _distributions(result.rows)
         parts.append(f"First {LISTED_ROWS} rows:")
@@ -489,7 +633,7 @@ def render_query(record: QueryRecord) -> str:
     if individual:
         parts += _missing_values(result.rows)
     lines = []
-    for row in result.rows[:LISTED_ROWS]:
+    for row in result.rows[:listed]:
         # 집계 행에서는 빈 값도 하나의 묶음이므로 그대로 보여 준다.
         shown = {
             key: value
@@ -544,7 +688,7 @@ def _paths(title: str, rows: list[dict[str, Any]], keyword: str, budget: int) ->
     wanted = {
         path: values
         for path, values in sorted(paths.items())
-        if keyword.casefold() in path.casefold()
+        if keyword.casefold() in " ".join([path, *values]).casefold()
     }
     header = f"{title}, sampled from {len(rows)} resources and not exhaustive:"
     if not wanted:
@@ -588,7 +732,9 @@ def _flatten(path: str, value: Any, paths: dict[str, list[str]], depth: int = 0)
         return
     if isinstance(value, dict):
         for key, item in value.items():
-            _flatten(f"{path}.{key}" if path else str(key), item, paths, depth + 1)
+            # 관리 ID처럼 리소스 ID가 키인 항목은 앱마다 경로가 달라지지 않게 합친다.
+            name = "*" if str(key).startswith("/") else str(key)
+            _flatten(f"{path}.{name}" if path else name, item, paths, depth + 1)
     elif isinstance(value, list):
         for item in value[:3]:
             _flatten(f"{path}[]", item, paths, depth + 1)

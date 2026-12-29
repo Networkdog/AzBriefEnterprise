@@ -7,8 +7,9 @@ removed or disclosed by :func:`finalize`, never delivered silently.
 from __future__ import annotations
 
 import re
+from typing import Any, Callable
 
-from src.agent.models import FIGURE_MARK, ActionItem, RelevanceStatus, UpdateReport
+from src.agent.models import FIGURE_MARK, ActionItem, Figure, RelevanceStatus, UpdateReport
 
 _MONTHS = (
     "january february march april may june july august september october november december".split()
@@ -34,6 +35,7 @@ _LENGTHS = {
     "ja": (350, 1_000, 420),
     "": (150, 430, 160),
 }
+MAX_READING_TIME = 2.4  # minutes; readers were promised one to two
 _PROCESS_WORDS = re.compile(
     r"Resource Graph|\bKQL\b|쿼리 결과|조회 결과|조사 결과에|제공된 (?:문서|자료)|query result|"
     r"supplied document|クエリ結果",
@@ -66,7 +68,12 @@ _KOREAN_PHRASES = (
         "'정식 출시되었습니다/정식으로 지원합니다'로 씁니다",
     ),
     (
-        re.compile(r"\[[^\]]*(?:확인|참고|참조)(?:합니다|하세요|하십시오|할 수 있습니다)\](?=\()"),
+        # "동작을 확인합니다" 같은 작업 단계는 그대로 두고, 문서를 보라는 말만 찾는다.
+        re.compile(
+            r"\[(?:[^\]]*(?:문서|가이드|안내|페이지|링크)[^\]]*확인|"
+            r"[^\]]*(?:방법|방식|절차|범위|예외|목록|조건|제한|차이)[을를] 확인|[^\]]*참[고조])"
+            r"(?:합니다|하세요|하십시오|할 수 있습니다)\](?=\()"
+        ),
         "문장 안의 말을 링크로 만들고, 문서를 보라는 문장을 따로 붙이지 않습니다",
     ),
     (re.compile(r"(?:검토|확인)(?:이|가) 필요합니다"), "무엇을 어디에서 확인하는지 직접 씁니다"),
@@ -77,6 +84,11 @@ _LINK_AFTER_SENTENCE = re.compile(
     r"(?<!\S)((?:[^\s.,\[\]()]+ ){0,4}[^\s.,\[\]()]*(?:니다|시오)) ?\(?\[[^\]\n]+\]\(([^)\s]+)\)\)?\.?"
 )
 _CASUAL_REQUEST = re.compile(r"(?<=[가-힣])세요(?![가-힣])")
+# Literal translations of "retire".
+_RETIRED = (
+    (re.compile(r"(?:퇴역|은퇴)(?=[되된될됩됐])"), "지원이 종료"),
+    (re.compile(r"퇴역|은퇴(?!자)"), "지원 종료"),
+)
 
 _DESTRUCTIVE = re.compile(
     r"(?<![\w-])(delete|purge|remove|destroy|rm|drop|truncate|reset|failover|stop|restart|"
@@ -173,6 +185,13 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
         )
     elif size < shortest:
         issues.append(f"body has only {size} {unit}; a newcomer cannot follow it yet.")
+    if report.reading_time > MAX_READING_TIME and size <= longest:
+        excess = 1 - MAX_READING_TIME * 0.95 / report.reading_time
+        issues.append(
+            "With its call to action the article takes longer than two minutes to read. Merge "
+            "actions with the same steps, shorten steps and body, and use about "
+            f"{excess * 100:.0f}% less text."
+        )
     if _length(report.environment, language) > environment_limit:
         issues.append(f"environment is longer than {environment_limit} {unit}; keep what matters.")
     headings = re.findall(r"(?m)^#+ .+$", report.body)
@@ -180,6 +199,11 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
         issues.append("body needs two or three '### ' headings and no other heading level.")
     if re.search(r"(?<!\()https?://", report.body + report.environment):
         issues.append("Replace raw URLs with links to document ids.")
+    if not re.search(r"\]\(https?://", report.body):
+        issues.append(
+            "body links no statement to its source. Make the words of two to five statements a "
+            "link, as in [supported until May 2029](D3); do not append ids or titles."
+        )
     if not report.references:
         issues.append("references is empty; name the documents the article is based on.")
 
@@ -201,22 +225,25 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
         for pattern, advice in _KOREAN_PHRASES:
             hits = list(dict.fromkeys(match[0] for match in pattern.finditer(text)))
             if hits:
-                issues.append(f"{advice}: \"{'\", \"'.join(hits[:4])}\"")
+                quoted = ", ".join(f'"{hit}"' for hit in hits[:4])
+                issues.append(f"{advice}: {quoted}")
 
     if report.relevance == RelevanceStatus.NOT_RELEVANT and report.actions:
         issues.append("Nothing here is affected, so actions must be empty.")
-    if (
-        report.category == "retirement"
-        and report.relevance == RelevanceStatus.RELEVANT
-        and not report.actions
-    ):
-        issues.append("Existing resources lose support, so the article needs a call to action.")
+    if report.category == "retirement" and not report.actions:
+        if report.relevance == RelevanceStatus.RELEVANT:
+            issues.append("Existing resources lose support, so the article needs a call to action.")
+        elif report.relevance == RelevanceStatus.UNKNOWN:
+            issues.append(
+                "Only the owners can tell whether they use what ends here, so the article needs "
+                "one action: where they look and what they do by the deadline if they use it."
+            )
     for name in _unnamed_owners(report)[:5]:
         issues.append(f"Name the subscription together with the resource: `{name}`.")
     groups = {group.id for group in report.impact_groups}
     for action in report.actions:
         unknown = [item for item in action.targets if item not in groups]
-        if unknown or not action.targets:
+        if unknown or (groups and not action.targets):
             issues.append(
                 f"targets of action '{action.task[:40]}' must be impact group ids "
                 f"({', '.join(sorted(groups)) or 'there are none'})."
@@ -301,13 +328,26 @@ def _tidy(report: UpdateReport) -> UpdateReport:
         if report.language == "ko":
             text = _LINK_AFTER_SENTENCE.sub(r"[\1](\2).", text)
             text = _CASUAL_REQUEST.sub("십시오", text)
+            for pattern, wording in _RETIRED:
+                text = pattern.sub(wording, text)
         return text
 
     fields = ("task", "why", "caution", "rollback")
     return report.model_copy(
         update={
+            "headline": tidy(report.headline),
+            "summary": tidy(report.summary),
             "body": tidy(report.body),
             "environment": tidy(report.environment),
+            "open_questions": [tidy(item) for item in report.open_questions],
+            "figures": [
+                Figure.model_validate(_map_text(figure.model_dump(), tidy))
+                for figure in report.figures
+            ],
+            "impact_groups": [
+                group.model_copy(update={"label": tidy(group.label)})
+                for group in report.impact_groups
+            ],
             "actions": [
                 action.model_copy(
                     update={
@@ -319,6 +359,16 @@ def _tidy(report: UpdateReport) -> UpdateReport:
             ],
         }
     )
+
+
+def _map_text(value: Any, change: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [_map_text(item, change) for item in value]
+    if isinstance(value, dict):
+        return {key: _map_text(item, change) for key, item in value.items()}
+    return value
 
 
 def finalize(report: UpdateReport, sources: str, disclosure: str) -> tuple[UpdateReport, list[str]]:

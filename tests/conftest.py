@@ -131,9 +131,10 @@ class FakeAgents:
         self.prompts: list[tuple[str, str]] = []
         self.tool_outputs: list[str] = []
         self.tool_calls: list[tuple[str, str]] = []
+        self.corrections: list[str] = []
 
     async def invoke(
-        self, role: str, prompt: str, *, call_tool: Any = None, **_: Any
+        self, role: str, prompt: str, *, call_tool: Any = None, review: Any = None, **_: Any
     ) -> AgentReply:
         self.prompts.append((role, prompt))
         if role == "reviewer":  # the service refuses a json_object request without the word
@@ -142,6 +143,8 @@ class FakeAgents:
             for name, arguments in self.tool_calls:
                 self.tool_outputs.append(await call_tool(name, arguments))
         text = self.answers[role].pop(0)
+        if review is not None:
+            self.corrections.append(await review(text))
         return AgentReply(text, 1, 100, 0, 10, 0.1)
 
     async def close(self) -> None:

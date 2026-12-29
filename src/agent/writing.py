@@ -34,7 +34,10 @@ MAX_FIGURES = 2
 MAX_LISTED_VISUALS = 40
 _INLINE_MARK = re.compile(r"[ \t]*(\[\[F\d+\]\])[ \t]*")
 _DOCUMENT_LINK = re.compile(r"\[([^\]]+)\]\((D\d+)\)")
-_BARE_DOCUMENT = re.compile(r"\s*[\[(](?:D\d+)(?:\s*,\s*D\d+)*[\])]")
+# Citations instead of links: [D1], (D1, D2), and ([D1], [D2]).
+_BARE_DOCUMENT = re.compile(
+    r"\s*(?:\(\s*\[D\d+\](?:\s*,?\s*\[D\d+\])*\s*\)|[\[(]D\d+(?:\s*,\s*D\d+)*[\])])"
+)
 # An id used as a word, as in "see D15"; VM sizes such as "D2 v3" are not ids.
 _NAMED_DOCUMENT = re.compile(r"(?<![\w./(\[-])D\d{1,3}(?![\w/)\]-])(?! ?v\d)", re.ASCII)
 
@@ -285,7 +288,7 @@ def to_report(
         language=language,
         headline=draft.headline.strip().rstrip(".。"),
         summary=draft.summary.strip(),
-        category=draft.category,
+        category="retirement" if update.update_type == "Retirement" else draft.category,
         importance=draft.importance,
         impact_level=draft.impact_level,
         relevance=notes.relevance,

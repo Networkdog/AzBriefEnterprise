@@ -3,11 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
+from azure.core.exceptions import HttpResponseError, ServiceResponseError
 
 import src.services.resource_graph as module
 from src.agent.scope import AnalysisScope, analysis_scope_context
 from src.config import get_settings
-from src.services.resource_graph import ResourceGraphService, apply_scope
+from src.services.resource_graph import QueryRejected, ResourceGraphService, apply_scope
 
 ORDER = "11111111-1111-4111-8111-111111111111"
 SHOP = "22222222-2222-4222-8222-222222222222"
@@ -106,9 +107,66 @@ def test_resource_group_scopes_become_filters_right_after_the_table() -> None:
     assert scoped.endswith("| where name has 'x | y'")
 
 
-@pytest.mark.parametrize("operator", ["union Resources", "join kind=inner (Resources) on id"])
-def test_a_scoped_query_with_a_second_table_is_refused(operator: str) -> None:
+def test_a_joined_table_is_scoped_as_well_and_union_is_refused() -> None:
     scope = AnalysisScope(resource_groups=("rg-a",))
-    with pytest.raises(ValueError, match="union or join"):
-        apply_scope(f"Resources | {operator}", scope)
+    inside = "| where (resourceGroup in~ ('rg-a'))"
+    joined = apply_scope("Resources | join kind=inner (AppServiceResources | take 1) on id", scope)
+    assert joined.startswith(f"Resources\n{inside} | join")
+    beside = "((resourceGroup in~ ('rg-a'))) or isempty(resourceGroup)"
+    assert f"(AppServiceResources\n| where {beside}  | take 1)" in joined
+
+    for refused in ("Resources | union Resources", "Resources | join Resources on id"):
+        with pytest.raises(ValueError, match="cannot contain union"):
+            apply_scope(refused, scope)
     assert "union" in apply_scope("Resources | where name has 'union'", scope)
+    # Subscriptions have no resource group, so the filter would remove them and the join find nothing.
+    with pytest.raises(ValueError, match="Start with the resources"):
+        apply_scope("ResourceContainers | join kind=inner (Resources) on subscriptionId", scope)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failures", "succeeds"), [(2, True), (3, False)])
+async def test_a_lost_connection_is_tried_again(graph, failures, succeeds) -> None:
+    service, requests = graph(1)
+    answer, lost = service._client.resources, [ServiceResponseError("reset")] * failures
+
+    def resources(request):
+        if lost:
+            raise lost.pop()
+        return answer(request)
+
+    service._client.resources = resources
+    if succeeds:
+        assert (await service.query("Resources | project name")).total == 1
+    else:
+        with pytest.raises(ServiceResponseError):
+            await service.query("Resources | project name")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_query_says_what_is_wrong_and_where(graph) -> None:
+    service, _ = graph(1)
+    kql = "Resources | project name, tier ==tostring(sku)"
+
+    def refuse(details: list[dict]):
+        def resources(request):
+            error = HttpResponseError("(BadRequest) Please provide below info")
+            error.response = SimpleNamespace(json=lambda: {"error": {"details": details}})
+            raise error
+
+        return resources
+
+    general = {"code": "InvalidQuery", "message": "Query is invalid."}
+    syntax = {"code": "ParserFailure", "message": "ParserFailure", "line": 1, "token": "=="}
+    service._client.resources = refuse([general, {**syntax, "characterPositionInLine": 31}])
+    with pytest.raises(QueryRejected, match="Syntax error at '==' after: Resources .* tier $"):
+        await service.query(kql)
+
+    unknown = {"code": "Default", "message": "Failed to resolve scalar expression named 'os'"}
+    service._client.resources = refuse([general, unknown])
+    with pytest.raises(QueryRejected, match="^Failed to resolve scalar expression named 'os'$"):
+        await service.query(kql)
+
+    service._client.resources = refuse([])
+    with pytest.raises(HttpResponseError):
+        await service.query(kql)

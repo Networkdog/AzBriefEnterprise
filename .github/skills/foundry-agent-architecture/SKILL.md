@@ -45,8 +45,10 @@ step needs judgement that neither code nor an existing role can provide, and sho
 - The rate limiter estimates the size of a request from its characters. A request above the deployment's tokens per
   minute is rejected with 429 on every attempt. Requests reach about 60,000 tokens; 100,000 per minute is the minimum
   and the diagnostics warn below it. `x-ratelimit-limit-tokens` of any answer shows the limit.
-- Publishing and calling need **Foundry User** (formerly Azure AI User) on the account. A new assignment takes up to ten
+- Publishing and calling need **Foundry User** (formerly Azure AI User) on the project. A new assignment takes up to ten
   minutes.
+- The web app and the WebJob can publish at the same time. The service answers one of them with 409 or 412, and
+  `publish()` compares again.
 - `store=false` means that the app has to send back every output item of a tool round, including reasoning items.
 - Changing the model: check the [model retirement dates](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirements)
   and that the model supports function calling, structured outputs, and the configured reasoning effort. The default name

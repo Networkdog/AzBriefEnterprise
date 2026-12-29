@@ -19,7 +19,7 @@ from src.agent.writing import (
 
 BASE = "https://learn.microsoft.com/en-us/azure"
 BODY = (
-    "### 연결이 거부됩니다\n\n"
+    f"### 연결이 거부됩니다\n\n[변경 일정]({BASE}/tls)이 나왔습니다. "
     + "Storage는 2027년 2월 1일부터 TLS 1.0 연결을 거부합니다. " * 8
     + "\n\n### 클라이언트를 먼저 바꿉니다\n\n"
     + "오래된 라이브러리는 TLS 1.2를 협상하지 못합니다. " * 6
@@ -31,7 +31,8 @@ def _draft(**changes) -> Draft:
     values = dict(
         headline="Storage가 TLS 1.0 연결을 받지 않습니다.",
         summary="2027년 2월 1일부터 TLS 1.0 클라이언트는 접속하지 못합니다.",
-        body="### 달라지는 점\n\n연결이 [2027년 2월부터 거부됩니다](D1). [[F1]] 근거 문서 [D1]",
+        body="### 달라지는 점\n\n연결이 [2027년 2월부터 거부됩니다](D1). [[F1]] 근거 문서 [D1]\n\n"
+        "예외는 없습니다([D1], [D9]). 미리 준비합니다(D1).",
         figures=[
             dict(
                 id="F1",
@@ -86,7 +87,8 @@ def test_ids_resolve_to_known_pages_and_unknown_ids_disappear(fakes, factory) ->
     report = _report(fakes, factory, _draft())
 
     assert f"[2027년 2월부터 거부됩니다]({BASE}/storage/tls)" in report.body
-    assert "[D1]" not in report.body
+    assert "D1" not in report.body
+    assert report.body.endswith("예외는 없습니다. 미리 준비합니다.")
     assert "\n\n[[F1]]\n\n" in report.body
     assert [figure.image_url for figure in report.figures] == [f"{BASE}/storage/media/flow.png"]
     assert [item.url for item in report.references] == [f"{BASE}/storage/tls"]
@@ -101,6 +103,10 @@ def test_an_id_used_as_a_word_becomes_the_title_of_its_page(fakes, factory) -> N
         f"지원 리전은 [TLS]({BASE}/storage/tls)의 표에서 확인하십시오.",
         questions[1],
     ]
+
+
+def test_an_announced_retirement_stays_one(fakes, factory) -> None:
+    assert _report(fakes, factory, _draft(category="sdk_tooling")).category == "retirement"
 
 
 def test_figures_are_placed_once_and_never_forgotten() -> None:
@@ -119,13 +125,38 @@ def test_a_sound_report_passes_and_each_defect_is_named(factory) -> None:
     assert "2028-03" in issues(summary="2028년 3월부터 거부됩니다.")
     assert "'750 MB' does not appear" in issues(summary="750 MB까지 보냅니다.")
     assert "500 MB" not in issues(summary="500 MB까지 보냅니다.")
+    assert "links no statement" in issues(body=BODY.replace("https://", "/"))
     assert "Name the subscription" in issues(environment="stlegacy가 TLS 1.0을 허용합니다.")
     assert "needs a call to action" in issues(actions=[])
     assert "actions must be empty" in issues(relevance="not_relevant")
+    assert "where they look" in issues(actions=[], relevance="unknown")
     assert "Do not mention how" in issues(environment="Resource Graph에서 확인했습니다.")
     assert "의존명사 대신" in issues(summary="연결이 거부된다는 점입니다.")
     assert "Leave out the least important" in issues(body=BODY * 3)
+    steps = ["클라이언트 라이브러리를 새 버전으로 올리고 검증 환경에서 연결을 시험합니다."] * 9
+    long_action = sound.actions[0].model_copy(update={"steps": steps})
+    assert "longer than two minutes" in issues(actions=[long_action] * 3)
     assert "Ids are not visible to the reader: D3" in issues(summary="자세한 내용은 D3에 있습니다.")
+
+
+@pytest.mark.parametrize(
+    ("sentence", "points_to_a_page"),
+    [
+        ("자세한 절차는 공식 문서에서 확인하십시오", True),
+        ("설정 방법을 확인할 수 있습니다", True),
+        ("전환 안내를 참고하십시오", True),
+        ("앱 상태와 함수 동작을 확인합니다", False),
+        ("예상 비용을 평가 보고서에서 확인합니다", False),
+    ],
+)
+def test_only_a_link_that_sends_the_reader_away_is_returned(
+    factory, sentence, points_to_a_page
+) -> None:
+    report = factory.report(
+        body=f"{BODY}\n\n[{sentence}]({BASE}/tls).",
+        references=[Reference(title="TLS", url=f"{BASE}/tls")],
+    )
+    assert bool(find_issues(report, SOURCES)) == points_to_a_page
 
 
 def test_a_product_name_from_the_sources_is_not_taken_for_a_leaked_id(factory) -> None:
@@ -166,7 +197,8 @@ def test_form_is_settled_without_asking_the_writer_again(factory) -> None:
     report = factory.report(
         body="### 제목\n디스크만 복제했고, VM은 켜지 않았습니다([복제 범위](https://learn.microsoft.com/a)). "
         "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다. 그대로 쓰지 마세요.",
-        environment="psql-order (shop-prod)은 공개되어 있습니다.",
+        environment="psql-order (shop-prod)은 공개되어 있습니다. 확장은 4월에 퇴역됩니다.",
+        figures=[Figure(id="F1", kind="comparison", title="퇴역 기능별 경로", rows=[["은퇴일"]])],
         impact_groups=[group],
     )
     tidy, _ = finalize(report, report.model_dump_json(), "{values}")
@@ -175,6 +207,7 @@ def test_form_is_settled_without_asking_the_writer_again(factory) -> None:
         "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다. 그대로 쓰지 마십시오."
     )
     assert tidy.environment.startswith("shop-prod / psql-order은")
+    assert tidy.environment.endswith("확장은 4월에 지원이 종료됩니다.")
 
 
 @pytest.mark.parametrize(

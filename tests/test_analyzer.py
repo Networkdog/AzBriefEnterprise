@@ -45,7 +45,9 @@ def _notes() -> str:
             "documents": ["D1"],
             "relevance": "relevant",
             "findings": [{"statement": "stlegacy allows TLS 1.0", "evidence": ["Q1"]}],
-            "impact_groups": [{"label": "TLS 1.0 허용", "query": "Q1", "column": "", "values": []}],
+            "impact_groups": [
+                {"label": "TLS 1.0 허용", "query": "Q1", "column": "", "values": [], "resources": 1}
+            ],
             "unknowns": [],
         }
     )
@@ -119,6 +121,7 @@ async def test_documents_and_environment_reach_the_writer_and_become_a_report(
     report = await analyzer.analyze_update(factory.update())
 
     assert [role for role, _ in agents.prompts] == ["researcher", "writer"]
+    assert agents.corrections == [""]
     research_prompt, writing_prompt = (prompt for _, prompt in agents.prompts)
     assert "TLS 1.0 support ends on February 1, 2027." in research_prompt
     assert "PCI DSS" in research_prompt and "PCI DSS" in writing_prompt

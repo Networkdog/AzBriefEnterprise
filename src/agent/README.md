@@ -3,7 +3,7 @@
 [프로젝트 README](../../README.md) > [`src`](../README.md) > `agent`
 
 Azure Update 하나를 조직의 환경에 맞춘 해설서(`UpdateReport`)로 만듭니다. 순서는 정해져 있고 반복은
-두 곳뿐입니다. 조사 에이전트가 도구를 부르는 동안, 그리고 초안에 문제가 있을 때 한 번입니다.
+조사 에이전트가 도구를 부르는 동안뿐입니다. 조사 결론과 초안은 문제가 있을 때 각각 한 번만 되돌려 보냅니다.
 
 ## 단계
 
@@ -11,7 +11,7 @@ Azure Update 하나를 조직의 환경에 맞춘 해설서(`UpdateReport`)로 �
 |---|---|---|
 | 1. 수집 | [`documents.py`](documents.py) | 공지 원문, 링크 문서, 그 안의 링크 목록을 가져옵니다. 같은 문서의 변형 URL은 하나로 봅니다 |
 | 1. 환경 | [`environment.py`](environment.py) | 리소스 유형별 구성과 큰 구독을 요약합니다. 한 시간 동안 모든 분석이 함께 씁니다 |
-| 2. 조사 | [`research.py`](research.py) | `researcher`가 문서를 두 단계까지 골라 읽고, Resource Graph·ARM·비용을 조회합니다. 영향 묶음은 쿼리로 다시 세어 정확한 수와 구독별 분포를 만듭니다 |
+| 2. 조사 | [`research.py`](research.py) | `researcher`가 문서를 두 단계까지 골라 읽고, Resource Graph·ARM·비용을 조회합니다. 영향 묶음은 쿼리로 다시 세어 정확한 수와 구독별 분포를 만듭니다. 묶음이 비었거나 대상의 일부만 담으면 `review()`가 되돌려 보냅니다 |
 | 3. 작성 | [`writing.py`](writing.py) | 문서 전문과 조사 결과를 `writer`에게 주고 초안을 `UpdateReport`로 바꿉니다. 번역도 여기에 있습니다 |
 | 4. 검사 | [`checks.py`](checks.py) | 날짜·수치·이름·링크·분량·그림을 코드로 대조합니다. 문제가 있으면 한 번 다시 쓰게 하고, 남은 것은 지우거나 밝힙니다 |
 | 조립 | [`analyzer.py`](analyzer.py) | 위 단계를 순서대로 실행하는 `UpdateAnalyzer`. 명령 검증과 역할 평가도 맡습니다 |
