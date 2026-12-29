@@ -1,13 +1,20 @@
 """Entry point of the triggered WebJob; its exit code marks an execution as failed."""
 
+import asyncio
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import src.scheduler as scheduler
+from src.admin.configuration import AutomaticRunLease
 
 UTC = timezone.utc
+LEASE = AutomaticRunLease(
+    schedule_key="admin:1",
+    scheduled_for=datetime(2026, 9, 1, 14, 30, tzinfo=UTC),
+    claimed_at=datetime(2026, 9, 1, 14, 31, tzinfo=UTC),
+)
 
 
 def test_scheduler_logs_unhandled_error_and_flushes_before_exit(monkeypatch):
@@ -118,21 +125,12 @@ class TestDispatchScheduledDigest:
 
     @pytest.mark.asyncio
     async def test_due_dispatch_runs_once_and_releases_the_lease(self, monkeypatch):
-        lease = type(
-            "Lease",
-            (),
-            {
-                "schedule_key": "admin:1",
-                "scheduled_for": datetime(2026, 9, 1, 14, 30, tzinfo=UTC),
-            },
-        )()
-
         class Configuration:
             def __init__(self):
                 self.released = []
 
             async def claim_due_automatic_run(self, now=None):
-                return lease
+                return LEASE
 
             async def release_automatic_run(self, claimed):
                 self.released.append(claimed)
@@ -149,4 +147,26 @@ class TestDispatchScheduledDigest:
         monkeypatch.setattr(scheduler, "run_scheduled_digest", run)
 
         assert await scheduler.dispatch_scheduled_digest() == 0
-        assert configuration.released == [lease]
+        assert configuration.released == [LEASE]
+
+    @pytest.mark.asyncio
+    async def test_the_lease_is_renewed_while_the_digest_runs(self, monkeypatch):
+        configuration = AsyncMock()
+        configuration.claim_due_automatic_run.return_value = LEASE
+        # Storage that does not answer once must not end the run.
+        configuration.renew_automatic_run.side_effect = [OSError("no answer"), *[None] * 1000]
+
+        async def run(dry_run=False):
+            while configuration.renew_automatic_run.await_count < 2:
+                await asyncio.sleep(0)
+            return 0
+
+        monkeypatch.setattr("src.admin.configuration.LEASE_RENEWAL_S", 0)
+        monkeypatch.setattr(
+            "src.admin.configuration.get_admin_configuration", lambda: configuration
+        )
+        monkeypatch.setattr(scheduler, "run_scheduled_digest", run)
+
+        assert await asyncio.wait_for(scheduler.dispatch_scheduled_digest(), 5) == 0
+        configuration.renew_automatic_run.assert_awaited_with(LEASE)
+        configuration.release_automatic_run.assert_awaited_once_with(LEASE)

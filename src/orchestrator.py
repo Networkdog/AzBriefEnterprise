@@ -128,7 +128,7 @@ async def _select_targets(record: "RunRecord", rss_parser: Any) -> list:
     if selection.mode == "checkpoint":
         since = await resolve_since(record.since, record)
         record.since = since
-        return _filter_updates(await rss_parser.get_updates(), since)
+        return _filter_updates(await rss_parser.get_updates_since(since), since)
 
     if selection.mode == "date_range":
         updates = await rss_parser.get_updates_by_date_range(
@@ -165,30 +165,32 @@ class _WatermarkCursor:
     """
 
     def __init__(self, targets: list):
-        self._targets = targets
+        self._published = [
+            _ensure_utc(update.published_date) if update.published_date else None
+            for update in targets
+        ]
         self._finished: set[int] = set()
         self.cursor = 0
-        self.watermark: Optional[datetime] = None
 
     def finish(self, index: int) -> None:
         """Mark target ``index`` (0-based) done and advance the prefix."""
         self._finished.add(index)
-        advanced = False
-        while self.cursor < len(self._targets) and self.cursor in self._finished:
+        while self.cursor in self._finished:
             self.cursor += 1
-            advanced = True
-        if not advanced:
-            return
-        published = self._targets[self.cursor - 1].published_date
-        if published is None:
-            return
-        candidate = _ensure_utc(published)
-        if self.watermark is None or candidate > self.watermark:
-            self.watermark = candidate
+
+    @property
+    def watermark(self) -> Optional[datetime]:
+        """Time before the first open update.
+
+        The next run selects what was published after it, and many announcements share their time.
+        """
+        first_open = self._published[self.cursor] if self.pending else None
+        done = [published for published in self._published[: self.cursor] if published]
+        return max((time for time in done if not first_open or time < first_open), default=None)
 
     @property
     def pending(self) -> int:
-        return len(self._targets) - self.cursor
+        return len(self._published) - self.cursor
 
 
 @dataclass
@@ -477,28 +479,48 @@ async def resolve_since(
 ) -> datetime:
     """Decide where a run starts: the caller's value, the checkpoint, or 24h ago.
 
+    The first scheduled run stores its start. Without it, a window in which nothing was
+    published or nothing could be explained would be lost when the next run starts more than
+    24 hours later.
+
     Args:
         explicit: Instant supplied by the caller, or None to resume.
         record: Optional run record that receives a diagnostic when the
-            checkpoint cannot be read.
+            checkpoint cannot be read or created.
 
     Returns:
         An aware UTC datetime.
     """
     if explicit is not None:
         return _ensure_utc(explicit)
+    store = get_checkpoint_store()
     try:
-        stored = await get_checkpoint_store().get()
+        stored = await store.get()
     except Exception as exc:
         logger.warning("checkpoint_read_failed", error=str(exc))
         if record is not None:
+            # Moving the checkpoint would skip what lies between it and these 24 hours.
+            record.commit_checkpoint = False
             record.add_exception_issue(
                 "checkpoint",
                 exc,
-                prefix="Checkpoint read failed; fell back to the last 24 hours: ",
+                prefix="Checkpoint read failed; this run covers the last 24 hours and does not move it: ",
             )
-        stored = None
-    return stored or default_since()
+        return default_since()
+    if stored is not None:
+        return stored
+    since = default_since()
+    if record is not None and record.commit_checkpoint and not record.dry_run:
+        try:
+            await store.advance(since)
+        except Exception as exc:
+            logger.warning("checkpoint_commit_failed", run_id=record.run_id, error=str(exc))
+            record.add_exception_issue(
+                "checkpoint",
+                exc,
+                prefix="Checkpoint could not be created; the next run starts 24 hours back: ",
+            )
+    return since
 
 
 async def _commit_checkpoint(record: RunRecord) -> None:

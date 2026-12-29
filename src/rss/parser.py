@@ -4,7 +4,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Optional
@@ -19,6 +19,9 @@ logger = get_logger()
 AZURE_UPDATE_RSS_URL = "https://www.microsoft.com/releasecommunications/api/v2/azure/rss"
 AZURE_UPDATE_API_BASE = "https://www.microsoft.com/releasecommunications/api/v2/azure"
 AZURE_UPDATE_API_PAGE_SIZE = 100
+_ATOM_UPDATED = "{http://www.w3.org/2005/Atom}updated"
+# A change within this time after publication is a correction of the same announcement.
+CORRECTION_PERIOD = timedelta(days=7)
 
 # Query parameters that are pure tracking noise — stripped from surfaced URLs so
 # reference docs read as clean, professional links rather than telemetry blobs.
@@ -85,6 +88,18 @@ def clean_url(url: str) -> str:
 # ``scripts/crawl_azure_updates.py``. Date-range queries use it when available
 # and otherwise query the Release Communications API with a bounded filter.
 HISTORY_ARCHIVE_PATH = Path(__file__).resolve().parents[2] / "data" / "azure_updates_history.jsonl"
+
+
+def announced_at(published: Optional[datetime], modified: Optional[datetime]) -> Optional[datetime]:
+    """When an announcement got the text it has now.
+
+    A feature that moves from preview to general availability keeps its announcement, id, and
+    publication date; the same happens when a retirement is postponed. Only the modification
+    date tells that there is news, so runs that select by date would miss it.
+    """
+    if published and modified and modified - published > CORRECTION_PERIOD:
+        return modified
+    return published
 
 
 @dataclass
@@ -237,7 +252,10 @@ class AzureUpdateParser:
                     title=title,
                     description=self._clean_html(raw_description),
                     link=link,
-                    published_date=self._parse_published_date(pub_date_raw),
+                    published_date=announced_at(
+                        self._parse_published_date(pub_date_raw),
+                        self._parse_iso_date(self._get_xml_text(item, _ATOM_UPDATED)),
+                    ),
                     categories=categories,
                     azure_services=self._extract_azure_services(title, categories),
                     update_type=self._extract_update_type(categories, title),
@@ -517,6 +535,22 @@ class AzureUpdateParser:
         logger.info("Parsed Azure updates", count=len(updates))
         return updates
 
+    async def get_updates_since(self, since: datetime) -> list[AzureUpdate]:
+        """Fetch the updates announced since an instant, even when the feed starts later.
+
+        The feed holds the latest 200 announcements. A run that resumes after a long pause, or a
+        weekly run after a large conference, needs older ones as well.
+
+        Args:
+            since: Aware start of the window. Earlier updates may be part of the result.
+        """
+        updates = await self.get_updates()
+        dates = [update.published_date for update in updates if update.published_date]
+        if dates and min(dates) > since:
+            logger.info("rss_feed_starts_later", since=since.isoformat())
+            return await self.get_updates_by_date_range(since)
+        return updates
+
     async def get_updates_by_date_range(
         self,
         start_date: datetime,
@@ -622,7 +656,12 @@ class AzureUpdateParser:
         start_date: datetime,
         end_date: Optional[datetime],
     ) -> list[AzureUpdate]:
-        """Fetch a bounded historical range from the Release Communications API."""
+        """Fetch a bounded historical range from the Release Communications API.
+
+        Raises:
+            httpx.HTTPError: The API could not be read. A run must not continue without these
+                updates, because its checkpoint would move past them.
+        """
         start = start_date.replace(
             hour=0,
             minute=0,
@@ -641,9 +680,14 @@ class AzureUpdateParser:
             if end_date
             else None
         )
-        date_filter = f"created ge {start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
-        if end:
-            date_filter += f" and created le {end.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        # The caller compares the date of the current text, which is one of the two.
+        ranges = []
+        for column in ("created", "modified"):
+            bounds = f"{column} ge {start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            if end:
+                bounds += f" and {column} le {end.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            ranges.append(f"({bounds})")
+        date_filter = " or ".join(ranges)
 
         updates: list[AzureUpdate] = []
         skip = 0
@@ -690,7 +734,7 @@ class AzureUpdateParser:
                 end=end.isoformat() if end else "now",
                 error_type=type(error).__name__,
             )
-            return []
+            raise
 
         logger.info(
             "Fetched Azure Update date range",
@@ -774,7 +818,10 @@ class AzureUpdateParser:
             title=title,
             description=self._clean_html(record.get("description", "") or ""),
             link=self._build_update_link(update_id),
-            published_date=self._parse_iso_date(record.get("created", "")),
+            published_date=announced_at(
+                self._parse_iso_date(record.get("created", "")),
+                self._parse_iso_date(record.get("modified", "")),
+            ),
             categories=categories,
             azure_services=products or self._extract_azure_services(title, categories),
             update_type=update_type,

@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from structlog.contextvars import bound_contextvars, get_contextvars
@@ -66,6 +67,16 @@ class TestWatermarkCursor:
         first = cursor.watermark
         cursor.finish(1)
         assert cursor.watermark == first
+
+    def test_an_open_update_of_the_same_time_stays_ahead_of_the_watermark(self):
+        shared = datetime(2026, 8, 2, tzinfo=UTC)
+        targets = [*_targets(1), *(_update(number, shared) for number in (1, 2, 3))]
+        cursor = _WatermarkCursor(targets)
+        for number in (0, 1, 2):
+            cursor.finish(number)
+        assert _filter_updates(targets, cursor.watermark) == targets[1:]
+        cursor.finish(3)
+        assert cursor.watermark == shared
 
     def test_missing_published_date_is_tolerated(self):
         targets = [_update(0, None), _update(1, datetime(2026, 8, 2, tzinfo=UTC))]
@@ -138,6 +149,10 @@ class _FakeParser:
 
     async def get_updates(self):
         self.calls.append(("feed",))
+        return self._updates
+
+    async def get_updates_since(self, since):
+        self.calls.append(("since", since))
         return self._updates
 
     async def get_updates_by_date_range(self, start_date, end_date):
@@ -491,10 +506,23 @@ class TestCheckpoint:
         assert analyzer.seen == ["u1", "u2"]
 
     @pytest.mark.asyncio
+    async def test_the_first_window_stays_open_until_its_updates_are_explained(self, checkpoint):
+        store = checkpoint()
+        record, _, _ = await _run([], _record(since=None))
+        assert store.advanced == [record.since]
+
+        store = checkpoint()
+        updates = [_update(number, datetime.now(UTC)) for number in range(4)]
+        outage = _FakeAnalyzer(fail_ids={update.id for update in updates})
+        record, _, _ = await _run(updates, _record(since=None), outage)
+        assert record.pending == 4 and store.stored == record.since < updates[0].published_date
+
+    @pytest.mark.asyncio
     async def test_a_manual_run_never_moves_the_scheduled_checkpoint(self, checkpoint):
         store = checkpoint()
-        record, _, _ = await _run(_targets(2), _record(commit_checkpoint=False))
-        assert store.advanced == [] and not record.checkpoint_committed
+        for since in (datetime(2026, 7, 1, tzinfo=UTC), None):
+            record, _, _ = await _run(_targets(2), _record(since=since, commit_checkpoint=False))
+            assert store.advanced == [] and not record.checkpoint_committed
 
     @pytest.mark.asyncio
     async def test_an_unreachable_store_costs_a_repetition_not_the_digest(self, checkpoint):
@@ -506,7 +534,15 @@ class TestCheckpoint:
 
         record, _, _ = await _run([], _record(since=None))
         assert record.since > datetime.now(UTC) - timedelta(hours=25)
-        assert "fell back to the last 24 hours: blob unreachable" in record.issues[0]["message"]
+        assert "covers the last 24 hours" in record.issues[0]["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_checkpoint_that_could_not_be_read_stays_where_it_is(self, checkpoint):
+        store = checkpoint(stored=datetime(2026, 7, 1, tzinfo=UTC))
+        store.get = AsyncMock(side_effect=RuntimeError("blob unreachable"))
+        record, analyzer, _ = await _run([_update(1, datetime.now(UTC))], _record(since=None))
+        assert analyzer.seen == ["u1"]
+        assert store.advanced == [] and not record.checkpoint_committed
 
 
 class TestRunIssues:

@@ -74,6 +74,18 @@ async def run_scheduled_digest(dry_run: bool = False) -> int:
     return 0
 
 
+async def _keep_lease(configuration, lease) -> None:
+    """Renew the lease until the run ends. A run that is cut off stops renewing and starts again."""
+    from src.admin.configuration import LEASE_RENEWAL_S
+
+    while True:
+        await asyncio.sleep(LEASE_RENEWAL_S)
+        try:
+            await configuration.renew_automatic_run(lease)
+        except Exception as exc:
+            logger.warning("scheduled_dispatch_renew_failed", error=str(exc))
+
+
 async def dispatch_scheduled_digest(
     dry_run: bool = False,
     now: Optional[datetime] = None,
@@ -96,12 +108,16 @@ async def dispatch_scheduled_digest(
         "scheduled_dispatch_claimed",
         schedule_key=lease.schedule_key,
         scheduled_for=lease.scheduled_for.isoformat(),
+        starts=lease.starts,
     )
     result = 1
+    keeper = asyncio.create_task(_keep_lease(configuration, lease))
     try:
         result = await run_scheduled_digest(dry_run=dry_run)
     except Exception as exc:
         logger.error("scheduled_dispatch_run_failed", error=str(exc))
+    finally:
+        keeper.cancel()
     try:
         await configuration.release_automatic_run(lease)
     except Exception as exc:

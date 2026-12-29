@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 
+import httpx
 import pytest
 
 from src.rss.parser import AzureUpdate, AzureUpdateParser, clean_url
@@ -91,6 +92,22 @@ class TestAzureUpdateParser:
         updates = parser.parse_feed(xml)
         assert updates[0].update_type == "General Availability"
         assert updates[1].update_type == "Public Preview"
+
+    def test_an_announcement_with_a_new_stage_counts_from_that_day(self):
+        """Preview items that become generally available keep their pubDate in the feed."""
+        item = """<item><title>[Launched] Generally Available: IPv6 for WAF</title>
+<link>https://azure.microsoft.com/updates?id={id}</link><guid>{id}</guid>
+<pubDate>Mon, 05 Oct 2026 17:41:41 Z</pubDate>{updated}</item>"""
+        stamp = '<a:updated xmlns:a="http://www.w3.org/2005/Atom">{}</a:updated>'
+        items = [
+            item.format(id=1, updated=stamp.format("2026-12-28T17:28:27Z")),
+            item.format(id=2, updated=stamp.format("2026-10-07T09:00:00Z")),
+            item.format(id=3, updated=""),
+        ]
+        updates = AzureUpdateParser().parse_feed(f"<rss><channel>{''.join(items)}</channel></rss>")
+        published = datetime(2026, 10, 5, 17, 41, 41, tzinfo=timezone.utc)
+        changed = datetime(2026, 12, 28, 17, 28, 27, tzinfo=timezone.utc)
+        assert [update.published_date for update in updates] == [changed, published, published]
 
     def test_parse_feed_retirement_type(self, sample_rss_xml):
         """Retirement updates are correctly classified."""
@@ -201,6 +218,14 @@ class TestHistoryArchiveMerge:
         assert update.azure_services == ["Azure Kubernetes Service (AKS)"]
         assert update.published_date.month == 3
         assert update.link == "https://azure.microsoft.com/en-us/updates?id=555870"
+
+    def test_history_record_counts_from_its_last_announcement(self):
+        """A postponed retirement is news on the day its text changed."""
+        record = {"id": "503883", "created": "2025-09-27T10:00:00Z", "modified": ""}
+        parser = AzureUpdateParser()
+        assert parser._history_record_to_update(record).published_date.year == 2025
+        record["modified"] = "2026-06-22T08:30:00.1234567Z"
+        assert parser._history_record_to_update(record).published_date.month == 6
 
     def test_history_record_type_from_status(self):
         """Update type falls back to the status field when categories don't match."""
@@ -359,6 +384,55 @@ class TestHistoryArchiveMerge:
         assert [update.id for update in result] == ["111"]
         assert api_calls == [(start, end)]
 
+    async def test_a_window_older_than_the_feed_is_read_from_the_api(self, monkeypatch):
+        """A run after a long pause must not lose what the feed no longer lists."""
+        feed = """<rss><channel><item><title>Newest</title><guid>9</guid>
+<link>https://azure.microsoft.com/updates?id=9</link>
+<pubDate>Mon, 21 Dec 2026 10:00:00 Z</pubDate></item></channel></rss>"""
+        ranges = []
+
+        async def fetch_feed():
+            return feed
+
+        async def fetch_range(start, end):
+            ranges.append((start, end))
+            record = {"id": "8", "title": "Older", "created": "2026-10-20T10:00:00Z"}
+            return [parser._history_record_to_update(record)]
+
+        parser = AzureUpdateParser()
+        monkeypatch.setattr(parser, "fetch_feed", fetch_feed)
+        monkeypatch.setattr(parser, "load_history_updates", lambda path=None: [])
+        monkeypatch.setattr(parser, "_fetch_api_updates_by_date_range", fetch_range)
+
+        covered = await parser.get_updates_since(datetime(2026, 12, 22, tzinfo=timezone.utc))
+        assert [update.id for update in covered] == ["9"] and ranges == []
+
+        since = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        assert [update.id for update in await parser.get_updates_since(since)] == ["9", "8"]
+        assert ranges == [(since, None)]
+
+    async def test_an_unreadable_range_is_not_taken_for_an_empty_one(self, monkeypatch):
+        """The checkpoint would move past updates that nobody has seen."""
+
+        class Unavailable:
+            def __init__(self, **_):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return None
+
+            async def get(self, url, params):
+                raise httpx.ConnectTimeout("release API unavailable")
+
+        monkeypatch.setattr("src.rss.parser.httpx.AsyncClient", Unavailable)
+        with pytest.raises(httpx.ConnectTimeout):
+            await AzureUpdateParser()._fetch_api_updates_by_date_range(
+                datetime(2026, 1, 1), datetime(2026, 1, 31)
+            )
+
     async def test_range_api_filters_pages_and_normalizes_records(self, monkeypatch):
         """The historical API request is bounded, paged, and normalized."""
         requests = []
@@ -412,7 +486,8 @@ class TestHistoryArchiveMerge:
         assert all(request[1]["$top"] == "100" for request in requests)
         assert all(
             request[1]["$filter"]
-            == "created ge 2026-01-01T00:00:00Z and created le 2026-01-31T23:59:59Z"
+            == "(created ge 2026-01-01T00:00:00Z and created le 2026-01-31T23:59:59Z) or "
+            "(modified ge 2026-01-01T00:00:00Z and modified le 2026-01-31T23:59:59Z)"
             for request in requests
         )
 
