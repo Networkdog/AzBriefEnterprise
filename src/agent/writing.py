@@ -1,26 +1,24 @@
 """Writing step: the draft contract, its request, and the conversion into a report.
 
-The writer refers to documents and images by id (``D3``, ``V2``) and names resources that the
-research step returned. URLs and resource rows are filled in here, so they cannot be invented.
+The writer refers to documents by id (``D3``) and names resources that the research step
+returned. URLs and resource rows are filled in here, so they cannot be invented. Figures are
+added afterwards by :mod:`src.agent.illustrating`.
 """
 
 from __future__ import annotations
 
-import json
 import re
-from typing import Iterable, Optional
+from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.agent.documents import Document, DocumentLibrary, Visual
-from src.agent.instructions import language_rules
+from src.agent.checks import separate_paragraphs, settle_titles, title_issues
+from src.agent.documents import Document, DocumentLibrary
+from src.agent.illustrating import scene_problems
+from src.agent.instructions import label_rules, language_rules
 from src.agent.models import (
     FIGURE_MARK,
     ActionItem,
-    Figure,
-    FigureKind,
-    FigurePoint,
-    FlowLane,
     ImpactGroup,
     Level,
     Reference,
@@ -30,10 +28,12 @@ from src.agent.models import (
 from src.agent.research import ResearchNotes, ResearchSession, render_query
 from src.rss.parser import AzureUpdate
 
-MAX_FIGURES = 2
-MAX_LISTED_VISUALS = 40
-_INLINE_MARK = re.compile(r"[ \t]*(\[\[F\d+\]\])[ \t]*")
-_DOCUMENT_LINK = re.compile(r"\[([^\]]+)\]\((D\d+)\)")
+_HEADING = re.compile(r"(?m)^#+ (.+)$")
+_ANY_MARK = re.compile(r"[ \t]*\[\[F\d+\]\]")
+_NUMBERED_LABEL = re.compile(r"\s*\[(\d+)\]\s*(.*\S)\s*", re.DOTALL)
+# [words](D1), and with more than one id also [words](D1, D2) and [words][D1].
+_DOCUMENT_LINK = re.compile(r"\[(?!D\d+\])([^\[\]]+)\][(\[](D\d+)(?:\s*,\s*D\d+)*[)\]]")
+_LINKED_CHARS = {"ko": (24, 9), "": (40, 20)}  # longest link, least that is kept of a longer one
 # Citations instead of links: [D1], (D1, D2), and ([D1], [D2]).
 _BARE_DOCUMENT = re.compile(
     r"\s*(?:\(\s*\[D\d+\](?:\s*,?\s*\[D\d+\])*\s*\)|[\[(]D\d+(?:\s*,\s*D\d+)*[\])])"
@@ -42,23 +42,25 @@ _BARE_DOCUMENT = re.compile(
 _NAMED_DOCUMENT = re.compile(r"(?<![\w./(\[-])D\d{1,3}(?![\w/)\]-])(?! ?v\d)", re.ASCII)
 
 
+def linked_words(label: str, language: str) -> tuple[str, str]:
+    """Split the words of a long link into plain text and the last few words, which are linked.
+
+    A link over a whole sentence underlines several lines. What the source confirms is mostly said
+    at the end. Names and dates are never divided.
+    """
+    longest, kept = _LINKED_CHARS.get(language, _LINKED_CHARS[""])
+    if len(label) > longest:
+        for space in reversed(list(re.finditer(" +", label))):
+            lead, words = label[: space.start()], label[space.end() :]
+            marked = lead.count("`") % 2 or lead.count("**") % 2
+            named = language == "ko" and re.search(r"[A-Za-z\d]$|\d[년월]$", lead)
+            if len(words) >= kept and not marked and not named:
+                return label[: space.end()], words
+    return "", label
+
+
 class _Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class DraftFigure(_Draft):
-    """Figure as requested by the writer."""
-
-    id: str = Field(description="F1 or F2, matching the [[F1]] line in the body.")
-    kind: FigureKind
-    title: str
-    caption: str
-    image: str = Field(description="Image id such as V3 for kind image, otherwise empty.")
-    columns: list[str] = Field(description="Column headers for kind comparison.")
-    rows: list[list[str]] = Field(description="Rows for kind comparison.")
-    lanes: list[FlowLane] = Field(description="One or two lanes for kind flow.")
-    points: list[FigurePoint] = Field(description="Points for kind timeline or bars.")
-    unit: str = Field(description="Unit of the values for kind bars.")
 
 
 class DraftAction(_Draft):
@@ -88,7 +90,6 @@ class Draft(_Draft):
     headline: str
     summary: str
     body: str
-    figures: list[DraftFigure]
     environment: str
     actions: list[DraftAction]
     open_questions: list[str]
@@ -148,7 +149,6 @@ def writing_material(
         ("Environment profile", environment),
         ("Azure Update", announcement),
         ("Documents", library.writer_text(documents) or "No document could be read."),
-        ("Available images", _visual_list(library.visuals_of(documents))),
         ("Relation to the environment", notes.relevance.value),
         ("Impact groups", "\n".join(describe_group(group) for group in groups) or "None."),
         ("Findings in the environment", "\n".join(findings) or "None."),
@@ -195,17 +195,6 @@ def revision_request(request: str, draft: Draft, issues: list[str]) -> str:
     )
 
 
-def _visual_list(visuals: Iterable[Visual]) -> str:
-    lines = []
-    for visual in list(visuals)[:MAX_LISTED_VISUALS]:
-        caption = f" Caption: {visual.caption}" if visual.caption else ""
-        lines.append(
-            f"- [{visual.id}] in {visual.document}, section '{visual.section}': "
-            f"{visual.alt[:300]}{caption}"
-        )
-    return "\n".join(lines)
-
-
 def to_report(
     draft: Draft,
     *,
@@ -216,14 +205,18 @@ def to_report(
     notes: ResearchNotes,
     trace_id: str,
 ) -> UpdateReport:
-    """Resolve the ids of a draft into links, images, and resource rows."""
+    """Resolve the ids of a draft into links and resource rows."""
 
     def document(document_id: str) -> Optional[Document]:
         return library.documents.get(library.resolve(document_id.strip("[] ")))
 
     def link(match: re.Match[str]) -> str:
         target = document(match[2])
-        return f"[{match[1]}]({target.url})" if target else match[1]
+        if target is None:
+            return match[1]
+        named = match[1] == target.title
+        lead, words = ("", match[1]) if named else linked_words(match[1], language)
+        return f"{lead}[{words}]({target.url})"
 
     def title(match: re.Match[str]) -> str:
         target = document(match[0])
@@ -232,30 +225,6 @@ def to_report(
     def prose(text: str) -> str:
         text = _BARE_DOCUMENT.sub("", _DOCUMENT_LINK.sub(link, text))
         return _NAMED_DOCUMENT.sub(title, text).strip()
-
-    figures = []
-    for item in draft.figures[:MAX_FIGURES]:
-        visual = library.visuals.get(item.image.strip("[] ")) if item.kind == "image" else None
-        if item.kind == "image" and visual is None:
-            continue
-        source = library.documents[visual.document] if visual else None
-        figures.append(
-            Figure(
-                id=item.id,
-                kind=item.kind,
-                title=item.title,
-                caption=item.caption,
-                image_url=visual.url if visual else "",
-                image_alt=visual.alt if visual else "",
-                source_title=source.title if source else "",
-                source_url=source.url if source else "",
-                columns=item.columns,
-                rows=item.rows,
-                lanes=item.lanes,
-                points=item.points,
-                unit=item.unit,
-            )
-        )
 
     references: dict[str, Reference] = {}
     for entry in draft.references:
@@ -293,8 +262,7 @@ def to_report(
         impact_level=draft.impact_level,
         relevance=notes.relevance,
         effective_date=draft.effective_date.strip(),
-        body=place_figures(prose(draft.body), [figure.id for figure in figures]),
-        figures=figures,
+        body=prose(_ANY_MARK.sub("", draft.body)),
         environment=prose(draft.environment),
         impact_groups=groups,
         actions=actions,
@@ -302,23 +270,6 @@ def to_report(
         references=list(references.values()),
         trace_id=trace_id,
     )
-
-
-def place_figures(body: str, figure_ids: list[str]) -> str:
-    """Keep one mark per existing figure and append figures the text forgot to place."""
-    seen: set[str] = set()
-
-    def keep(match: re.Match[str]) -> str:
-        if match[1] not in figure_ids or match[1] in seen:
-            return ""
-        seen.add(match[1])
-        return f"[[{match[1]}]]"
-
-    text = _INLINE_MARK.sub(r"\n\n\1\n\n", body)
-    text = FIGURE_MARK.sub(keep, text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    missing = [f"[[{item}]]" for item in figure_ids if item not in seen]
-    return "\n\n".join([text, *missing])
 
 
 TRANSLATED_ACTION_FIELDS = ("task", "why", "steps", "caution", "rollback")
@@ -330,21 +281,6 @@ def translation_request(report: UpdateReport, language: str) -> str:
         headline=report.headline,
         summary=report.summary,
         body=report.body,
-        figures=[
-            DraftFigure(
-                id=figure.id,
-                kind=figure.kind,
-                title=figure.title,
-                caption=figure.caption,
-                image="",
-                columns=figure.columns,
-                rows=figure.rows,
-                lanes=figure.lanes,
-                points=figure.points,
-                unit=figure.unit,
-            )
-            for figure in report.figures
-        ],
         environment=report.environment,
         actions=[
             DraftAction(
@@ -370,16 +306,50 @@ def translation_request(report: UpdateReport, language: str) -> str:
         impact_level=report.impact_level,
         effective_date=report.effective_date,
     )
-    labels = json.dumps([group.label for group in report.impact_groups], ensure_ascii=False)
+    labels = "\n".join(f"[{number}] {label}" for number, label in enumerate(_labels(report), 1))
     return (
         "## Task\nThe article below is finished and approved. Write it again in the report "
-        "language as if it had been written in it. Keep every fact, the structure, [[F1]] lines, "
-        "Markdown links with their URLs, names, dates, commands, and all field values that are "
-        "not prose exactly as they are. Do not add or drop anything.\n\n"
+        "language as if it had been written in it. Keep every fact, the paragraphs, the lines "
+        "[[F1]], [[F2]] and so on, Markdown links with their URLs, names, commands, and all field "
+        "values that are not prose exactly as they are. Do not add or drop anything.\n\n"
         f"## Writing rules\n{language_rules(language)}\n\n"
         f"## Article\n{draft.model_dump_json()}\n\n"
-        "## Impact group labels\nAppend a translation of each of these labels to open_questions, "
-        f"in this order, after the existing entries:\n{labels}"
+        "## Labels\nThe names of the resource groups and the words in tables and pictures. Append "
+        "a translation of each label to open_questions, after the existing entries, one entry per "
+        "label, and begin it with the same number in brackets. Labels stay as short as they are, "
+        "because a picture has no room for more; product names, numbers and units do not change.\n"
+        f"{label_rules(language)}\n\n{labels or 'None.'}"
+    )
+
+
+def _labels(report: UpdateReport) -> list[str]:
+    """Texts outside of the prose: names of impact groups and everything written in figures."""
+    labels = [group.label for group in report.impact_groups]
+    return labels + [text for figure in report.figures for text in figure.texts]
+
+
+def translation_problems(report: UpdateReport, answer: str, language: str) -> str:
+    """Correction for a translation that misses something or does not fit into the pictures."""
+    try:
+        draft = Draft.model_validate_json(answer)
+        translated = apply_translation(report, draft, language)
+    except ValidationError:
+        return ""  # reported when the final answer is read
+    except ValueError as error:
+        problems = [str(error)]
+    else:
+        problems = [
+            problem for figure in translated.figures for problem in scene_problems(figure, language)
+        ]
+        titles = [draft.headline, *_HEADING.findall(draft.body)]
+        titles += [action.task for action in draft.actions]
+        titles += [group.label for group in translated.impact_groups]
+        titles += [figure.title for figure in translated.figures]
+        problems += title_issues(titles, language)
+    if not problems:
+        return ""
+    return "Return the complete article again with these problems solved.\n" + "\n".join(
+        f"- {problem}" for problem in problems
     )
 
 
@@ -389,40 +359,40 @@ def apply_translation(report: UpdateReport, draft: Draft, language: str) -> Upda
     Raises:
         ValueError: The translation does not have the structure of the original article.
     """
-    if (
-        len(draft.figures) != len(report.figures)
-        or len(draft.actions) != len(report.actions)
-        or len(draft.references) != len(report.references)
-        or len(draft.open_questions) != len(report.open_questions) + len(report.impact_groups)
-        or set(FIGURE_MARK.findall(draft.body)) != set(FIGURE_MARK.findall(report.body))
-    ):
-        raise ValueError("The translated article does not match the structure of the original")
     split = len(report.open_questions)
-    return report.model_copy(
+    labels: dict[int, str] = {}
+    for entry in draft.open_questions[split:]:
+        numbered = _NUMBERED_LABEL.fullmatch(entry)
+        if numbered:
+            labels[int(numbered[1])] = numbered[2]
+    expected = list(range(1, len(_labels(report)) + 1))
+    missing = [f"[{number}]" for number in expected if number not in labels]
+    if missing:
+        raise ValueError(f"open_questions lacks the labels {', '.join(missing[:20])}")
+    if (
+        len(draft.actions) != len(report.actions)
+        or len(draft.references) != len(report.references)
+        or len(draft.open_questions) != split + len(expected)
+    ):
+        raise ValueError(
+            "actions, references and open_questions need exactly the entries of the original"
+        )
+    # What is no sentence in the original does not become one.
+    texts = iter(
+        labels[number] if label.endswith((".", "。")) else labels[number].rstrip(".。")
+        for number, label in enumerate(_labels(report), start=1)
+    )
+    groups = [group.model_copy(update={"label": next(texts)}) for group in report.impact_groups]
+    figures = [figure.with_texts([next(texts) for _ in figure.texts]) for figure in report.figures]
+    translated = report.model_copy(
         update={
             "language": language,
-            "headline": draft.headline.strip(),
+            "headline": draft.headline.strip().rstrip(".。"),
             "summary": draft.summary.strip(),
-            "body": draft.body.strip(),
+            "body": _with_figures(separate_paragraphs(draft.body.strip()), report.body),
             "environment": draft.environment.strip(),
             "open_questions": draft.open_questions[:split],
-            "figures": [
-                original.model_copy(
-                    update={
-                        "title": item.title,
-                        "caption": item.caption,
-                        "columns": item.columns,
-                        "rows": item.rows,
-                        "lanes": item.lanes,
-                        "points": [
-                            point.model_copy(update={"value": source.value})
-                            for point, source in zip(item.points, original.points)
-                        ],
-                        "unit": item.unit,
-                    }
-                )
-                for original, item in zip(report.figures, draft.figures)
-            ],
+            "figures": figures,
             "actions": [
                 original.model_copy(
                     update={name: getattr(item, name) for name in TRANSLATED_ACTION_FIELDS}
@@ -433,9 +403,27 @@ def apply_translation(report: UpdateReport, draft: Draft, language: str) -> Upda
                 original.model_copy(update={"note": item.note})
                 for original, item in zip(report.references, draft.references)
             ],
-            "impact_groups": [
-                group.model_copy(update={"label": label})
-                for group, label in zip(report.impact_groups, draft.open_questions[split:])
-            ],
+            "impact_groups": groups,
         }
     )
+    return settle_titles(translated)
+
+
+def _with_figures(body: str, original: str) -> str:
+    """Put figure lines that a translation left out or moved back to where the original has them.
+
+    Raises:
+        ValueError: The paragraphs do not correspond, so nothing tells where a figure belongs.
+    """
+    lines = [line.strip() for line in original.splitlines() if line.strip()]
+    marks = [line for line in lines if FIGURE_MARK.fullmatch(line)]
+    found = [mark.strip() for mark in _ANY_MARK.findall(body)]
+    if found == marks and len(FIGURE_MARK.findall(body)) == len(marks):
+        return body
+    text = [line for line in _ANY_MARK.sub("", body).splitlines() if line.strip()]
+    if len(text) != len(lines) - len(marks):
+        raise ValueError(
+            f"body needs the lines {', '.join(marks)} where the original has them, each on its own"
+        )
+    rest = iter(text)
+    return separate_paragraphs("\n".join(line if line in marks else next(rest) for line in lines))

@@ -355,7 +355,10 @@ class TestAdminPage:
         assert html.count('class="field-requirement required">Required</span>') >= 10
         assert html.count('class="field-requirement">Optional</span>') >= 6
         assert 'placeholder="Required • name@company.com"' in html
-        assert 'placeholder="Optional • e.g. Cloud Architect"' in html
+        assert (
+            'placeholder="Optional • e.g. network engineer; updates outside this work arrive folded"'
+            in html
+        )
         assert 'placeholder="Required • numeric update ID"' in html
         assert 'placeholder="Optional • date and time"' in html
         assert 'aria-required="true"' in html

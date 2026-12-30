@@ -1,0 +1,26 @@
+/* Extras for mail apps that keep this sheet, first of all Outlook on the web and the new Outlook.
+   Without it a mail says everything. Outlook accepts a state such as :checked only on a tag name. */
+.az-in { display: inline-block !important; width: 0; height: 1px; margin: 0; opacity: 0; }
+.az-open, .az-name { font-size: 13.5px; line-height: 22px; font-weight: 700; color: #9b1c1c; cursor: pointer; }
+.az-inline .az-open, .az-inline .az-name { margin-left: 8px; font-size: 12.5px; }
+input ~ .az-name { display: inline-block !important; }
+input ~ .az-panel { display: block !important; animation: az-appear .3s ease-out; }
+input:checked ~ .az-name, input:checked ~ .az-panel { display: none !important; }
+input:checked ~ .az-open { display: inline-block !important; }
+input:focus-visible ~ .az-open, input:focus-visible ~ .az-name { outline: 2px solid #9b1c1c; }
+.az-more { margin: 0 0 10px; }
+.az-scroll { max-height: 270px; margin-top: 6px; overflow: auto; border-top: 1px solid #1d1915; border-bottom: 1px solid #d9d0c1; }
+.az-scroll table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.az-scroll td { padding: 9px 6px 9px 0; border-top: 1px solid #d9d0c1; vertical-align: top; font-size: 14.5px; line-height: 22px; font-weight: 700; color: #1d1915; }
+.az-scroll td + td { width: 70px; padding-right: 8px; text-align: right; font-size: 17px; white-space: nowrap; }
+.az-scroll p { margin: 0; font-size: 12.5px; line-height: 20px; font-weight: 400; color: #71675b; }
+.az-tip { border-bottom: 1px dotted #a3978a; cursor: help; }
+a:hover { text-decoration: underline !important; }
+.az-rows tr:hover > td { border-bottom-color: #1d1915 !important; }
+@keyframes az-appear { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .az-panel { animation: none !important; } }
+@media only screen and (max-width: 640px) {
+  .az-scroll { max-height: none; overflow: visible; }
+  .az-scroll td { font-size: 13px; letter-spacing: -.2px; }
+  .az-scroll td + td { padding-right: 0; }
+}

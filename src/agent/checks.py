@@ -7,9 +7,9 @@ removed or disclosed by :func:`finalize`, never delivered silently.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Iterable
 
-from src.agent.models import FIGURE_MARK, ActionItem, Figure, RelevanceStatus, UpdateReport
+from src.agent.models import ActionItem, RelevanceStatus, UpdateReport
 
 _MONTHS = (
     "january february march april may june july august september october november december".split()
@@ -29,6 +29,11 @@ _QUANTITY = re.compile(
     r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s?"
     r"(%|퍼센트|TiB|GiB|MiB|KiB|TB|GB|MB|KB|Gbps|Mbps|IOPS|ms|vCPU|USD|달러)"
 )
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_.-])\d+(?:,\d{3})*(?:\.\d+)*(?![A-Za-z0-9_])")
+_NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*")
+# Written like a name, but general vocabulary that a source may spell out.
+_GENERAL_NAMES = frozenset("vnet vnets iaas paas saas ipv4 ipv6 vms apis urls ids".split())
 _LENGTHS = {
     # (본문 최소, 본문 최대, 환경 최대): 한국어·일본어는 글자, 그 밖의 언어는 단어 기준
     "ko": (350, 1_000, 420),
@@ -89,6 +94,49 @@ _RETIRED = (
     (re.compile(r"(?:퇴역|은퇴)(?=[되된될됩됐])"), "지원이 종료"),
     (re.compile(r"퇴역|은퇴(?!자)"), "지원 종료"),
 )
+# What gives away a sentence that stands where a title belongs.
+_SENTENCE = {
+    "ko": re.compile(
+        r"(?:니다|니까|세요|십시오|[어아해돼네까나지]요|죠|[는았었였겠있없않이하되]다)$"
+    ),
+    "ja": re.compile(r"(?:です|ます|ません|ました|でした|ください|ましょう)$"),
+    # A verb behind its subject. The task of an action begins with the verb.
+    "en": re.compile(
+        r"(?<!^)(?<!\bto )(?<!\bthat )(?<!\bwhich )(?<!\bfront )(?<!\bback )\b(?:is|are|was|were|"
+        r"will|can|has|have|gets?|adds|ends|supports|requires?|needs|stays?|covers|applies|"
+        r"becomes?|brings|lets|allows|enables|loses|determines?|protects?|depends|works|keeps?|"
+        r"remains?|continues?)\b",
+        re.IGNORECASE,
+    ),
+}
+_HEADING_LINE = re.compile(r"(?m)^(#+ )(.+?)[ \t]*$")
+# A heading that names a topic and keeps back what the paragraphs below say about it.
+_TOPIC_ONLY = {
+    "ko": re.compile(
+        r"(?:조건|범위|대상|경계|사항|방법|절차|개요|배경|제약|특징|영향|차이|판단|한계)$"
+    ),
+    "ja": re.compile(
+        r"(?:条件|範囲|対象|概要|方法|手順|背景|注意点|制約|要件|影響|違い)(?:の?(?:確認|検討|整理))?$"
+    ),
+    "": re.compile(
+        r"^(?:[\w-]+ ){0,3}(?:overview|scope|conditions|requirements|prerequisites|limitations|"
+        r"background|considerations|details)$",
+        re.IGNORECASE,
+    ),
+}
+_SAYS_SOMETHING = re.compile(r"[은는이가] |[はが]")
+# One that only sends the reader off to check something, also when it is still a sentence.
+_CHORE = re.compile(
+    r" (?:(?:확인|검토|고려|반영|점검|이해)(?:합니다|하세요|하십시오|하기)?|봅니다|살핍니다|살펴봅니다)$"
+)
+_REQUEST_END = re.compile(r"(?:하(?:세요|십시오)|으?(?:세요|십시오))$")
+_FIRST_SYLLABLE, _SYLLABLES, _FINALS = ord("가"), 11_172, 28
+_FINAL_N, _FINAL_M, _FINAL_B = 4, 16, 17  # positions of ㄴ, ㅁ, and ㅂ among the final consonants
+# Stems on ㄹ lose it before "-ㅂ니다" and "-ㄴ다" and keep it in the noun: 만듭니다, 만듦.
+_KEEPS_L = {"드": "듦", "여": "엶", "푸": "풂"}
+_REGULAR_B = frozenset("잡입뽑좁접집꼽씹업")  # 잡습니다, 잡음; all others as in 쉽습니다, 쉬움
+# Indented lines, list items, table rows, quotations, and code follow each other directly.
+_BOUND_LINE = re.compile(r"\s|[-*+] |\d+[.)] |[|>]|```")
 
 _DESTRUCTIVE = re.compile(
     r"(?<![\w-])(delete|purge|remove|destroy|rm|drop|truncate|reset|failover|stop|restart|"
@@ -123,14 +171,152 @@ def _ungrounded_dates(text: str, known: set[tuple[int, int, int]]) -> list[str]:
     return missing
 
 
+def _mentioned(number: str, digits: str) -> bool:
+    """Whether a number stands in sources from which the separators were removed."""
+    number = re.escape(number.replace(",", ""))
+    return re.search(rf"(?<![A-Za-z\d.]){number}(?!\d|\.\d)", digits) is not None
+
+
 def _ungrounded_quantities(text: str, sources: str) -> list[str]:
     digits = sources.replace(",", "")
-    missing = []
-    for match in _QUANTITY.finditer(text):
-        number = match[1].replace(",", "")
-        if not re.search(rf"(?<![\d.]){re.escape(number)}(?![\d]|\.\d)", digits):
-            missing.append(match[0])
+    missing = [match[0] for match in _QUANTITY.finditer(text) if not _mentioned(match[1], digits)]
     return list(dict.fromkeys(missing))
+
+
+def missing_numbers(text: str, sources: str, *, smallest: int = 10) -> list[str]:
+    """Numbers in a picture that the sources mention neither in digits nor as a word.
+
+    Smaller whole numbers than ``smallest`` pass, because labels count with them: zone 1, zone 2.
+    """
+    for pattern in _DATE_PATTERNS:
+        text = pattern.sub(" ", text)
+    digits = sources.replace(",", "")
+    missing = []
+    for number in dict.fromkeys(_NUMBER.findall(text)):
+        if _mentioned(number, digits):
+            continue
+        value = int(number.replace(",", "")) if "." not in number else len(_NUMBER_WORDS)
+        if value < smallest and "." not in number:
+            continue
+        word = _NUMBER_WORDS[value] if value < len(_NUMBER_WORDS) else ""
+        if not word or not re.search(rf"\b{word}\b", sources, re.IGNORECASE):
+            missing.append(number)
+    return missing
+
+
+def missing_names(text: str, sources: str) -> list[str]:
+    """Names such as ``Standard_v2`` or ``HorizonDB`` that the sources do not know."""
+
+    def squash(value: str) -> str:
+        return re.sub(r"[\s._-]+", "", value).casefold()
+
+    known = squash(sources)
+    missing = []
+    for name in dict.fromkeys(_NAME.findall(text)):
+        abbreviation = len(name) <= 5 and name.isalpha() and name.isupper()
+        coined = any(letter.isdigit() or letter.isupper() for letter in name[1:]) or "_" in name
+        if not coined or abbreviation or name.casefold() in _GENERAL_NAMES:
+            continue
+        if squash(name) not in known:
+            missing.append(name)
+    return missing
+
+
+def _titles(report: UpdateReport) -> list[str]:
+    """Titles the writer is responsible for."""
+    headings = [match[2] for match in _HEADING_LINE.finditer(report.body)]
+    return [report.headline, *headings, *(action.task for action in report.actions)]
+
+
+def title_issues(titles: Iterable[str], language: str) -> list[str]:
+    """Titles that are written as sentences."""
+    pattern = _SENTENCE.get(language)
+
+    def is_sentence(title: str) -> bool:
+        title = title.strip().rstrip(".。!?")
+        plain = language == "ko" and title.endswith("다") and _final(title[-2:-1]) == _FINAL_N
+        return plain or bool(pattern and pattern.search(title))
+
+    sentences = [title for title in titles if is_sentence(title)]
+    if not sentences:
+        return []
+    quoted = ", ".join(f'"{title}"' for title in sentences[:5])
+    return [
+        "A title is a phrase that ends with a noun, not a sentence. Rewrite "
+        f"{quoted} and keep what each of them states."
+    ]
+
+
+def heading_issues(body: str, language: str) -> list[str]:
+    """Headings such as "지원 대상과 조건", which could stand above any article."""
+    topic = _TOPIC_ONLY.get(language, _TOPIC_ONLY[""])
+    topics = [
+        title
+        for _, title in _HEADING_LINE.findall(body)
+        if _CHORE.search(title) or (topic.search(title) and not _SAYS_SOMETHING.search(title))
+    ]
+    if not topics:
+        return []
+    quoted = ", ".join(f'"{title}"' for title in topics)
+    return [f"A heading states the most important fact below it, not its topic. Rewrite {quoted}."]
+
+
+def as_title(text: str, language: str) -> str:
+    """Give a title that is still a sentence the form of a noun: 종료됩니다 becomes 종료됨."""
+    title = text.strip().rstrip(".。")
+    if language != "ko" or not title_issues([title], language):
+        return title
+    if _REQUEST_END.search(title):
+        noun = title.endswith(("하세요", "하십시오"))
+        return _REQUEST_END.sub("" if noun else "기", title).rstrip()
+    if title.endswith(("습니다", "는다")):
+        stem = title.removesuffix("습니다").removesuffix("는다")
+        if _final(stem[-1:]) == _FINAL_B and stem[-1] not in _REGULAR_B:
+            return f"{stem[:-1]}{_with_final(stem[-1], 0)}움"
+        return f"{stem}음"
+    stem = title.removesuffix("니다").removesuffix("다")
+    if stem == title:
+        return title
+    if _final(stem[-1:]) in (0, _FINAL_N, _FINAL_B):
+        bare = _with_final(stem[-1], 0)
+        return stem[:-1] + _KEEPS_L.get(bare, _with_final(bare, _FINAL_M))
+    return f"{stem}음"
+
+
+def _final(syllable: str) -> int:
+    """Position of the final consonant of a Korean syllable; 0 when it has none."""
+    index = ord(syllable) - _FIRST_SYLLABLE if syllable else -1
+    return index % _FINALS if 0 <= index < _SYLLABLES else 0
+
+
+def _with_final(syllable: str, final: int) -> str:
+    """The same Korean syllable with another final consonant, or none."""
+    return chr(ord(syllable) - _final(syllable) + final)
+
+
+def settle_titles(report: UpdateReport) -> UpdateReport:
+    """Make sure that no title of a report is a sentence."""
+
+    def title(text: str) -> str:
+        return as_title(text, report.language)
+
+    return report.model_copy(
+        update={
+            "headline": title(report.headline),
+            "body": _HEADING_LINE.sub(lambda match: match[1] + title(match[2]), report.body),
+            "impact_groups": [
+                group.model_copy(update={"label": title(group.label)})
+                for group in report.impact_groups
+            ],
+            "figures": [
+                figure.model_copy(update={"title": title(figure.title)})
+                for figure in report.figures
+            ],
+            "actions": [
+                action.model_copy(update={"task": title(action.task)}) for action in report.actions
+            ],
+        }
+    )
 
 
 def _all_text(report: UpdateReport) -> str:
@@ -138,16 +324,11 @@ def _all_text(report: UpdateReport) -> str:
     parts += report.open_questions
     for action in report.actions:
         parts += [action.task, action.why, *action.steps, action.caution, action.deadline]
-    for figure in report.figures:
-        parts += [figure.title, figure.caption, *figure.columns]
-        parts += [cell for row in figure.rows for cell in row]
-        parts += [f"{step.label} {step.detail}" for lane in figure.lanes for step in lane.steps]
-        parts += [f"{point.label} {point.detail}" for point in figure.points]
     return "\n".join(parts)
 
 
 def _length(text: str, language: str) -> int:
-    plain = re.sub(r"\]\([^)]*\)|[#*`\[\]]", "", FIGURE_MARK.sub("", text)).strip()
+    plain = re.sub(r"\]\([^)]*\)|[#*`\[\]]", "", text).strip()
     return len(plain) if language in ("ko", "ja") else len(plain.split())
 
 
@@ -164,6 +345,33 @@ def _unnamed_owners(report: UpdateReport) -> list[str]:
                 if name.search(text) and resource.subscription_name not in text:
                     missing[resource.display_name] = None
     return list(missing)
+
+
+def text_issues(text: str, sources: str, language: str) -> list[str]:
+    """Problems that any text in front of the reader can have, in the article or in a figure."""
+    issues = [
+        f"The date {value} does not appear in the sources; correct or remove it."
+        for value in _ungrounded_dates(text, dates_in(sources))
+    ]
+    issues += [
+        f"'{value}' does not appear in the sources; correct or remove it."
+        for value in _ungrounded_quantities(text, sources)
+    ]
+    process = sorted({match[0] for match in _PROCESS_WORDS.finditer(text)})
+    if process:
+        issues.append(f"Do not mention how the article was made: {', '.join(process)}.")
+    # 문서에 나오는 제품 이름(예: Application Gateway V2)은 식별자가 아니다.
+    product_names = set(_LEAKED_ID.findall(re.sub(r"\[[DVQG]\d+\]", "", sources)))
+    leaked = sorted(set(_LEAKED_ID.findall(text)) - product_names)
+    if leaked:
+        issues.append(f"Ids are not visible to the reader: {', '.join(leaked)}. Name the page.")
+    if language == "ko":
+        for pattern, advice in _KOREAN_PHRASES:
+            hits = list(dict.fromkeys(match[0] for match in pattern.finditer(text)))
+            if hits:
+                quoted = ", ".join(f'"{hit}"' for hit in hits[:4])
+                issues.append(f"{advice}: {quoted}")
+    return issues
 
 
 def find_issues(report: UpdateReport, sources: str) -> list[str]:
@@ -207,26 +415,8 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
     if not report.references:
         issues.append("references is empty; name the documents the article is based on.")
 
-    text = _all_text(report)
-    known_dates = dates_in(sources)
-    for value in _ungrounded_dates(text + "\n" + report.effective_date, known_dates):
-        issues.append(f"The date {value} does not appear in the sources; correct or remove it.")
-    for value in _ungrounded_quantities(text, sources):
-        issues.append(f"'{value}' does not appear in the sources; correct or remove it.")
-    process = sorted({match[0] for match in _PROCESS_WORDS.finditer(text)})
-    if process:
-        issues.append(f"Do not mention how the article was made: {', '.join(process)}.")
-    # 문서에 나오는 제품 이름(예: Application Gateway V2)은 식별자가 아니다.
-    product_names = set(_LEAKED_ID.findall(re.sub(r"\[[DVQG]\d+\]", "", sources)))
-    leaked = sorted(set(_LEAKED_ID.findall(text)) - product_names)
-    if leaked:
-        issues.append(f"Ids are not visible to the reader: {', '.join(leaked)}. Name the page.")
-    if language == "ko":
-        for pattern, advice in _KOREAN_PHRASES:
-            hits = list(dict.fromkeys(match[0] for match in pattern.finditer(text)))
-            if hits:
-                quoted = ", ".join(f'"{hit}"' for hit in hits[:4])
-                issues.append(f"{advice}: {quoted}")
+    issues += title_issues(_titles(report), language) + heading_issues(report.body, language)
+    issues += text_issues(f"{_all_text(report)}\n{report.effective_date}", sources, language)
 
     if report.relevance == RelevanceStatus.NOT_RELEVANT and report.actions:
         issues.append("Nothing here is affected, so actions must be empty.")
@@ -251,27 +441,7 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
         problem = command_problem(action, report)
         if problem:
             issues.append(f"command of action '{action.task[:40]}': {problem}")
-    for figure in report.figures:
-        problem = _figure_problem(figure)
-        if problem:
-            issues.append(f"Figure {figure.id}: {problem}")
     return issues
-
-
-def _figure_problem(figure) -> str:
-    if figure.kind == "comparison":
-        if not 2 <= len(figure.columns) <= 4 or not figure.rows:
-            return "a comparison needs two to four columns and at least one row."
-        if any(len(row) != len(figure.columns) for row in figure.rows):
-            return "every row needs one cell per column."
-    elif figure.kind == "flow":
-        if not figure.lanes or any(not 2 <= len(lane.steps) <= 6 for lane in figure.lanes):
-            return "a flow needs one or two lanes with three to five steps."
-    elif figure.kind == "timeline" and len(figure.points) < 2:
-        return "a timeline needs at least two dated points."
-    elif figure.kind == "bars" and sum(point.value is not None for point in figure.points) < 2:
-        return "bars need at least two values."
-    return ""
 
 
 def command_problem(action: ActionItem, report: UpdateReport) -> str:
@@ -309,6 +479,28 @@ def command_problem(action: ActionItem, report: UpdateReport) -> str:
     return f"uses unknown names: {', '.join(unknown)}." if unknown else ""
 
 
+def tidy_text(text: str, language: str) -> str:
+    """Correct phrases that have exactly one right form."""
+    if language == "ko":
+        text = _LINK_AFTER_SENTENCE.sub(r"[\1](\2).", text)
+        text = _CASUAL_REQUEST.sub("십시오", text)
+        for pattern, wording in _RETIRED:
+            text = pattern.sub(wording, text)
+    return text
+
+
+def separate_paragraphs(text: str) -> str:
+    """Put an empty line between paragraphs; a model sometimes only starts a new line."""
+    lines: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if line and lines and lines[-1].strip() and not fenced and not _BOUND_LINE.match(line):
+            lines.append("")
+        fenced ^= line.lstrip().startswith("```")
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _tidy(report: UpdateReport) -> UpdateReport:
     """Settle small matters of form that need no second opinion of the writer."""
     owned = [
@@ -325,25 +517,16 @@ def _tidy(report: UpdateReport) -> UpdateReport:
                     rf"{re.escape(resource.name)} ?\({re.escape(resource.subscription_name)}\)"
                 )
                 text = re.sub(reversed_name, resource.display_name, text)
-        if report.language == "ko":
-            text = _LINK_AFTER_SENTENCE.sub(r"[\1](\2).", text)
-            text = _CASUAL_REQUEST.sub("십시오", text)
-            for pattern, wording in _RETIRED:
-                text = pattern.sub(wording, text)
-        return text
+        return tidy_text(text, report.language)
 
     fields = ("task", "why", "caution", "rollback")
-    return report.model_copy(
+    tidied = report.model_copy(
         update={
             "headline": tidy(report.headline),
             "summary": tidy(report.summary),
-            "body": tidy(report.body),
+            "body": separate_paragraphs(tidy(report.body)),
             "environment": tidy(report.environment),
             "open_questions": [tidy(item) for item in report.open_questions],
-            "figures": [
-                Figure.model_validate(_map_text(figure.model_dump(), tidy))
-                for figure in report.figures
-            ],
             "impact_groups": [
                 group.model_copy(update={"label": tidy(group.label)})
                 for group in report.impact_groups
@@ -359,16 +542,7 @@ def _tidy(report: UpdateReport) -> UpdateReport:
             ],
         }
     )
-
-
-def _map_text(value: Any, change: Callable[[str], str]) -> Any:
-    if isinstance(value, str):
-        return change(value)
-    if isinstance(value, list):
-        return [_map_text(item, change) for item in value]
-    if isinstance(value, dict):
-        return {key: _map_text(item, change) for key, item in value.items()}
-    return value
+    return settle_titles(tidied)
 
 
 def finalize(report: UpdateReport, sources: str, disclosure: str) -> tuple[UpdateReport, list[str]]:
@@ -390,14 +564,6 @@ def finalize(report: UpdateReport, sources: str, disclosure: str) -> tuple[Updat
     if report.effective_date and _ungrounded_dates(report.effective_date, known_dates):
         updates["effective_date"] = ""
         changes.append("effective_date removed")
-    figures = [figure for figure in report.figures if not _figure_problem(figure)]
-    if len(figures) != len(report.figures):
-        kept = {figure.id for figure in figures}
-        updates["figures"] = figures
-        updates["body"] = FIGURE_MARK.sub(
-            lambda match: match[0] if match[1] in kept else "", report.body
-        )
-        changes.append("invalid figure removed")
     actions = [] if report.relevance == RelevanceStatus.NOT_RELEVANT else list(report.actions)
     for index, action in enumerate(actions):
         fixes: dict[str, object] = {}

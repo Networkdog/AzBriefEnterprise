@@ -43,8 +43,9 @@ CRITERIA = {
     "before, and what is different now.",
     "insight": "The environment section interprets how the resources are configured and what "
     "follows for them instead of counting them, or says briefly why nothing relates.",
-    "figure": "The figure is correct and explains something that is hard to say in words. A "
-    "missing figure is fine only when the change is a single fact.",
+    "figure": "The figures are correct and explain what is hard to say in words. In a scene, state "
+    "existing is drawn gray, new blue, and limited violet. A missing figure is fine only when the "
+    "change is a single fact.",
     "focus": "The article follows one idea, takes one to two minutes, and reads as if an "
     "experienced engineer had written it in its language.",
     "action": "Actions exist exactly when something has to be done, with concrete steps and the "
@@ -171,7 +172,7 @@ async def analyze(arguments: argparse.Namespace) -> int:
     today = datetime.now(timezone.utc).date().isoformat()
     digest = build_digest(items, date_range=today, language=settings.report_language)
     page = output / "digest.html"
-    page.write_text(digest.html, encoding="utf-8")
+    page.write_text(digest.standalone_html(), encoding="utf-8")
     print(f"\nWrote {page}")
     return sum(item.report is None for item in items)
 

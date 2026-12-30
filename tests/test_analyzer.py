@@ -55,17 +55,16 @@ def _notes() -> str:
 
 def _draft(command: str = "", **changes) -> str:
     draft = {
-        "headline": "Storage가 TLS 1.0 연결을 받지 않습니다",
+        "headline": "Storage의 TLS 1.0 연결 중단",
         "summary": "2027년 2월 1일부터 TLS 1.0 클라이언트는 접속하지 못합니다.",
-        "body": "### 연결이 거부됩니다\n\n"
+        "body": "### 연결 거부 시점\n\n"
         + "Storage는 [2027년 2월 1일부터](D1) TLS 1.0 연결을 거부합니다. " * 6
-        + "\n\n### 클라이언트를 먼저 바꿉니다\n\n"
+        + "\n\n### 클라이언트 교체가 먼저\n\n"
         + "오래된 라이브러리는 TLS 1.2를 협상하지 못합니다. " * 8,
-        "figures": [],
         "environment": "`prod-order / stlegacy`가 TLS 1.0을 허용합니다.",
         "actions": [
             {
-                "task": "최소 TLS 버전을 1.2로 올립니다.",
+                "task": "최소 TLS 버전을 1.2로 상향",
                 "why": "",
                 "deadline": "2027-02-01",
                 "targets": ["G1"],
@@ -84,6 +83,35 @@ def _draft(command: str = "", **changes) -> str:
         "effective_date": "2027-02-01",
     }
     return json.dumps({**draft, **changes}, ensure_ascii=False)
+
+
+def _pictures(**changes) -> str:
+    picture = {
+        "statement": "TLS 1.0 지원이 끝납니다.",
+        "evidence": ["TLS 1.0 support ends on February 1, 2027."],
+        "misreading": "",
+        "content": {
+            "kind": "end",
+            "ending": "TLS 1.0",
+            "end_date": "2027-02-01",
+            "afterwards": "stops",
+            "consequence": "연결 거부",
+            "successor": "",
+            "successor_until": "",
+            "move": "",
+            "limit": "",
+        },
+        "paragraph": "P1",
+        "title": "TLS 1.0 연결 거부",
+        "caption": "",
+        **changes,
+    }
+    return json.dumps({"figures": [picture]}, ensure_ascii=False)
+
+
+def _verdict(false: bool) -> str:
+    error = {"picture": 1, "error": "Clients still connect.", "source": "", "false": false}
+    return json.dumps({"errors": [error]})
 
 
 @pytest.fixture
@@ -120,9 +148,9 @@ async def test_documents_and_environment_reach_the_writer_and_become_a_report(
     analyzer, agents = build(researcher=[_notes()], writer=[_draft()])
     report = await analyzer.analyze_update(factory.update())
 
-    assert [role for role, _ in agents.prompts] == ["researcher", "writer"]
+    assert [role for role, _ in agents.prompts] == ["researcher", "writer", "illustrator"]
     assert agents.corrections == [""]
-    research_prompt, writing_prompt = (prompt for _, prompt in agents.prompts)
+    research_prompt, writing_prompt = (prompt for _, prompt in agents.prompts[:2])
     assert "TLS 1.0 support ends on February 1, 2027." in research_prompt
     assert "PCI DSS" in research_prompt and "PCI DSS" in writing_prompt
     assert "Storage accounts have a minimum TLS version" in writing_prompt
@@ -141,14 +169,62 @@ async def test_a_draft_with_problems_is_corrected_once(build, factory) -> None:
     analyzer, agents = build(researcher=[_notes()], writer=[wrong, _draft()])
     report = await analyzer.analyze_update(factory.update())
 
-    correction = agents.prompts[-1][1]
+    correction = agents.prompts[2][1]
     assert "The date 2029-09 does not appear in the sources" in correction
     assert report.summary.startswith("2027년 2월 1일")
 
     analyzer, agents = build(researcher=[_notes()], writer=[wrong, wrong])
     report = await analyzer.analyze_update(factory.update())
-    assert [role for role, _ in agents.prompts] == ["researcher", "writer", "writer"]
+    roles = [role for role, _ in agents.prompts]
+    assert roles == ["researcher", "writer", "writer", "illustrator"]
     assert "2029-09" in report.open_questions[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_picture_is_published_when_code_and_reviewer_agree(build, factory) -> None:
+    analyzer, agents = build(
+        researcher=[_notes()],
+        writer=[_draft()],
+        illustrator=[
+            _pictures(evidence=["TLS 1.0 ended."]),
+            _pictures(),
+            _pictures(caption="예외"),
+        ],
+        reviewer=[_verdict(false=True), '{"errors": []}'],
+    )
+    report = await analyzer.analyze_update(factory.update())
+
+    # The code finds the invented quotation, the reviewer the wrong statement.
+    by_code, by_reviewer, accepted = agents.corrections[1:]
+    assert "is not in the material" in by_code and accepted == ""
+    assert "Picture 1: Clients still connect." in by_reviewer
+    assert [role for role, _ in agents.prompts].count("reviewer") == 2
+    assert report.figures[0].caption == "예외"
+    assert report.body.split("\n\n")[2] == "[[F1]]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("false", "published"),
+    [(True, 0), (False, 1)],  # wrong, or right but open to a misunderstanding
+)
+async def test_only_a_wrong_picture_is_left_out(build, factory, false, published) -> None:
+    analyzer, _ = build(
+        researcher=[_notes()],
+        writer=[_draft()],
+        illustrator=[_pictures()] * 4,
+        reviewer=[_verdict(false)] * 4,  # the last answer is compared before it is published
+    )
+    report = await analyzer.analyze_update(factory.update())
+    assert len(report.figures) == published
+    assert ("[[F1]]" in report.body) == bool(published)
+
+
+@pytest.mark.asyncio
+async def test_an_article_is_published_without_pictures_when_drawing_fails(build, factory) -> None:
+    analyzer, _ = build(researcher=[_notes()], writer=[_draft()], illustrator=["no idea"])
+    report = await analyzer.analyze_update(factory.update())
+    assert report.figures == [] and report.headline.startswith("Storage")
 
 
 @pytest.mark.asyncio

@@ -26,6 +26,12 @@ MESSAGE = {
     "recipients": {"to": [{"address": "admin@contoso.com"}]},
     "content": {"subject": "subject", "html": "<p>x</p>", "plainText": "x"},
 }
+IMAGE = {
+    "name": "1-f1.png",
+    "contentType": "image/png",
+    "contentInBase64": "iVBORw==",
+    "contentId": "1-f1@azbrief",
+}
 
 
 def _credential(token: str = "graph-token"):
@@ -118,6 +124,29 @@ class TestGraphMailTransport:
         assert err.value.status_code == 400
 
     @pytest.mark.asyncio
+    async def test_images_are_attached_to_the_place_where_the_html_shows_them(self, monkeypatch):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(202)
+
+        _patch_client(monkeypatch, handler)
+        transport = GraphMailTransport(SENDER, credential_factory=_credential)
+        assert await transport.carries_images()
+        await transport.send({**MESSAGE, "attachments": [IMAGE]})
+        assert seen["body"]["message"]["attachments"] == [
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": "1-f1.png",
+                "contentType": "image/png",
+                "contentBytes": "iVBORw==",
+                "contentId": "1-f1@azbrief",
+                "isInline": True,
+            }
+        ]
+
+    @pytest.mark.asyncio
     async def test_rejects_mismatched_sender_or_invalid_recipient_bounds(self):
         cred = _credential()
         transport = GraphMailTransport(SENDER, credential_factory=lambda: cred)
@@ -134,13 +163,15 @@ class TestGraphMailTransport:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
     async def test_transient_statuses_are_flagged_for_one_retry(self, monkeypatch, status):
-        _patch_client(monkeypatch, lambda request: httpx.Response(status))
+        answer = httpx.Response(status, headers={"Retry-After": "17"})
+        _patch_client(monkeypatch, lambda request: answer)
 
         with pytest.raises(MailTransportError) as error:
             await GraphMailTransport(SENDER, credential_factory=_credential).send(MESSAGE)
 
         assert error.value.status_code == status
         assert error.value.transient is True
+        assert error.value.retry_after == 17
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [400, 401, 403, 404])
@@ -151,6 +182,8 @@ class TestGraphMailTransport:
             await GraphMailTransport(SENDER, credential_factory=_credential).send(MESSAGE)
 
         assert error.value.transient is False
+        # Only then is it certain that the content was the reason and that nothing was sent.
+        assert error.value.content_refused is (status == 400)
 
 
 class TestEmailServiceDelivery:
@@ -203,13 +236,14 @@ class TestEmailServiceDelivery:
         [(url, body)] = seen
         assert url == expected
         subject = body["content"]["subject"] if relay else body["message"]["subject"]
-        assert subject == "[AzBrief] 조치 필요 1건 | 2026-12-07 ~ 2026-12-13"
+        assert subject == "[AzBrief] 조치 필요 1건 | 12월 7일 – 13일"
 
     @pytest.mark.asyncio
     async def test_unexpected_errors_do_not_reveal_addresses(self, configure, factory):
         service = configure()
         service._transport = MagicMock(
-            send=AsyncMock(side_effect=ValueError("admin@contoso.com rejected"))
+            send=AsyncMock(side_effect=ValueError("admin@contoso.com rejected")),
+            carries_images=AsyncMock(return_value=True),
         )
         assert not await service.send_digest([DigestItem(factory.update(), factory.report())])
         assert service.last_delivery_error == {
@@ -231,6 +265,102 @@ class TestLogicAppMailTransport:
         _patch_client(monkeypatch, accept)
         relay = LogicAppMailTransport("https://logic.azurewebsites.net/api/send-mail")
         await relay.send({**MESSAGE, "senderAddress": sender})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "answer", "carries"),
+        [
+            (400, {"status": "rejected", "supports": ["inlineImages"]}, True),
+            (400, {"status": "rejected", "reason": "older workflow"}, False),
+            (400, {"error": {"code": "TriggerInputSchemaMismatch"}}, False),
+            (202, {"status": "accepted"}, False),
+        ],
+    )
+    async def test_a_relay_is_asked_once_whether_it_passes_images_on(
+        self, monkeypatch, status, answer, carries
+    ):
+        asked = []
+
+        def relay(request: httpx.Request) -> httpx.Response:
+            asked.append(json.loads(request.content))
+            return httpx.Response(status, json=answer)
+
+        _patch_client(monkeypatch, relay)
+        transport = LogicAppMailTransport("https://logic.azurewebsites.net/api/send-mail")
+        assert await transport.carries_images() is carries
+        assert await transport.carries_images() is carries
+
+        # Every version rejects a message without a subject, and this address cannot exist.
+        [question] = asked
+        assert question["content"]["subject"] == ""
+        assert question["recipients"]["to"][0]["address"].endswith(".invalid")
+
+    @pytest.mark.asyncio
+    async def test_a_relay_that_cannot_be_asked_is_asked_again(self, monkeypatch):
+        willing = httpx.Response(400, json={"status": "rejected", "supports": ["inlineImages"]})
+        answers = [httpx.ConnectError("down"), httpx.Response(503), httpx.Response(429), willing]
+
+        def relay(request: httpx.Request) -> httpx.Response:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        _patch_client(monkeypatch, relay)
+        transport = LogicAppMailTransport("https://logic.azurewebsites.net/api/send-mail")
+        asked = [await transport.carries_images() for _ in range(5)]
+        assert asked == [False, False, False, True, True]
+
+    @pytest.mark.asyncio
+    async def test_a_relay_that_was_updated_meanwhile_gets_pictures(self, monkeypatch):
+        answers = [{"status": "rejected"}, {"status": "rejected", "supports": ["inlineImages"]}]
+        _patch_client(monkeypatch, lambda request: httpx.Response(400, json=answers.pop(0)))
+        monkeypatch.setattr(transport_module, "RELAY_ANSWER_TTL_S", -1)  # nothing is remembered
+        transport = LogicAppMailTransport("https://logic.azurewebsites.net/api/send-mail")
+        assert [await transport.carries_images() for _ in range(2)] == [False, True]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("answer", "refused"),
+        [
+            ({"backend": "graph", "graphStatusCode": "413"}, True),
+            ({"backend": "acs", "acsStatusCode": "400"}, True),
+            ({"backend": "graph", "graphStatusCode": "504"}, False),
+            # Outlook gets the message as a draft first; without a draft nothing was sent.
+            ({"backend": "office365", "draftStatusCode": 403, "connectorStatusCode": 403}, True),
+            ({"backend": "office365", "draftStatusCode": 201, "connectorStatusCode": 502}, False),
+            ({"backend": "office365", "draftStatusCode": 0, "connectorStatusCode": 400}, False),
+        ],
+    )
+    async def test_only_a_message_that_was_surely_not_sent_counts_as_refused(
+        self, monkeypatch, answer, refused
+    ):
+        _patch_client(
+            monkeypatch, lambda request: httpx.Response(502, json={"status": "failed", **answer})
+        )
+        with pytest.raises(MailTransportError) as error:
+            await LogicAppMailTransport("https://logic.azurewebsites.net/api").send(MESSAGE)
+        assert error.value.content_refused is refused
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"backend": "graph", "graphStatusCode": "429"},
+            {"backend": "acs", "acsStatusCode": "429"},
+            {"backend": "office365", "draftStatusCode": 429, "connectorStatusCode": 429},
+            {"backend": "office365", "draftStatusCode": 201, "connectorStatusCode": 429},
+        ],
+    )
+    async def test_a_throttled_backend_of_a_relay_asks_for_patience_not_for_words(
+        self, monkeypatch, answer
+    ):
+        _patch_client(
+            monkeypatch, lambda request: httpx.Response(502, json={"status": "failed", **answer})
+        )
+        with pytest.raises(MailTransportError, match="HTTP 502 .* throttled") as error:
+            await LogicAppMailTransport("https://logic.azurewebsites.net/api").send(MESSAGE)
+        assert (error.value.status_code, error.value.content_refused) == (429, False)
 
     def test_rejects_non_https_or_unresolved_keyvault_reference(self):
         with pytest.raises(ValueError):
@@ -256,13 +386,20 @@ class TestLogicAppMailTransport:
         assert err.value.__cause__ is None
 
 
+def _actions(actions: dict):
+    """Every action of a workflow with its name, at any depth."""
+    for name, action in actions.items():
+        yield name, action
+        yield from _actions(action.get("actions", {}))
+        yield from _actions(action.get("else", {}).get("actions", {}))
+
+
 class TestSharedMailWorkflowContract:
     def test_workflow_enforces_sender_allowlist_and_managed_identity_without_stored_secrets(self):
         repo_root = Path(__file__).resolve().parent.parent
-        connections = json.loads((repo_root / "logicapp" / "connections.json").read_text("utf-8"))
-        workflow = json.loads(
-            (repo_root / "logicapp" / "send-mail" / "workflow.json").read_text("utf-8")
-        )
+        logicapp = repo_root / "infra" / "logicapp"
+        connections = json.loads((logicapp / "connections.json").read_text("utf-8"))
+        workflow = json.loads((logicapp / "send-mail" / "workflow.json").read_text("utf-8"))
 
         assert connections == {}
         assert workflow["kind"] == "Stateful"
@@ -291,9 +428,39 @@ class TestSharedMailWorkflowContract:
             route["else"]["actions"]["Send_mail_acs"]["operationOptions"] == "DisableAsyncPattern"
         )
 
+    def test_both_workflows_pass_images_on_and_say_so(self):
+        root = Path(__file__).resolve().parent.parent / "infra" / "logicapp"
+        attachment = {
+            # A key that starts with @ has to be escaped in a workflow definition.
+            "@@odata.type": "#microsoft.graph.fileAttachment",
+            "name": "@item()?['name']",
+            "contentType": "@item()?['contentType']",
+            "contentBytes": "@item()?['contentInBase64']",
+            "contentId": "@item()?['contentId']",
+            "isInline": True,
+        }
+        for name in ("send-mail", "send-mail-office365"):
+            workflow = json.loads((root / name / "workflow.json").read_text("utf-8"))
+            trigger = workflow["definition"]["triggers"]["manual"]["inputs"]["schema"]
+            accepted = trigger["properties"]["attachments"]["items"]
+            assert set(IMAGE) == set(accepted["required"]) == set(accepted["properties"])
+
+            actions = dict(_actions(workflow["definition"]["actions"]))
+            rejection = actions["Rejected_response"]["inputs"]
+            assert rejection["statusCode"] == 400
+            assert rejection["body"]["supports"] == ["inlineImages"]
+            assert actions["Select_attachments"]["inputs"]["select"] == attachment
+
+        shared = json.loads((root / "send-mail" / "workflow.json").read_text("utf-8"))
+        acs = dict(_actions(shared["definition"]["actions"]))["Send_mail_acs"]["inputs"]
+        assert "attachments" in acs["body"]
+        assert acs["uri"].endswith("api-version=2025-09-01")  # the first one with contentId
+
     def test_workflow_avoids_wdl_ast_string_empty_and_zero_arg_create_array(self):
         repo_root = Path(__file__).resolve().parent.parent
-        raw_wf = (repo_root / "logicapp" / "send-mail" / "workflow.json").read_text("utf-8")
+        raw_wf = (repo_root / "infra" / "logicapp" / "send-mail" / "workflow.json").read_text(
+            "utf-8"
+        )
         workflow = json.loads(raw_wf)
 
         assert "createArray()" not in raw_wf
@@ -302,7 +469,7 @@ class TestSharedMailWorkflowContract:
 
     def test_logicapp_bicep_uses_identity_storage_with_files_secret_repo(self):
         repo_root = Path(__file__).resolve().parent.parent
-        arm = json.loads((repo_root / "logicapp" / "infra" / "azuredeploy.json").read_text("utf-8"))
+        arm = json.loads((repo_root / "infra" / "logicapp" / "azuredeploy.json").read_text("utf-8"))
         resources = arm["resources"]
         if isinstance(resources, dict):
             resources = list(resources.values())
@@ -321,7 +488,9 @@ class TestOffice365SharedMailWorkflowContract:
     def _workflow() -> dict:
         repo_root = Path(__file__).resolve().parent.parent
         return json.loads(
-            (repo_root / "logicapp" / "send-mail-office365" / "workflow.json").read_text("utf-8")
+            (repo_root / "infra" / "logicapp" / "send-mail-office365" / "workflow.json").read_text(
+                "utf-8"
+            )
         )
 
     def test_maps_to_and_cc_to_one_outlook_submission_with_escaped_text_fallback(self):
@@ -330,7 +499,8 @@ class TestOffice365SharedMailWorkflowContract:
             "Validate_request"
         ]
         actions = validate["actions"]
-        send = actions["Send_mail"]
+        deliver = actions["Deliver"]
+        send = deliver["else"]["actions"]["Send_mail"]
 
         assert actions["Select_to_addresses"]["inputs"] == {
             "from": "@triggerBody()?['recipients']?['to']",
@@ -344,7 +514,7 @@ class TestOffice365SharedMailWorkflowContract:
         assert send["inputs"]["path"] == "/v2/Mail"
         assert send["inputs"]["body"]["To"] == "@join(body('Select_to_addresses'), ';')"
         assert send["inputs"]["body"]["Cc"] == "@join(body('Select_cc_addresses'), ';')"
-        assert send["runAfter"] == {
+        assert deliver["runAfter"] == {
             "Select_to_addresses": ["Succeeded"],
             "Select_cc_addresses": ["Succeeded"],
         }
@@ -352,6 +522,29 @@ class TestOffice365SharedMailWorkflowContract:
         assert "replace(replace(replace(" in body
         assert body.index("'&', '&amp;'") < body.index("'<'") < body.index("'>'")
         assert "triggerBody()?['content']?['html']" in body
+
+    def test_a_message_with_images_is_sent_as_a_draft_of_the_same_sender(self):
+        """The mail operation of the connector knows no content ids, so Graph gets the message."""
+        actions = dict(_actions(self._workflow()["definition"]["actions"]))
+        assert actions["Deliver"]["expression"] == {
+            "greater": ["@length(coalesce(triggerBody()?['attachments'], json('[]')))", 0]
+        }
+        draft, send = actions["Create_draft"], actions["Send_draft"]
+        for action in (draft, send):
+            assert action["inputs"]["path"] == "/codeless/httprequest"
+            assert action["inputs"]["host"]["connection"] == {"referenceName": "office365"}
+            assert action["inputs"]["retryPolicy"] == {"type": "none"}
+        message = draft["inputs"]["body"]
+        assert message["from"]["emailAddress"]["address"] == (
+            "@trim(appsetting('MAIL_DEFAULT_SENDER'))"
+        )
+        assert message["attachments"] == "@body('Select_attachments')"
+        # Another app may send plain text only.
+        assert message["body"]["content"] == actions["Send_mail"]["inputs"]["body"]["Body"]
+        assert send["runAfter"] == {"Create_draft": ["Succeeded"]}
+        assert "encodeURIComponent(body('Create_draft')?['id'])" in send["inputs"]["headers"]["Uri"]
+        failure = actions["Failed_response"]["inputs"]["body"]
+        assert "actions('Create_draft')" in failure["draftStatusCode"]
 
     def test_rejects_recipient_list_injection_and_sender_overrides_without_pinning_callers(self):
         import re
@@ -387,9 +580,8 @@ class TestOffice365SharedMailWorkflowContract:
             "@toLower(trim(coalesce(triggerBody()?['senderAddress'], '')))",
             "@toLower(trim(appsetting('MAIL_DEFAULT_SENDER')))",
         ]
-        assert validate["actions"]["Send_mail"]["inputs"]["body"]["From"] == (
-            "@trim(appsetting('MAIL_DEFAULT_SENDER'))"
-        )
+        send = validate["actions"]["Deliver"]["else"]["actions"]["Send_mail"]
+        assert send["inputs"]["body"]["From"] == "@trim(appsetting('MAIL_DEFAULT_SENDER'))"
         caller_rules = conditions[4]["or"]
         assert caller_rules[0]["equals"][1] == ""
         assert caller_rules[1]["equals"][1] == "*"
@@ -401,10 +593,11 @@ class TestOffice365SharedMailWorkflowContract:
         config = definition["actions"]["Validate_configuration"]
         validate = config["actions"]["Validate_request"]
         actions = validate["actions"]
-        assert actions["Send_mail"]["inputs"]["retryPolicy"] == {"type": "none"}
-        assert actions["Accepted_response"]["runAfter"] == {"Send_mail": ["Succeeded"]}
+        every = dict(_actions(definition["actions"]))
+        assert every["Send_mail"]["inputs"]["retryPolicy"] == {"type": "none"}
+        assert actions["Accepted_response"]["runAfter"] == {"Deliver": ["Succeeded"]}
         assert actions["Failed_response"]["runAfter"] == {
-            "Send_mail": ["Failed", "TimedOut", "Skipped"]
+            "Deliver": ["Failed", "TimedOut", "Skipped"]
         }
         responses = [
             (actions["Accepted_response"], 202),
@@ -418,12 +611,11 @@ class TestOffice365SharedMailWorkflowContract:
                 "@outputs('Request_context')?['messageId']"
             )
             assert not {"recipients", "content", "senderAddress"} & set(response["inputs"]["body"])
-        for operation in (
-            definition["triggers"]["manual"],
-            actions["Select_to_addresses"],
-            actions["Select_cc_addresses"],
-            actions["Send_mail"],
-        ):
+        carriers = [
+            action for action in every.values() if action["type"] in ("Select", "ApiConnection")
+        ]
+        assert len(carriers) == 8
+        for operation in (definition["triggers"]["manual"], *carriers):
             assert operation["runtimeConfiguration"]["secureData"]["properties"] == [
                 "inputs",
                 "outputs",

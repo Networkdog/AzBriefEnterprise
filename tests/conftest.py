@@ -101,19 +101,19 @@ def make_report(update_id: str = "123456", **changes: Any) -> UpdateReport:
     values: dict[str, Any] = dict(
         update_id=update_id,
         update_title="Retirement: TLS 1.0 for Contoso Storage ends on 1 February 2027",
-        headline="Storage가 TLS 1.0 연결을 받지 않습니다",
+        headline="Storage의 TLS 1.0 연결 중단",
         summary="2027년 2월 1일부터 TLS 1.0으로 연결하는 클라이언트는 접속하지 못합니다.",
         category="retirement",
         importance="high",
         impact_level="high",
         relevance="relevant",
         effective_date="2027-02-01",
-        body="### 연결이 거부됩니다\n\nTLS 1.0 클라이언트는 연결하지 못합니다.",
+        body="### 연결 거부\n\nTLS 1.0 클라이언트는 연결하지 못합니다.",
         environment="`prod-order / stlegacy`가 TLS 1.0을 허용합니다.",
         impact_groups=[make_group([make_resource("stlegacy")])],
         actions=[
             ActionItem(
-                task="최소 TLS 버전을 1.2로 올립니다.",
+                task="최소 TLS 버전을 1.2로 상향",
                 deadline="2027-02-01",
                 targets=["G1"],
                 steps=["클라이언트 버전을 확인합니다."],
@@ -134,7 +134,14 @@ class FakeAgents:
         self.corrections: list[str] = []
 
     async def invoke(
-        self, role: str, prompt: str, *, call_tool: Any = None, review: Any = None, **_: Any
+        self,
+        role: str,
+        prompt: str,
+        *,
+        call_tool: Any = None,
+        review: Any = None,
+        corrections: int = 1,
+        **_: Any,
     ) -> AgentReply:
         self.prompts.append((role, prompt))
         if role == "reviewer":  # the service refuses a json_object request without the word
@@ -143,8 +150,12 @@ class FakeAgents:
             for name, arguments in self.tool_calls:
                 self.tool_outputs.append(await call_tool(name, arguments))
         text = self.answers[role].pop(0)
-        if review is not None:
+        while review is not None and corrections > 0:
             self.corrections.append(await review(text))
+            if not self.corrections[-1]:
+                break
+            corrections -= 1
+            text = self.answers[role].pop(0)
         return AgentReply(text, 1, 100, 0, 10, 0.1)
 
     async def close(self) -> None:

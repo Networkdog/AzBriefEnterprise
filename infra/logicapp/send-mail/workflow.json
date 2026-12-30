@@ -76,6 +76,33 @@
                     "type": "string"
                   }
                 }
+              },
+              "attachments": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "contentType",
+                    "contentInBase64",
+                    "contentId"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "contentType": {
+                      "type": "string"
+                    },
+                    "contentInBase64": {
+                      "type": "string"
+                    },
+                    "contentId": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -212,6 +239,21 @@
                   }
                 }
               },
+              "Select_attachments": {
+                "type": "Select",
+                "runAfter": {},
+                "inputs": {
+                  "from": "@coalesce(triggerBody()?['attachments'], json('[]'))",
+                  "select": {
+                    "@@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": "@item()?['name']",
+                    "contentType": "@item()?['contentType']",
+                    "contentBytes": "@item()?['contentInBase64']",
+                    "contentId": "@item()?['contentId']",
+                    "isInline": true
+                  }
+                }
+              },
               "Send_mail": {
                 "type": "Http",
                 "operationOptions": "DisableAsyncPattern",
@@ -220,6 +262,9 @@
                     "Succeeded"
                   ],
                   "Select_cc_recipients": [
+                    "Succeeded"
+                  ],
+                  "Select_attachments": [
                     "Succeeded"
                   ]
                 },
@@ -238,7 +283,8 @@
                         "content": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), triggerBody()?['content']?['plainText'], triggerBody()?['content']?['html'])"
                       },
                       "toRecipients": "@body('Select_to_recipients')",
-                      "ccRecipients": "@body('Select_cc_recipients')"
+                      "ccRecipients": "@body('Select_cc_recipients')",
+                      "attachments": "@body('Select_attachments')"
                     },
                     "saveToSentItems": false
                   },
@@ -312,7 +358,7 @@
                   "operationOptions": "DisableAsyncPattern",
                   "inputs": {
                     "method": "POST",
-                    "uri": "@{if(endsWith(trim(appsetting('MAIL_ACS_ENDPOINT')), '/'), substring(trim(appsetting('MAIL_ACS_ENDPOINT')), 0, sub(length(trim(appsetting('MAIL_ACS_ENDPOINT'))), 1)), trim(appsetting('MAIL_ACS_ENDPOINT')))}/emails:send?api-version=2023-03-31",
+                    "uri": "@{if(endsWith(trim(appsetting('MAIL_ACS_ENDPOINT')), '/'), substring(trim(appsetting('MAIL_ACS_ENDPOINT')), 0, sub(length(trim(appsetting('MAIL_ACS_ENDPOINT'))), 1)), trim(appsetting('MAIL_ACS_ENDPOINT')))}/emails:send?api-version=2025-09-01",
                     "headers": {
                       "Content-Type": "application/json",
                       "x-ms-client-request-id": "@{coalesce(triggerBody()?['messageId'], guid())}"
@@ -321,6 +367,7 @@
                       "senderAddress": "@trim(coalesce(triggerBody()?['senderAddress'], appsetting('MAIL_DEFAULT_SENDER'), ''))",
                       "recipients": "@triggerBody()?['recipients']",
                       "content": "@triggerBody()?['content']",
+                      "attachments": "@coalesce(triggerBody()?['attachments'], json('[]'))",
                       "userEngagementTrackingDisabled": true
                     },
                     "authentication": {
@@ -403,6 +450,9 @@
                 "body": {
                   "status": "rejected",
                   "reason": "Sender/caller not allow-listed, recipient count outside 1-50, or empty subject/body.",
+                  "supports": [
+                    "inlineImages"
+                  ],
                   "callerApp": "@{coalesce(triggerBody()?['callerApp'], 'unspecified')}",
                   "messageId": "@{coalesce(triggerBody()?['messageId'], '')}",
                   "runId": "@{workflow().run.name}"

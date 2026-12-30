@@ -118,10 +118,10 @@ with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
   Write-Host "Customer deployment kit ready: $kitZip" -ForegroundColor Green
 
   # Also build the standalone shared KT Email Relay Logic App kit
-  $logicRoot = Join-Path $repoRoot 'logicapp'
-  if (Test-Path (Join-Path $logicRoot 'infra\main.bicep')) {
+  $logicRoot = Join-Path $repoRoot 'infra\logicapp'
+  if (Test-Path (Join-Path $logicRoot 'main.bicep')) {
     if (Get-Command az -ErrorAction SilentlyContinue) {
-      & az bicep build --file (Join-Path $logicRoot 'infra\main.bicep') --outfile (Join-Path $logicRoot 'infra\azuredeploy.json') 2>$null
+      & az bicep build --file (Join-Path $logicRoot 'main.bicep') --outfile (Join-Path $logicRoot 'azuredeploy.json') 2>$null
     }
     $logicKitZip = Join-Path $outDir 'shared-mail-logicapp-kit.zip'
     if (Test-Path $logicKitZip) { Remove-Item $logicKitZip -Force }
@@ -150,12 +150,13 @@ with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as kz:
         ('host.json', (logic_root / 'host.json').read_bytes(), 0o100644),
         ('connections.json', (logic_root / 'connections.json').read_bytes(), 0o100644),
         ('send-mail/workflow.json', (logic_root / 'send-mail/workflow.json').read_bytes(), 0o100644),
-        ('Deploy-MailLogicApp.ps1', (logic_root / 'infra/Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
-        ('deploy_mail_logicapp.ps1', (logic_root / 'infra/Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
-        ('deploy-mail-logicapp.sh', (logic_root / 'infra/deploy-mail-logicapp.sh').read_bytes().replace(b'\r\n', b'\n'), 0o100755),
-        ('deploy.mail-logicapp.example.json', (logic_root / 'infra/deploy.mail-logicapp.example.json').read_bytes(), 0o100644),
-        ('main.bicep', (logic_root / 'infra/main.bicep').read_bytes(), 0o100644),
-        ('azuredeploy.json', (logic_root / 'infra/azuredeploy.json').read_bytes(), 0o100644),
+        ('send-mail-office365/workflow.json', (logic_root / 'send-mail-office365/workflow.json').read_bytes(), 0o100644),
+        ('Deploy-MailLogicApp.ps1', (logic_root / 'Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
+        ('deploy_mail_logicapp.ps1', (logic_root / 'Deploy-MailLogicApp.ps1').read_bytes(), 0o100644),
+        ('deploy-mail-logicapp.sh', (logic_root / 'deploy-mail-logicapp.sh').read_bytes().replace(b'\r\n', b'\n'), 0o100755),
+        ('deploy.mail-logicapp.example.json', (logic_root / 'deploy.mail-logicapp.example.json').read_bytes(), 0o100644),
+        ('main.bicep', (logic_root / 'main.bicep').read_bytes(), 0o100644),
+        ('azuredeploy.json', (logic_root / 'azuredeploy.json').read_bytes(), 0o100644),
     ]:
         zi = zipfile.ZipInfo(arc, date_time=now_utc)
         zi.create_system = 3

@@ -24,7 +24,7 @@ def _imported_modules(py_file: Path) -> set[str]:
 
 
 def test_analysis_core_never_imports_web_ui_or_control_plane_modules() -> None:
-    """Core modules (agent, rss, services, i18n) must never import HTTP routers or UI."""
+    """Core modules must never import HTTP routers or UI."""
     forbidden_prefixes = (
         "fastapi",
         "uvicorn",
@@ -41,7 +41,7 @@ def test_analysis_core_never_imports_web_ui_or_control_plane_modules() -> None:
         "src.orchestrator",
         "src.delivery",
     )
-    core_dirs = (SRC / "agent", SRC / "rss", SRC / "services", SRC / "i18n")
+    core_dirs = tuple(SRC / name for name in ("agent", "illustration", "rss", "services", "i18n"))
     for directory in core_dirs:
         for py_file in directory.rglob("*.py"):
             imports = _imported_modules(py_file)
@@ -96,6 +96,8 @@ def test_web_pages_delegate_html_css_and_js_to_externalized_ui_assets() -> None:
         assert f"src/ui/templates/{template}" in packaged
     assert "src/email/assets/client_compat.css" in packaged
     assert "src/email/assets/responsive.css" in packaged
+    for asset in ("objects.json", "NotoSansKR-Regular.ttf", "NotoSansJP-SemiBold.ttf", "OFL.txt"):
+        assert f"src/illustration/assets/{asset}" in packaged
 
 
 def test_feature_auth_modules_use_shared_ui_auth_without_cross_feature_coupling() -> None:
@@ -117,9 +119,10 @@ def test_analysis_runs_in_this_process_without_an_agent_framework() -> None:
 
 def test_rendering_and_storage_do_not_depend_on_the_analysis_pipeline() -> None:
     """Archive, email, and UI work on finished reports only."""
-    pipeline = {f"src.agent.{name}" for name in ("analyzer", "research", "writing", "foundry")}
+    steps = ("analyzer", "research", "writing", "illustrating", "foundry")
+    pipeline = {f"src.agent.{name}" for name in steps}
     files = [SRC / "report_html.py", *(SRC / "services").rglob("*.py")]
-    for package in ("archive", "email", "ui"):
+    for package in ("archive", "email", "illustration", "ui"):
         files += (SRC / package).rglob("*.py")
     for py_file in files:
         assert not _imported_modules(py_file) & pipeline, py_file

@@ -147,6 +147,20 @@ async def test_an_answer_with_problems_is_corrected_once_with_further_tools(agen
 
 
 @pytest.mark.asyncio
+async def test_a_caller_decides_how_often_an_answer_is_corrected(agents) -> None:
+    client, requests = agents(*(_response(f"draft {number}") for number in range(1, 5)))
+    reviewed: list[str] = []
+
+    async def review(text: str) -> str:
+        reviewed.append(text)
+        return "Still wrong."
+
+    reply = await client.invoke("illustrator", "go", review=review, corrections=2)
+    assert (reply.text, reviewed) == ("draft 3", ["draft 1", "draft 2"])
+    assert all(request["tool_choice"] == "none" for request in requests)
+
+
+@pytest.mark.asyncio
 async def test_an_agent_deleted_during_the_run_is_published_again(agents) -> None:
     missing = ResourceNotFoundError("gone")
     missing.status_code = 404
@@ -249,9 +263,22 @@ def test_definitions_hold_schema_tools_and_nothing_that_drifts() -> None:
             for value in node:
                 yield from objects(value)
 
+    def references(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                yield node
+            for value in node.values():
+                yield from references(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from references(value)
+
     for role in AGENT_ROLES:
         definition = agent_definition(role, "gpt-6-luna")
         assert differences(definition, json.loads(json.dumps(definition))) == []
+        # The service accepts no other key beside a reference.
+        for reference in references(definition["text"]):
+            assert list(reference) == ["$ref"]
         # 엄격한 스키마는 모든 속성이 필수이고 다른 속성을 허용하지 않아야 한다.
         for schema in objects([definition["text"], definition.get("tools", [])]):
             if "properties" in schema:

@@ -20,7 +20,7 @@
   "vnetIntegrationSubnetId": "",
   "vnetIntegrationSubnetName": "",
   "vnetIntegrationSubnetPrefix": "",
-  "vnetRouteAllEnabled": false,
+  "vnetRouteAllEnabled": true,
   "privateEndpointSubnetId": "/subscriptions/85917d52-02ad-493b-a2f7-d6180b0750aa/resourceGroups/rg-az01-og084902-stg-cloudwiz-msp-network-01/providers/Microsoft.Network/virtualNetworks/vnet-az01-og084902-cloudwiz-msp-01/subnets/sbn-az01-og084902-cloudwiz-msp-pe",
   "enableLogicAppPrivateEndpoint": true,
   "mailAllowedSenders": "*",

@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import html
-from typing import Mapping
+from datetime import datetime, timezone
+from typing import Mapping, Sequence
 from urllib.parse import quote
 
 from src.agent.models import ImpactGroup
 from src.archive.models import ArchiveDocument
 from src.i18n import get_language
 from src.i18n.labels import get_labels
+from src.illustration.scenes import date_words
 from src.report_html import (
     WEB,
     escape,
+    font_stack,
+    group_names,
     portal_query_url,
+    prose,
+    render_facts,
     render_sections,
-    resource_table,
     safe_link,
 )
 from src.ui import (
@@ -42,7 +47,9 @@ def _render_shell(
     return render_ui_page(
         "archive.html",
         {
-            "__PAGE_CSS__": load_ui_asset("archive.css"),
+            "__PAGE_CSS__": load_ui_asset("archive.css").replace(
+                "__REPORT_FONT_STACK__", font_stack(get_language(language).code)
+            ),
             "__LANG__": html.escape(get_language(language).lang_attr, quote=True),
             "__TITLE__": html.escape(title),
             "__SKIP_LABEL__": html.escape(labels["skip_to_content"]),
@@ -99,11 +106,12 @@ def render_article_page(
     """Render one report as an article in the language it was written in."""
     report = document.report
     labels = get_labels(report.language)
+    today = datetime.now(timezone.utc).date()
     sections = render_sections(
         report,
         labels,
         WEB,
-        lambda group: _resource_finder(document.archive_id, group, labels),
+        lambda groups: _resource_finder(document.archive_id, groups, labels),
     )
     outline = "".join(
         f'<a href="#{anchor}">{escape(heading or labels["section_article"])}</a>'
@@ -131,9 +139,10 @@ def render_article_page(
         f'<button id="copy-link" class="command secondary" type="button" data-icon="copy"><span>{escape(labels["archive_copy_link"])}</span></button>'
         '<span id="copy-status" class="status" role="status"></span></div>'
         f'<article class="article">{_header(document, labels)}'
-        f'<div class="article-layout"><div class="article-body">{body}</div>'
-        f'<aside class="article-side">{_facts(document, labels)}'
-        f'<nav class="article-outline" aria-label="{escape(labels["archive_outline"])}">{outline}</nav>'
+        f'<div class="article-layout"><div class="article-body">'
+        f"{render_facts(report, labels, WEB, today)}{body}</div>"
+        f'<aside class="article-side"><nav class="article-outline" aria-label="{escape(labels["archive_outline"])}">'
+        f'<p>{escape(labels["archive_outline"])}</p>{outline}</nav>{_facts(document, labels)}'
         "</aside></div></article>"
     )
     return _render_shell(
@@ -153,12 +162,16 @@ def render_article_page(
 def _header(document: ArchiveDocument, labels: Mapping[str, str]) -> str:
     report = document.report
     update = document.update
+    urgent = bool(report.actions)
+    kicker = [labels["digest_needs_action"]] if urgent else []
+    if not urgent and report.applies:
+        kicker.append(labels["digest_concerns_us"])
+    kicker.append(labels.get(f"archive_category_{report.category}", report.category))
     published = update.published_date.date().isoformat() if update.published_date else ""
-    category = labels.get(f"archive_category_{report.category}", report.category)
     meta = [
-        published,
         ", ".join(update.azure_services[:3]),
         labels["reading_time"].format(minutes=report.reading_minutes),
+        labels["announced"].format(date=date_words(published, labels)) if published else "",
     ]
     source = safe_link(update.link)
     title = escape(update.title)
@@ -166,9 +179,10 @@ def _header(document: ArchiveDocument, labels: Mapping[str, str]) -> str:
         title = f'<a href="{source}">{title}</a>'
     return (
         '<header class="article-head">'
-        f'<p class="article-kicker">{escape(category)}</p>'
-        f"<h1>{escape(report.headline)}</h1>"
-        f'<p class="article-lead">{escape(report.summary)}</p>'
+        f'<p class="article-kicker{" urgent" if urgent else ""}">'
+        f'{escape(" · ".join(kicker))}</p>'
+        f"<h1>{prose(report.headline)}</h1>"
+        f'<p class="article-lead">{prose(report.summary)}</p>'
         f'<p class="article-meta">{escape(" · ".join(part for part in meta if part))}</p>'
         f'<p class="article-meta">{escape(labels["original_announcement"])}: {title}</p>'
         "</header>"
@@ -177,21 +191,10 @@ def _header(document: ArchiveDocument, labels: Mapping[str, str]) -> str:
 
 def _facts(document: ArchiveDocument, labels: Mapping[str, str]) -> str:
     report = document.report
-    rows = [
-        (
-            labels["col_importance"],
-            f'<span class="badge {report.importance}">{escape(labels["level_" + report.importance])}</span>',
-        ),
-        (
-            labels["col_impact"],
-            f'<span class="badge {report.impact_level}">{escape(labels["level_" + report.impact_level])}</span>',
-        ),
-        (labels["relevance"], escape(labels[f"relevance_{report.relevance.value}"])),
-    ]
+    rows = [(labels["relevance"], escape(labels[f"relevance_{report.relevance.value}"]))]
     if report.effective_date:
-        rows.append((labels["archive_effective_date"], escape(report.effective_date)))
-    if report.resource_count:
-        rows.append((labels["archive_affected"], f"{report.resource_count:,}"))
+        day = date_words(report.effective_date, labels)
+        rows.append((labels["archive_effective_date"], escape(day)))
     rows.append(
         (labels["archive_analyzed_at"], document.analyzed_at.strftime("%Y-%m-%d %H:%M UTC"))
     )
@@ -202,19 +205,35 @@ def _facts(document: ArchiveDocument, labels: Mapping[str, str]) -> str:
     )
 
 
-def _resource_finder(archive_id: str, group: ImpactGroup, labels: Mapping[str, str]) -> str:
-    """Search box, CSV download, and Portal query of one large group."""
+def _resource_finder(
+    archive_id: str, groups: Sequence[ImpactGroup], labels: Mapping[str, str]
+) -> str:
+    """One search over all resources of a report, the CSV file, and the queries in the Portal."""
     base = f"/api/archive/analyses/{quote(archive_id)}/resources"
-    links = f'<a class="command secondary" href="{base}.csv?group={escape(group.id)}">{escape(labels["archive_download_csv"])}</a>'
-    portal = portal_query_url(group.kql)
-    if portal:
-        links += f'<a class="command secondary" href="{escape(portal)}" target="_blank" rel="noopener noreferrer">{escape(labels["archive_open_query"])}</a>'
+    links = f'<a href="{base}.csv">{escape(labels["archive_download_csv"])}</a>'
+    kinds = group_names(groups)
+    for group in groups:
+        portal = portal_query_url(group.kql)
+        if portal:
+            name = labels["archive_open_query"]
+            if len(groups) > 1:
+                name += f": {kinds[group.id]}"
+            links += (
+                f'<a href="{escape(portal)}" target="_blank" rel="noopener noreferrer">'
+                f"{escape(name)}</a>"
+            )
+    columns = (("col_subscription", 36), ("col_resource", 32), ("col_settings", 32))
+    head = "".join(
+        f'<th scope="col" width="{width}%"{WEB("th")}>{escape(labels[key])}</th>'
+        for key, width in columns
+    )
     return (
-        f'<div class="finder" data-source="{base}?group={escape(group.id)}">'
-        '<div class="finder-bar">'
+        f'<div class="finder" data-source="{base}">'
         f'<input type="search" maxlength="200" aria-label="{escape(labels["archive_find_resource"])}" placeholder="{escape(labels["archive_find_resource"])}">'
-        f"{links}</div>"
         '<p class="status finder-status" role="status"></p>'
-        f'<div class="finder-results" hidden>{resource_table("", labels, WEB)}'
-        f'<button type="button" class="command secondary finder-more" hidden>{escape(labels["archive_load_more"])}</button></div></div>'
+        '<div class="finder-results" hidden>'
+        f'<table cellspacing="0" cellpadding="0" border="0"{WEB("table", "resources")}>'
+        f"<thead><tr>{head}</tr></thead><tbody></tbody></table>"
+        f'<button type="button" class="command secondary finder-more" hidden>{escape(labels["archive_load_more"])}</button></div>'
+        f'<div class="finder-links">{links}</div></div>'
     )

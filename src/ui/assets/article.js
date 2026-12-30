@@ -31,13 +31,16 @@ document.querySelectorAll('.finder').forEach(finder => {
 
   function row(item) {
     const node = document.createElement('tr');
-    const name = cell('', 'az-td-key');
+    const name = cell('', 'az-td');
     const link = document.createElement(item.portal_url ? 'a' : 'span');
     link.textContent = item.name;
+    link.className = 'az-link';
     if (item.portal_url) { link.href = item.portal_url; link.target = '_blank'; link.rel = 'noopener noreferrer'; }
-    name.replaceChildren(item.subscription ? item.subscription + ' / ' : '', link);
-    const settings = Object.entries(item.settings).map(([key, value]) => key + ': ' + value).join(', ');
-    node.append(name, cell(settings, 'az-td'), cell(item.resource_group, 'az-td'));
+    const group = document.createElement('p');
+    group.className = 'az-note';
+    group.textContent = item.resource_group;
+    name.replaceChildren(link, group);
+    node.append(cell(item.subscription, 'az-td-key'), name, cell(item.details, 'az-td'));
     return node;
   }
 
@@ -45,7 +48,7 @@ document.querySelectorAll('.finder').forEach(finder => {
     const current = ++request;
     if (!append) offset = 0;
     try {
-      const url = finder.dataset.source + '&q=' + encodeURIComponent(input.value.trim()) + '&offset=' + offset;
+      const url = finder.dataset.source + '?q=' + encodeURIComponent(input.value.trim()) + '&offset=' + offset;
       const response = await fetch(url, {credentials: 'same-origin', headers: {Accept: 'application/json'}});
       if (!response.ok) throw new Error(String(response.status));
       const page = await response.json();

@@ -294,7 +294,7 @@ var createPe = enableLogicAppPrivateEndpoint && !empty(privateEndpointSubnetId)
 var effectivePeRg = !empty(privateEndpointResourceGroup) ? privateEndpointResourceGroup : resourceGroup().name
 var uniqueSuffix = uniqueString(subscription().subscriptionId, resourceGroup().id, logicAppName)
 
-module logicAppPrivateEndpoint '../../infra/appservice/shared-private-endpoints.bicep' = if (createPe) {
+module logicAppPrivateEndpoint '../appservice/shared-private-endpoints.bicep' = if (createPe) {
   name: 'logic-mail-pe-${uniqueSuffix}'
   scope: resourceGroup(subscription().subscriptionId, effectivePeRg)
   params: {
@@ -308,7 +308,7 @@ module logicAppPrivateEndpoint '../../infra/appservice/shared-private-endpoints.
   }
 }
 
-module storageRbac '../../infra/appservice/storage-setup.bicep' = if (assignDataPlaneRbac) {
+module storageRbac '../appservice/storage-setup.bicep' = if (assignDataPlaneRbac) {
   name: 'logic-mail-st-rbac-${uniqueSuffix}'
   scope: resourceGroup(storageSubId, storageRgName)
   params: {

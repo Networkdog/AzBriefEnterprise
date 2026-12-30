@@ -20,7 +20,8 @@ actionable hint:
 * **Key Vault** - GET access to each referenced secret, including already
   resolved settings. Successful response bodies are not consumed.
 * **Mail** - Logic App trigger validation and an independently opted-in test
-  submission, or the Graph ``Mail.Send`` application role in the identity token.
+  submission, or the Graph ``Mail.Send`` application role in the identity token. One picture
+  is drawn, and the relay is asked whether it passes images on.
 * **Network** - outbound access to the Azure Update RSS feed and to every public site a run
   reads. Behind a firewall this names the addresses that still need a rule.
 
@@ -48,7 +49,10 @@ from structlog import get_logger
 
 from src.agent.definitions import AGENT_ROLES, agent_definition, agent_name, differences
 from src.config import Settings, get_settings
-from src.email.transport import post_logic_app_request
+from src.email.transport import capability_request, passes_on_images, post_logic_app_request
+from src.illustration.models import FitScene, Thing
+from src.illustration.raster import PictureError, render_png
+from src.illustration.scenes import WIDTH, draw
 from src.rss.parser import AZURE_UPDATE_RSS_URL, AzureUpdateParser
 from src.services.admin_config import resolve_admin_config_location
 from src.services.blob_client import (
@@ -1438,7 +1442,7 @@ class AdminDiagnostics:
                 )
             ]
         if mode == "graph":
-            return [self._probe_graph_mail()]
+            return [self._probe_graph_mail(), await self._probe_pictures(client)]
         trigger = await self._probe_logic_app(client)
         recipient_hint = "Set EMAIL_RECIPIENT_ADDRESS to one test mailbox."
         if trigger.status != "ok":
@@ -1473,7 +1477,80 @@ class AdminDiagnostics:
             )
         else:
             delivery = await self._probe_logic_app(client, submit=True)
-        return [trigger, delivery]
+        relay = (self.settings.mail_logic_app_url or "").strip() if trigger.status == "ok" else ""
+        return [trigger, await self._probe_pictures(client, relay), delivery]
+
+    async def _probe_pictures(self, client: httpx.AsyncClient, relay: str = "") -> DiagnosticResult:
+        """Draw one picture and ask the relay whether it would pass it on."""
+        name = "Pictures in mail"
+        words = "Mail is sent, but its pictures are described in words."
+        started = time.monotonic()
+        scene = FitScene(
+            kind="fit",
+            platform="AzBrief",
+            parts=[
+                Thing(name="Mail", object="mail"),
+                Thing(name="Pictures", object="chart", state="new"),
+            ],
+        )
+        try:
+            drawing = draw(scene, "en").svg(name)
+            await asyncio.to_thread(render_png, drawing, WIDTH, "en")
+        except PictureError as exc:
+            return _result(
+                "mail_pictures",
+                "mail",
+                name,
+                "warning",
+                f"No picture could be drawn ({type(exc.__cause__).__name__}). {words}",
+                hint="The package needs the resvg_py wheel for Linux x86-64 and Python 3.12.",
+                started=started,
+            )
+        if not relay:
+            return _result(
+                "mail_pictures", "mail", name, "ok", "Pictures can be drawn.", started=started
+            )
+        target = url_host(relay)
+        token = None
+        if (self.settings.mail_logic_app_audience or "").strip():
+            token, skipped = self._token_or_skip("logic_app", "mail_pictures", "mail", name, target)
+            if skipped:
+                return skipped
+        try:
+            response = await asyncio.wait_for(
+                post_logic_app_request(client, relay, capability_request(), token),
+                self._probe_timeout_s,
+            )
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+            message, hint = classify_request_error(exc)
+            return _result(
+                "mail_pictures",
+                "mail",
+                name,
+                "warning",
+                f"{message} {words}",
+                target=target,
+                hint=hint,
+                started=started,
+            )
+        if passes_on_images(response):
+            outcome: DiagnosticStatus = "ok"
+            message, hint = "Pictures can be drawn, and the relay passes them on.", ""
+        else:
+            outcome = "warning"
+            message = f"The relay does not pass on images. {words}"
+            hint = "Its workflow is older than this app. Deploy infra/logicapp again."
+        return _result(
+            "mail_pictures",
+            "mail",
+            name,
+            outcome,
+            message,
+            target=target,
+            hint=hint,
+            response=response,
+            started=started,
+        )
 
     def _probe_graph_mail(self) -> DiagnosticResult:
         sender = (self.settings.email_sender_address or "").strip()
@@ -1849,7 +1926,7 @@ class AdminDiagnostics:
                     "mail",
                     "Mail transport",
                     self._probe_mail(client),
-                    self._probe_timeout_s * 2 + 1,
+                    self._probe_timeout_s * 3 + 5,  # trigger, pictures, and a test mail
                     mail_host,
                 ),
                 self._guard(

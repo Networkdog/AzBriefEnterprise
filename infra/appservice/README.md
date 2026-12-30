@@ -18,10 +18,11 @@ Copy-Item deploy.config.example.json deploy.config.json   # 필요한 값만 수
 | `deploy.config.example.json` | KT 공용 환경의 값이 들어 있는 설정 예시. 항목 설명은 파일 끝의 `_fieldReference`에 있습니다 |
 | `main.bicep` | 웹 앱과 관리 ID. 지정하지 않은 Plan과 Storage, 비밀을 쓸 때의 Key Vault, Private Endpoint |
 | `azuredeploy.json` | `main.bicep`을 컴파일한 ARM 템플릿. Bicep CLI가 없는 환경에서도 배포하도록 함께 보관합니다 |
-| `storage-setup.bicep`, `keyvault-setup.bicep`, `shared-private-endpoints.bicep` | 모듈. `storage-setup`과 `shared-private-endpoints`는 [메일 Logic App](../../logicapp/README.md)도 씁니다 |
+| `storage-setup.bicep`, `keyvault-setup.bicep`, `shared-private-endpoints.bicep` | 모듈. `storage-setup`과 `shared-private-endpoints`는 [메일 Logic App](../logicapp/README.md)도 씁니다 |
 | `Build-Package.ps1`, `build-package.sh` | 배포 패키지를 만듭니다. `-IncludeDeployKit`을 주면 고객용 키트도 만듭니다 |
 | `CUSTOMER_DEPLOY_KO.md` | 키트에 들어가는 고객 안내 |
 | `platform.bicep` | 고객의 플랫폼팀이 갖고 있을 VNet, Plan, 사설 Storage와 Key Vault를 개발 구독에 만듭니다. `scripts/provision_appservice_platform.ps1`이 사용합니다 |
+| `startup.sh`, `webjobs/triggered/azbrief-digest-dispatcher/` | 패키지에 포함하는 Linux 시작 스크립트와 예약 WebJob |
 
 ## 배포 스크립트가 하는 일
 
@@ -42,6 +43,12 @@ Copy-Item deploy.config.example.json deploy.config.json   # 필요한 값만 수
    합니다. App Service는 읽지 못한 참조를 24시간 동안 그대로 두며, 앱을 다시 시작해도 다시 읽지 않습니다.
 
 명령줄 옵션은 설정 파일보다 우선합니다. 다시 배포해도 바꾼 관리자 비밀번호는 유지됩니다.
+
+[공용 메일 릴레이](../logicapp/README.md)는 별도로 구성합니다. `mailLogicAppSecretName`을 비워 두면
+릴레이 대신 Microsoft Graph를 직접 호출합니다. 릴레이를 쓰는 환경은 발신자 인증을 마친 뒤 `enableMail`을
+켜고 앱 전용 Key Vault의 콜백 비밀 이름을 배포 설정에도 명시하세요.
+`Build-Package.ps1 -IncludeDeployKit`이 만드는 별도 메일 키트에는 수동 구성용 Outlook 워크플로도
+들어 있습니다. 자동 배포용 ZIP에는 Graph/ACS 워크플로만 들어갑니다.
 
 중간에 끊겨도 같은 명령을 다시 실행하면 이어서 진행합니다.
 

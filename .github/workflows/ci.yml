@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/ci.yml"
-      - "appservice/**"
+      - "infra/appservice/**"
       - "src/**"
       - "tests/**"
       - "scripts/**"
@@ -17,7 +17,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/ci.yml"
-      - "appservice/**"
+      - "infra/appservice/**"
       - "src/**"
       - "tests/**"
       - "scripts/**"

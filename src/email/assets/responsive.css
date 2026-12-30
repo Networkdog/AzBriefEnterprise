@@ -1,18 +1,12 @@
 @media only screen and (max-width: 640px) {
-  .azb-outer { padding: 12px 6px 24px !important; }
-  .azb-pad { padding-left: 14px !important; padding-right: 14px !important; }
-  .azb-title { font-size: 24px !important; }
-  .azb-entry, .azb-entry > tbody, .azb-entry > tbody > tr { display: block !important; width: 100% !important; }
-  .azb-entry-copy { display: block !important; width: auto !important; padding-bottom: 6px !important; }
-  .azb-entry-levels { display: block !important; width: auto !important; text-align: left !important;
-    padding: 0 0 14px !important; }
-  .azb-level { margin-left: 0 !important; margin-right: 4px !important; }
-  .az-figure { padding: 12px !important; }
-  .az-resources thead { display: none !important; }
-  .az-resources, .az-resources tbody, .az-resources tr, .az-resources td { display: block !important; width: auto !important; }
-  .az-resources tr { padding: 10px 0 !important; border-bottom: 1px solid #dedfe3 !important; }
-  .az-resources td { padding: 0 0 3px !important; border-bottom: 0 !important; }
-}
-@media only screen and (min-width: 800px) {
-  .azb-card { max-width: 760px !important; }
+  .azb-outer { padding: 16px 0 28px !important; }
+  .azb-pad { padding-left: 18px !important; padding-right: 18px !important; }
+  .azb-wide, .azb-dot { display: none !important; }
+  .azb-own { display: block !important; }
+  .azb-name { font-size: 34px !important; line-height: 42px !important; }
+  .azb-lead { font-size: 25px !important; line-height: 34px !important; letter-spacing: -.9px !important; }
+  .azb-title { font-size: 23.5px !important; line-height: 32px !important; letter-spacing: -.8px !important; }
+  .az-owner { font-size: 13px !important; letter-spacing: -.2px !important; }
+  .az-value { font-size: 14.5px !important; }
+  .az-frame { padding: 14px 0 12px !important; border-left: 0 !important; border-right: 0 !important; }
 }

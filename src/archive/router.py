@@ -20,7 +20,7 @@ from src.archive.page import render_archive_page, render_article_page
 from src.archive.service import get_archive_service
 from src.config import get_settings
 from src.middleware import rate_limiter
-from src.report_html import portal_resource_url
+from src.report_html import portal_resource_url, setting_words
 from src.services.archive import ArchiveCursorError, ArchiveIntegrityError
 from src.services.microsoft_learn import ALLOWED_FETCH_DOMAINS
 from src.ui import DEFAULT_WEB_UI_LANGUAGE
@@ -187,11 +187,13 @@ async def get_archive_analysis(
     return document.model_dump(mode="json")
 
 
-def _group(document: ArchiveDocument, group_id: str) -> ImpactGroup:
-    for group in document.report.impact_groups:
-        if group.id == group_id:
-            return group
-    raise HTTPException(status_code=404, detail="Impact group was not found.")
+def _groups(document: ArchiveDocument, group_id: str) -> list[ImpactGroup]:
+    """The impact group with an id, or all of them without one."""
+    groups = document.report.impact_groups
+    found = [group for group in groups if group_id in ("", group.id)]
+    if not found:
+        raise HTTPException(status_code=404, detail="Impact group was not found.")
+    return found
 
 
 @router.get("/api/archive/analyses/{archive_id}/resources")
@@ -199,19 +201,20 @@ async def list_archive_resources(
     archive_id: str,
     request: Request,
     response: Response,
-    group: str = Query(max_length=16),
+    group: str = Query(default="", max_length=16),
     _: AdminPrincipal = Depends(require_archive_reader),
     q: str = Query(default="", max_length=200),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
-    """Search the resources of one impact group by subscription, group, or resource name."""
+    """Search the resources of a report by subscription, resource group, or resource name."""
     rate_limiter.check(request)
-    found = _group(await _load(archive_id), group)
+    found = _groups(await _load(archive_id), group)
     words = q.casefold().split()
     matches = [
-        item
-        for item in found.resources
+        (impact, item)
+        for impact in found
+        for item in impact.resources
         if all(
             word in f"{item.display_name} {item.resource_group} {item.subscription_id}".casefold()
             for word in words
@@ -220,17 +223,19 @@ async def list_archive_resources(
     response.headers["Cache-Control"] = "private, no-store"
     return {
         "total": len(matches),
-        "stored": len(found.resources),
-        "complete": found.complete,
+        "stored": sum(len(impact.resources) for impact in found),
+        "complete": all(impact.complete for impact in found),
         "items": [
             {
+                "impact": impact.label,
                 "subscription": item.subscription_name or item.subscription_id,
                 "name": item.name,
                 "resource_group": item.resource_group,
                 "settings": item.settings,
+                "details": setting_words(item.settings),
                 "portal_url": portal_resource_url(item.id),
             }
-            for item in matches[offset : offset + limit]
+            for impact, item in matches[offset : offset + limit]
         ],
     }
 
@@ -239,13 +244,15 @@ async def list_archive_resources(
 async def download_archive_resources(
     archive_id: str,
     request: Request,
-    group: str = Query(max_length=16),
+    group: str = Query(default="", max_length=16),
     _: AdminPrincipal = Depends(require_archive_reader),
 ) -> Response:
-    """Download the stored resources of one impact group for a spreadsheet."""
+    """Download the stored resources of a report for a spreadsheet."""
     rate_limiter.check(request)
-    found = _group(await _load(archive_id), group)
-    settings = list(dict.fromkeys(name for item in found.resources for name in item.settings))
+    found = _groups(await _load(archive_id), group)
+    rows = [(impact, item) for impact in found for item in impact.resources]
+    settings = list(dict.fromkeys(name for _, item in rows for name in item.settings))
+    name = f"{archive_id}-{found[0].id}" if group else archive_id
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(
@@ -256,11 +263,12 @@ async def download_archive_resources(
             "name",
             "type",
             "location",
+            "impact",
             *settings,
             "id",
         ]
     )
-    for item in found.resources:
+    for impact, item in rows:
         values = [
             item.subscription_name,
             item.subscription_id,
@@ -268,6 +276,7 @@ async def download_archive_resources(
             item.name,
             item.type,
             item.location,
+            impact.label,
             *(item.settings.get(name, "") for name in settings),
             item.id,
         ]
@@ -277,7 +286,7 @@ async def download_archive_resources(
         content="\ufeff" + buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="{archive_id}-{found.id}.csv"',
+            "Content-Disposition": f'attachment; filename="{name}.csv"',
             "Cache-Control": "private, no-store",
         },
     )

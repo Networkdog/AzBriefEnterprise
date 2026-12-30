@@ -9,6 +9,9 @@ Supports two enterprise delivery modes behind the same ``send(message)`` contrac
 2. **Direct Microsoft Graph** (:class:`GraphMailTransport`):
    Calls ``POST https://graph.microsoft.com/v1.0/users/{sender}/sendMail`` directly with the
    application's User-Assigned Managed Identity (``Mail.Send``).
+
+A message may have ``attachments`` with ``name``, ``contentType``, ``contentInBase64`` and
+``contentId``, the images its HTML shows. ``carries_images`` tells whether they would arrive.
 """
 
 from __future__ import annotations
@@ -21,20 +24,41 @@ from urllib.parse import quote, urlparse
 import httpx
 from structlog import get_logger
 
+from src.services.shared_result import SharedResult
+
 logger = get_logger()
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 MAX_RECIPIENTS = 50
 _TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+# What a mail backend answers when it did not take a message because of its content or size.
+_REFUSED_STATUS_CODES = frozenset({400, 413})
+# How long the abilities of a relay are remembered. One digest asks once, and a relay that was
+# updated meanwhile is noticed.
+RELAY_ANSWER_TTL_S = 300
 
 
 class MailTransportError(Exception):
-    """A mail submission failed (never embeds secret callback URLs)."""
+    """A mail submission failed (never embeds secret callback URLs).
 
-    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+    ``content_refused`` is set only when it is certain that nothing was sent. ``status_code`` is
+    429 also when the backend of a relay was throttled, and ``retry_after`` the seconds it asked
+    to wait.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        *,
+        content_refused: bool = False,
+        retry_after: Optional[float] = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.content_refused = content_refused
+        self.retry_after = retry_after
 
     @property
     def transient(self) -> bool:
@@ -65,6 +89,63 @@ async def post_logic_app_request(
     return await client.post(callback_url, json=body, headers=headers)
 
 
+def capability_request() -> dict[str, Any]:
+    """A message without a subject, which every relay rejects; a current one names its abilities."""
+    return {
+        "messageId": uuid.uuid4().hex,
+        "recipients": {"to": [{"address": "capability-check@azbrief.invalid"}]},
+        "content": {"subject": "", "plainText": ""},
+    }
+
+
+def passes_on_images(response: httpx.Response) -> bool:
+    """Whether the answer to :func:`capability_request` promises inline images."""
+    body = _json_body(response)
+    supported = body.get("supports")
+    return (
+        body.get("status") == "rejected"
+        and isinstance(supported, list)
+        and "inlineImages" in supported
+    )
+
+
+def _relay_error(response: httpx.Response) -> MailTransportError:
+    """Read from the answer of a failed workflow what became of the message.
+
+    With Outlook the message is a draft first. Without a draft nothing can have been sent,
+    whatever the reason was.
+    """
+    answer = _json_body(response)
+
+    def status(name: str) -> int:
+        value = str(answer.get(name) or "")
+        return int(value) if value.isdecimal() else 0
+
+    backend = {status("graphStatusCode"), status("acsStatusCode")}
+    throttled = 429 in backend | {status("connectorStatusCode")}
+    reason = " because its mail backend is throttled" if throttled else ""
+    refused = bool(backend & _REFUSED_STATUS_CODES) or status("draftStatusCode") >= 400
+    return MailTransportError(
+        f"Mail workflow returned HTTP {response.status_code}{reason}",
+        status_code=429 if throttled else response.status_code,
+        content_refused=refused and not throttled,
+        retry_after=_retry_after(response),
+    )
+
+
+def _retry_after(response: httpx.Response) -> Optional[float]:
+    value = response.headers.get("Retry-After", "").strip()
+    return float(value) if value.isdecimal() else None
+
+
+def _json_body(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 class LogicAppMailTransport:
     """Submit mail to a shared Logic App Standard HTTP request trigger."""
 
@@ -91,6 +172,34 @@ class LogicAppMailTransport:
         self._caller_app = (caller_app or "azbrief").strip() or "azbrief"
         self._credential_factory = credential_factory
         self._credential: Any = None
+        self._images = SharedResult(self._ask_for_images, RELAY_ANSWER_TTL_S)
+
+    async def carries_images(self) -> bool:
+        """Whether the deployed workflow passes on inline images.
+
+        A workflow of an older version drops them silently, and the reader would see broken
+        pictures. A question that got no answer counts as no and is asked again.
+        """
+        try:
+            return await self._images.get()
+        except (httpx.HTTPError, MailTransportError) as exc:
+            logger.warning("mail_workflow_not_asked", host=self.host, error_type=type(exc).__name__)
+            return False
+
+    async def _ask_for_images(self) -> bool:
+        token = await self._bearer_token()
+        async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+            response = await post_logic_app_request(
+                client, self._callback_url, capability_request(), token, self._caller_app
+            )
+        if response.status_code == 429 or response.status_code >= 500:
+            raise MailTransportError(f"Mail workflow returned HTTP {response.status_code}")
+        carries = passes_on_images(response)
+        if not carries:
+            logger.warning(
+                "mail_workflow_without_images", host=self.host, status_code=response.status_code
+            )
+        return carries
 
     @property
     def host(self) -> str:
@@ -156,10 +265,7 @@ class LogicAppMailTransport:
             ) from None
 
         if response.status_code not in (200, 201, 202):
-            raise MailTransportError(
-                f"Mail workflow returned HTTP {response.status_code}",
-                status_code=response.status_code,
-            )
+            raise _relay_error(response)
         logger.info(
             "mail_workflow_accepted",
             message_id=message_id,
@@ -188,6 +294,10 @@ class GraphMailTransport:
         self._credential_factory = credential_factory
         self._credential: Any = None
         self._send_url = f"{graph_base_url.rstrip('/')}/users/{quote(sender, safe='')}/sendMail"
+
+    async def carries_images(self) -> bool:
+        """Graph takes inline images with the message."""
+        return True
 
     async def _bearer_token(self) -> str:
         if self._credential is None:
@@ -246,6 +356,18 @@ class GraphMailTransport:
         }
         if cc_recipients:
             msg_obj["ccRecipients"] = cc_recipients
+        if message.get("attachments"):
+            msg_obj["attachments"] = [
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": item["name"],
+                    "contentType": item["contentType"],
+                    "contentBytes": item["contentInBase64"],
+                    "contentId": item["contentId"],
+                    "isInline": True,
+                }
+                for item in message["attachments"]
+            ]
 
         return {
             "message": msg_obj,
@@ -275,6 +397,8 @@ class GraphMailTransport:
             raise MailTransportError(
                 f"Microsoft Graph sendMail returned HTTP {response.status_code}",
                 status_code=response.status_code,
+                content_refused=response.status_code in _REFUSED_STATUS_CODES,
+                retry_after=_retry_after(response),
             )
         logger.info(
             "graph_mail_accepted",

@@ -25,6 +25,18 @@ description: 'Make generated text read as if a native engineer wrote it (ko, en,
    (`tests/test_writing.py`).
 6. **Write again and compare** at least three updates in that language.
 
+## Titles
+
+A title is a phrase that ends with a noun (개조식, 体言止め), never a sentence: headline, `### ` headings, the task of an
+action, the title of a picture, the label of an impact group, and every heading in `src/i18n/labels`. The product owner
+asked for it without exception, so it is secured three times: the writing rules ask for it, `title_issues()` sends the
+draft back, and `as_title()` turns what is left into the noun form (`종료됩니다` → `종료됨`).
+
+The form invites empty titles. "적용 범위와 조건" or "제약 확인" ends with a noun and says nothing; "TLS 1.3 클라이언트에만
+적용" does. `heading_issues()` sends such headings back: in nine drafts it asked three times, and each rewrite named the
+fact. English has no noun form at the end, so there `title_issues()` looks for a verb behind its subject.
+Read the titles of a batch without the text: they have to tell the story alone.
+
 ## Korean defects that came back most often
 
 | Defect | Rewrite |

@@ -66,6 +66,20 @@
                   "html": {"type": "string"},
                   "plainText": {"type": "string"}
                 }
+              },
+              "attachments": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "type": "object",
+                  "required": ["name", "contentType", "contentInBase64", "contentId"],
+                  "properties": {
+                    "name": {"type": "string"},
+                    "contentType": {"type": "string"},
+                    "contentInBase64": {"type": "string"},
+                    "contentId": {"type": "string"}
+                  }
+                }
               }
             }
           }
@@ -181,34 +195,162 @@
                   "select": "@item()?['address']"
                 }
               },
-              "Send_mail": {
-                "type": "ApiConnection",
+              "Deliver": {
+                "type": "If",
                 "runAfter": {
                   "Select_to_addresses": ["Succeeded"],
                   "Select_cc_addresses": ["Succeeded"]
                 },
-                "runtimeConfiguration": {
-                  "secureData": {
-                    "properties": ["inputs", "outputs"]
-                  }
+                "expression": {
+                  "greater": ["@length(coalesce(triggerBody()?['attachments'], json('[]')))", 0]
                 },
-                "inputs": {
-                  "host": {
-                    "connection": {
-                      "referenceName": "office365"
+                "actions": {
+                  "Select_to_recipients": {
+                    "type": "Select",
+                    "runAfter": {},
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": ["inputs", "outputs"]
+                      }
+                    },
+                    "inputs": {
+                      "from": "@body('Select_to_addresses')",
+                      "select": {"emailAddress": {"address": "@item()"}}
                     }
                   },
-                  "method": "post",
-                  "path": "/v2/Mail",
-                  "body": {
-                    "From": "@trim(appsetting('MAIL_DEFAULT_SENDER'))",
-                    "To": "@join(body('Select_to_addresses'), ';')",
-                    "Cc": "@join(body('Select_cc_addresses'), ';')",
-                    "Subject": "@trim(triggerBody()?['content']?['subject'])",
-                    "Body": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), concat('<pre style=\"white-space:pre-wrap;font-family:inherit\">', replace(replace(replace(coalesce(triggerBody()?['content']?['plainText'], ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</pre>'), triggerBody()?['content']?['html'])"
+                  "Select_cc_recipients": {
+                    "type": "Select",
+                    "runAfter": {},
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": ["inputs", "outputs"]
+                      }
+                    },
+                    "inputs": {
+                      "from": "@body('Select_cc_addresses')",
+                      "select": {"emailAddress": {"address": "@item()"}}
+                    }
                   },
-                  "retryPolicy": {
-                    "type": "none"
+                  "Select_attachments": {
+                    "type": "Select",
+                    "runAfter": {},
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": ["inputs", "outputs"]
+                      }
+                    },
+                    "inputs": {
+                      "from": "@triggerBody()?['attachments']",
+                      "select": {
+                        "@@odata.type": "#microsoft.graph.fileAttachment",
+                        "name": "@item()?['name']",
+                        "contentType": "@item()?['contentType']",
+                        "contentBytes": "@item()?['contentInBase64']",
+                        "contentId": "@item()?['contentId']",
+                        "isInline": true
+                      }
+                    }
+                  },
+                  "Create_draft": {
+                    "type": "ApiConnection",
+                    "runAfter": {
+                      "Select_to_recipients": ["Succeeded"],
+                      "Select_cc_recipients": ["Succeeded"],
+                      "Select_attachments": ["Succeeded"]
+                    },
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": ["inputs", "outputs"]
+                      }
+                    },
+                    "inputs": {
+                      "host": {
+                        "connection": {
+                          "referenceName": "office365"
+                        }
+                      },
+                      "method": "post",
+                      "path": "/codeless/httprequest",
+                      "headers": {
+                        "Uri": "https://graph.microsoft.com/v1.0/me/messages",
+                        "Method": "POST",
+                        "ContentType": "application/json"
+                      },
+                      "body": {
+                        "from": {"emailAddress": {"address": "@trim(appsetting('MAIL_DEFAULT_SENDER'))"}},
+                        "toRecipients": "@body('Select_to_recipients')",
+                        "ccRecipients": "@body('Select_cc_recipients')",
+                        "subject": "@trim(triggerBody()?['content']?['subject'])",
+                        "body": {
+                          "contentType": "HTML",
+                          "content": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), concat('<pre style=\"white-space:pre-wrap;font-family:inherit\">', replace(replace(replace(coalesce(triggerBody()?['content']?['plainText'], ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</pre>'), triggerBody()?['content']?['html'])"
+                        },
+                        "attachments": "@body('Select_attachments')"
+                      },
+                      "retryPolicy": {
+                        "type": "none"
+                      }
+                    }
+                  },
+                  "Send_draft": {
+                    "type": "ApiConnection",
+                    "runAfter": {
+                      "Create_draft": ["Succeeded"]
+                    },
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": ["inputs", "outputs"]
+                      }
+                    },
+                    "inputs": {
+                      "host": {
+                        "connection": {
+                          "referenceName": "office365"
+                        }
+                      },
+                      "method": "post",
+                      "path": "/codeless/httprequest",
+                      "headers": {
+                        "Uri": "@concat('https://graph.microsoft.com/v1.0/me/messages/', encodeURIComponent(body('Create_draft')?['id']), '/send')",
+                        "Method": "POST",
+                        "ContentType": "application/json"
+                      },
+                      "retryPolicy": {
+                        "type": "none"
+                      }
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "Send_mail": {
+                      "type": "ApiConnection",
+                      "runAfter": {},
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": ["inputs", "outputs"]
+                        }
+                      },
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "referenceName": "office365"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/v2/Mail",
+                        "body": {
+                          "From": "@trim(appsetting('MAIL_DEFAULT_SENDER'))",
+                          "To": "@join(body('Select_to_addresses'), ';')",
+                          "Cc": "@join(body('Select_cc_addresses'), ';')",
+                          "Subject": "@trim(triggerBody()?['content']?['subject'])",
+                          "Body": "@if(equals(trim(coalesce(triggerBody()?['content']?['html'], '')), ''), concat('<pre style=\"white-space:pre-wrap;font-family:inherit\">', replace(replace(replace(coalesce(triggerBody()?['content']?['plainText'], ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</pre>'), triggerBody()?['content']?['html'])"
+                        },
+                        "retryPolicy": {
+                          "type": "none"
+                        }
+                      }
+                    }
                   }
                 }
               },
@@ -216,7 +358,7 @@
                 "type": "Response",
                 "kind": "Http",
                 "runAfter": {
-                  "Send_mail": ["Succeeded"]
+                  "Deliver": ["Succeeded"]
                 },
                 "inputs": {
                   "statusCode": 202,
@@ -234,7 +376,7 @@
                 "type": "Response",
                 "kind": "Http",
                 "runAfter": {
-                  "Send_mail": ["Failed", "TimedOut", "Skipped"]
+                  "Deliver": ["Failed", "TimedOut", "Skipped"]
                 },
                 "inputs": {
                   "statusCode": 502,
@@ -242,7 +384,8 @@
                   "body": {
                     "status": "failed",
                     "backend": "office365",
-                    "connectorStatusCode": "@coalesce(actions('Send_mail')?['outputs']?['statusCode'], 0)",
+                    "connectorStatusCode": "@coalesce(actions('Send_mail')?['outputs']?['statusCode'], actions('Send_draft')?['outputs']?['statusCode'], actions('Create_draft')?['outputs']?['statusCode'], 0)",
+                    "draftStatusCode": "@coalesce(actions('Create_draft')?['outputs']?['statusCode'], 0)",
                     "callerApp": "@outputs('Request_context')?['callerApp']",
                     "messageId": "@outputs('Request_context')?['messageId']",
                     "runId": "@outputs('Request_context')?['runId']"
@@ -261,6 +404,7 @@
                     "headers": {"Content-Type": "application/json"},
                     "body": {
                       "status": "rejected",
+                      "supports": ["inlineImages"],
                       "reason": "수신자 합계는 50명 이하여야 하며 제목과 본문이 필요합니다. 발신자는 설정된 주소와 같아야 하고 호출 앱이 허용되어야 합니다.",
                       "callerApp": "@outputs('Request_context')?['callerApp']",
                       "messageId": "@outputs('Request_context')?['messageId']",

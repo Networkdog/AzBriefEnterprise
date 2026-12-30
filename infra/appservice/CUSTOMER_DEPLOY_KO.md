@@ -10,8 +10,8 @@ AzBrief는 Azure 공지를 읽고 우리 환경에 맞춘 해설서를 만들어
 ## 1. 빠른 실행 (3단계)
 
 1. Azure CLI로 로그인합니다: `az login`
-2. 설정 파일을 복사합니다. KT 공용 환경의 값은 이미 들어 있습니다. 메일을 쓰려면 `emailSenderAddress`(KT M365 사서함)와
-   `emailRecipientAddress`만 채우십시오.
+2. 설정 파일을 복사합니다. 메일을 쓰려면 `emailSenderAddress`(발신 사서함)와 `emailRecipientAddress`(기본 수신자)를
+   입력합니다. 기본 방식은 Microsoft Graph입니다. 공용 릴레이를 쓰려면 4번의 릴레이 설정도 입력하십시오.
 3. 압축을 푼 폴더에서 스크립트를 실행합니다. 처음에는 변경 사항만 먼저 확인하는 편이 좋습니다(앱 리소스 그룹이 없으면
    이때 만듭니다).
 
@@ -53,7 +53,8 @@ chmod +x deploy-appservice.sh
 | `management.azure.com` | Azure 환경 조사 | 필수 |
 | `www.microsoft.com` | Azure 공지 | 필수 |
 | `learn.microsoft.com`, `aka.ms` | 공지가 링크하는 기술 문서 | 필수 |
-| `graph.microsoft.com` | 메일 발송 | 메일을 쓰면 필수 |
+| `graph.microsoft.com` | Microsoft Graph로 직접 발송 | 직접 발송할 때만 필수 |
+| 공용 Logic App의 호스트 | 릴레이로 메일 발송 | 릴레이를 쓸 때만 필수. 앱에서 사설 IP로 연결해야 합니다 |
 | `azure.microsoft.com`, `go.microsoft.com`, `techcommunity.microsoft.com`, `devblogs.microsoft.com`, `developer.microsoft.com`, `dotnet.microsoft.com`, `blog.fabric.microsoft.com`, `community.fabric.microsoft.com`, `azure.github.io`, `microsoft.github.io`, `github.com`, `code.visualstudio.com`, `docs.databricks.com`, `www.postgresql.org` | 공지가 링크하는 블로그와 예제. 막혀 있으면 그 페이지만 빼고 씁니다 | 권장 |
 
 | 구분 | 리소스 |
@@ -75,7 +76,8 @@ VM, 컨테이너, 데이터베이스, 공용 Key Vault는 사용하지 않습니
 | Foundry 프로젝트 `proj-az01-stg-cloudwiz-msp-azbrief-01` | `Foundry User`(이전 이름 `Azure AI User`) | 이 프로젝트에만 부여합니다. 앱이 에이전트를 게시하고 호출합니다. 계정에 부여하면 다른 앱의 프로젝트까지 열립니다 |
 | Foundry 계정 `aif-az01-stg-cloudwiz-msp-01` | `Reader` | 위에서 이 구독에 `Reader`를 부여했다면 따로 필요 없습니다 |
 | Storage `staz01stgcloudwizmsp01` | `Storage Blob Data Contributor` | 컨테이너 `azbrief`. 해설서와 실행 상태를 저장합니다. 컨테이너는 역할을 받은 앱이 만들기 때문에 Portal에는 아직 없습니다. 화면에 나온 명령으로 할당하십시오 |
-| Microsoft Graph | 애플리케이션 권한 `Mail.Send` | 메일 발송. Exchange Online에서 보내는 사서함으로 제한할 수 있습니다 |
+| Microsoft Graph | 애플리케이션 권한 `Mail.Send` | 직접 발송할 때만 필요합니다. Exchange Online에서 보내는 사서함으로 제한할 수 있습니다 |
+| 앱 전용 Key Vault | `Key Vault Secrets User` | 공용 릴레이를 쓸 때 앱이 콜백 URL을 읽습니다 |
 
 역할을 부여한 뒤 다음 순서로 확인합니다.
 
@@ -98,6 +100,7 @@ VM, 컨테이너, 데이터베이스, 공용 Key Vault는 사용하지 않습니
 |---|---|---|
 | **Required** | `resourceGroup`, `webAppName` | 앱 전용 리소스 그룹과 웹 앱 이름 |
 | **Optional** 메일 | `enableMail`, `emailSenderAddress`, `emailRecipientAddress` | 발송 여부, 보내는 사서함, 기본 수신자. 수신자별 언어와 담당 범위는 Admin의 Subscribers에서 정합니다 |
+| **Optional** 릴레이 | `keyVault`, `mailLogicAppSecretName` | 앱 전용 Key Vault와 콜백 URL을 저장한 비밀 이름입니다. URL 자체는 입력하지 마십시오. 릴레이 담당자가 워크플로와 발신 계정 연결을 확인한 뒤 발송을 켭니다 |
 | **Optional** 조사 | `targetSubscriptionIds` | 조사할 구독을 제한합니다. 비우면 관리 ID가 읽을 수 있는 모든 구독입니다 |
 | **Optional** 모델 | `foundryEndpoint`, `foundryModelDeployment` | Foundry 프로젝트 주소와 모델 배포 이름. 다른 배포를 쓰려면 이름을 바꿉니다 |
 | **Optional** 일정 | `scheduleCronExpression` | 매일 실행하는 시각(UTC). 기본값은 한국 시각 오전 11시입니다 |

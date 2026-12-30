@@ -1,0 +1,80 @@
+{
+  "environment": "enterprise",
+  "update": {
+    "id": "582734",
+    "title": "[Launched] Generally Available: Configure server information exposure in Azure Application Gateway",
+    "description": "Azure Application Gateway now lets you disable gateway-identifying information in the Server HTTP response header and default error pages. This capability gives customers greater control over the infrastructure details exposed to clients, helping align Application Gateway configurations with their security requirements. You can manage this setting through the Azure portal, Azure PowerShell, or REST API. Learn more .",
+    "link": "https://azure.microsoft.com/updates?id=582734",
+    "published_date": "2026-12-03T19:21:32+00:00",
+    "categories": [
+      "Launched",
+      "Features"
+    ],
+    "azure_services": [
+      "Application Gateway"
+    ],
+    "update_type": "General Availability",
+    "status": "Now Available",
+    "learn_more_links": [
+      {
+        "text": "Learn\nmore",
+        "url": "https://learn.microsoft.com/azure/application-gateway/global-configuration"
+      }
+    ]
+  },
+  "report": {
+    "update_id": "582734",
+    "update_title": "[Launched] Generally Available: Configure server information exposure in Azure Application Gateway",
+    "language": "ko",
+    "headline": "Application Gateway 응답에서 식별 정보 숨김",
+    "summary": "Azure Application Gateway에서 Server 헤더와 기본 오류 페이지의 게이트웨이 식별 정보를 숨기는 설정이 2026년 12월 정식 출시되어, 노출 수준을 직접 조정할 수 있습니다.",
+    "category": "feature_change",
+    "importance": "low",
+    "impact_level": "low",
+    "relevance": "not_relevant",
+    "effective_date": "2026-12",
+    "body": "### 응답에 실리는 게이트웨이 정보 제어\n\n웹 애플리케이션 앞단에서 응답을 만들고 전달하는 구성 요소를 구분해야 할 때가 있습니다. Application Gateway는 HTTP 요청에 따라 웹 트래픽을 백엔드로 전달합니다. 설정이 켜져 있으면 Server 응답 헤더에 `Microsoft-Azure-Application-Gateway/v2`가 표시되고, 기본 오류 페이지에도 게이트웨이 정보가 들어갑니다.\n\n이제 이 식별 정보를 끄는 기능이 2026년 12월 정식 출시되었습니다. 클라이언트에 인프라 세부 정보를 덜 노출하려는 팀은 게이트웨이 설정에서 정보를 숨길 수 있습니다. 이 설정은 응답을 만든 구성 요소를 찾는 데도 쓰이므로, 끄면 장애 분석 때 식별 단서가 줄어듭니다.\n\n[[F1]]\n\n### 게이트웨이 전체 설정으로 적용\n\nApplication Gateway의 Configuration에서 `Application Gateway server information`을 `False`로 설정하고 저장하면 됩니다. `True`로 바꾸면 식별 정보를 다시 포함합니다. Azure PowerShell에서는 속성을 설정한 뒤 [게이트웨이를 업데이트](https://learn.microsoft.com/en-us/azure/application-gateway/global-configuration)할 수 있으며, 포털이나 REST API에서도 설정할 수 있습니다.\n\n설정은 게이트웨이 전체에 적용됩니다. 변경 전에는 트래픽과 서비스 가용성에 미칠 영향을 살펴보는 편이 좋습니다. 포털, PowerShell, REST API에서 [설정을 관리하는 방법](https://learn.microsoft.com/en-us/azure/application-gateway/global-configuration)을 확인하고, 진단에 필요한 정보와 외부 노출 기준을 함께 고려하십시오.",
+    "figures": [
+      {
+        "id": "F1",
+        "kind": "scene",
+        "title": "응답의 게이트웨이 식별 정보 숨김",
+        "caption": "False로 설정하면 게이트웨이 전체에 적용되어 두 위치의 식별 정보 노출을 줄입니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "filter",
+          "gate": {
+            "name": "Server 설정",
+            "note": "식별 정보 제어",
+            "object": "settings",
+            "state": "new"
+          },
+          "passes": "식별 정보가 숨겨진 응답",
+          "stopped": "게이트웨이 식별 정보",
+          "unchecked": "",
+          "limit": "Server 헤더·기본 오류 페이지"
+        }
+      }
+    ],
+    "environment": "현재 확인 범위의 구독에서는 Application Gateway가 발견되지 않아 설정을 적용할 게이트웨이가 없습니다. 따라서 기존 워크로드의 응답이나 운영에는 변화가 없습니다. 향후 게이트웨이를 도입하거나 외부에 노출할 때 식별 정보 노출 기준에 맞춰 설정을 선택하면 됩니다.",
+    "impact_groups": [],
+    "actions": [],
+    "open_questions": [],
+    "references": [
+      {
+        "title": "Application Gateway - Global configurations",
+        "url": "https://learn.microsoft.com/en-us/azure/application-gateway/global-configuration",
+        "note": "게이트웨이 식별 정보 설정과 관리 방법"
+      }
+    ],
+    "trace_id": ""
+  }
+}

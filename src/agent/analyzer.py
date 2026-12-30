@@ -1,6 +1,6 @@
 """Turns one Azure Update into an explainer for this organization.
 
-    collect documents  ->  research (agent + tools)  ->  write (agent)  ->  check  ->  publish
+    collect documents -> research (agent + tools) -> write (agent) -> check -> illustrate (agent)
 
 The process runs in the web app and the WebJob. Only the model calls leave it, addressed to
 the Prompt Agents of the configured Foundry project.
@@ -24,6 +24,7 @@ from src.agent.checks import finalize, find_issues
 from src.agent.documents import Document, DocumentLibrary
 from src.agent.environment import describe_environment
 from src.agent.foundry import AgentReply, FoundryAgentError, FoundryAgents
+from src.agent.illustrating import IllustrationDesk, Illustrations
 from src.agent.models import RoleFit, UpdateReport
 from src.agent.research import MAX_TOOL_ROUNDS, ResearchNotes, ResearchSession, research_request
 from src.agent.scope import AnalysisScope
@@ -34,6 +35,7 @@ from src.agent.writing import (
     apply_translation,
     revision_request,
     to_report,
+    translation_problems,
     translation_request,
     writer_documents,
     writing_material,
@@ -52,6 +54,7 @@ logger = get_logger()
 
 ENVIRONMENT_TTL_S = 3600
 RATED_UPDATES_PER_REQUEST = 40
+PICTURE_CORRECTIONS = 3
 
 Answer = TypeVar("Answer", bound=BaseModel)
 OrganizationSource = Callable[[], Awaitable[str]]
@@ -86,7 +89,7 @@ class UpdateAnalyzer:
         await self._agents.close()
 
     async def analyze_update(self, update: AzureUpdate) -> UpdateReport:
-        """Research, write, and check the explainer of one update.
+        """Research, write, check, and illustrate the explainer of one update.
 
         Raises:
             FoundryAgentError: An agent did not deliver a usable answer.
@@ -162,7 +165,21 @@ class UpdateAnalyzer:
                 _, report, revised = await write(revision_request(request, draft, issues))
                 replies.append(revised)
             report, changes = finalize(report, material, get_labels(language)["unverified_values"])
-            report = await self._review_commands(report, documents, trace_id)
+            desk = IllustrationDesk(
+                report,
+                announcement=announcement,
+                library=library,
+                documents=documents,
+                material=material,
+            )
+            report, (illustrated, drawn) = await asyncio.gather(
+                self._review_commands(report, documents, trace_id),
+                self._illustrate(desk, trace_id),
+            )
+            replies += drawn
+            report = report.model_copy(
+                update={"body": illustrated.body, "figures": illustrated.figures}
+            )
 
         logger.info(
             "analysis_complete",
@@ -172,7 +189,9 @@ class UpdateAnalyzer:
             category=report.category,
             actions=len(report.actions),
             impact_groups=[group.resource_count for group in report.impact_groups],
-            figures=[figure.kind for figure in report.figures],
+            figures=[
+                figure.scene.kind if figure.scene else figure.kind for figure in report.figures
+            ],
             documents=len(documents),
             document_ids=[document.url for document in documents],
             queries=len(session.queries),
@@ -198,8 +217,15 @@ class UpdateAnalyzer:
         """
         if language == report.language:
             return report
+
+        async def review(answer: str) -> str:
+            return translation_problems(report, answer, language)
+
         reply = await self._agents.invoke(
-            "writer", translation_request(report, language), trace_id=report.trace_id
+            "writer",
+            translation_request(report, language),
+            review=review,
+            trace_id=report.trace_id,
         )
         draft = _parse(Draft, reply, "writer", report.trace_id)
         return apply_translation(report, draft, language)
@@ -263,6 +289,67 @@ class UpdateAnalyzer:
             library.gaps.append("The full announcement; only its summary from the feed is known.")
         await library.open(update)
         return library
+
+    async def _illustrate(
+        self, desk: IllustrationDesk, trace_id: str
+    ) -> tuple[UpdateReport, list[AgentReply]]:
+        """Add pictures that passed the checks and an independent comparison with the sources.
+
+        An article is published without pictures when this step fails.
+        """
+        corrected: list[str] = []
+        replies: list[AgentReply] = []
+        approved = ""
+
+        async def misstatements(answer: Illustrations, only_false: bool) -> dict[int, str]:
+            request = desk.fact_check_request(answer)
+            if not request:
+                return {}
+            verdict = await self._agents.invoke("reviewer", request, trace_id=trace_id)
+            replies.append(verdict)
+            return desk.misstatements(answer, _json_object(verdict.text), only_false=only_false)
+
+        async def review(text: str) -> str:
+            nonlocal approved
+            try:
+                answer = Illustrations.model_validate_json(text)
+            except ValidationError:
+                return ""  # reported when the final answer is read
+            problems = desk.find_problems(answer)
+            if not problems:
+                errors = await misstatements(answer, only_false=bool(corrected))
+                problems = [f"Picture {number}: {error}" for number, error in errors.items()]
+            if not problems:
+                approved = text.strip()
+            corrected.extend(problems)
+            return desk.correction(problems)
+
+        try:
+            reply = await self._agents.invoke(
+                "illustrator",
+                desk.request(),
+                review=review,
+                corrections=PICTURE_CORRECTIONS,
+                trace_id=trace_id,
+            )
+            replies.append(reply)
+            answer = _parse(Illustrations, reply, "illustrator", trace_id)
+            errors = {} if reply.text == approved else await misstatements(answer, only_false=True)
+            report, dropped = desk.illustrate(answer, errors)
+        except Exception as exc:
+            logger.warning(
+                "illustration_failed", error_type=type(exc).__name__, error=str(exc)[:300]
+            )
+            return desk.report, replies
+        logger.info(
+            "article_illustrated",
+            figures=len(report.figures),
+            corrected=corrected,
+            dropped=dropped,
+            requests=reply.requests,
+            elapsed_s=reply.elapsed_s,
+        )
+        return report, replies
 
     async def _review_commands(
         self, report: UpdateReport, documents: list[Document], trace_id: str

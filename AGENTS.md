@@ -22,10 +22,13 @@ first.
 | Which documents are read? | [`src/agent/documents.py`](src/agent/documents.py), [`src/services/microsoft_learn.py`](src/services/microsoft_learn.py) |
 | How is the environment inspected? | [`src/agent/research.py`](src/agent/research.py) (tools), [`src/agent/environment.py`](src/agent/environment.py) (profile), [`src/services/resource_graph.py`](src/services/resource_graph.py) |
 | What is checked without a model? | [`src/agent/checks.py`](src/agent/checks.py) |
+| How does an article get its pictures? | [`src/agent/illustrating.py`](src/agent/illustrating.py) (which idea, checks), [`src/illustration/`](src/illustration/README.md) (scenes, drawing, PNG) |
 | How are agents published and called? | [`src/agent/foundry.py`](src/agent/foundry.py), [`src/agent/definitions.py`](src/agent/definitions.py) |
 | How does a run work? | [`src/orchestrator.py`](src/orchestrator.py), [`src/scheduler.py`](src/scheduler.py), [`src/delivery.py`](src/delivery.py), [`src/services/checkpoint.py`](src/services/checkpoint.py) |
 | How does an article look? | [`src/report_html.py`](src/report_html.py) for web and mail, [`src/email/digest.py`](src/email/digest.py), [`src/archive/page.py`](src/archive/page.py), [`src/ui/`](src/ui/README.md) |
-| How does mail leave? | [`src/email/transport.py`](src/email/transport.py), [`logicapp/`](logicapp/README.md) |
+| How do pictures travel in a mail? | [`src/email/pictures.py`](src/email/pictures.py), [`src/email/transport.py`](src/email/transport.py) |
+| What can a reader open or point at in a mail? | `render_switch()` in [`src/report_html.py`](src/report_html.py), [`interaction.css`](src/email/assets/interaction.css), [`src/illustration/motion.py`](src/illustration/motion.py) |
+| How does mail leave? | [`src/email/transport.py`](src/email/transport.py), [`infra/logicapp/`](infra/logicapp/README.md) |
 | How is a recipient's edition made? | [`src/delivery.py`](src/delivery.py), [`src/agent/audience.py`](src/agent/audience.py), [`src/agent/scope.py`](src/agent/scope.py) |
 | Admin console, sign-in, diagnostics? | [`src/admin/`](src/admin/README.md), [`src/ui/auth.py`](src/ui/auth.py) |
 | Languages and labels? | [`src/i18n/`](src/i18n/README.md) |

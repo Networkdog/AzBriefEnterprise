@@ -1,0 +1,168 @@
+{
+  "environment": "enterprise",
+  "update": {
+    "id": "573861",
+    "title": "[Launched] Generally Available: IPv6 support for Application Gateway WAF",
+    "description": "IPv6 support for Azure Application Gateway Web Application Firewall (WAF) is now generally available. WAF inspects and enforces policy on IPv6 traffic in dual-stack Application Gateway v2 deployments, so you can adopt IPv6 with the same protection you use for IPv4. Managed rule sets and custom rules with IPv6 address and range matching apply to IPv6 traffic, and WAF logs and monitoring include it. When a WAF policy is associated with a dual-stack Application Gateway, the same policy protects both IPv4 and IPv6 traffic. Geo-based custom rules for IPv6 traffic are available after you register the AllowAppGwWafIpv6Geo feature in your subscription. Learn more .",
+    "link": "https://azure.microsoft.com/updates?id=573861",
+    "published_date": "2026-12-28T17:28:27+00:00",
+    "categories": [
+      "Launched",
+      "Networking",
+      "Security",
+      "Application Gateway",
+      "Web Application Firewall",
+      "Features",
+      "Security"
+    ],
+    "azure_services": [
+      "Application Gateway",
+      "Web Application Firewall"
+    ],
+    "update_type": "General Availability",
+    "status": "Now Available",
+    "learn_more_links": [
+      {
+        "text": "Learn more",
+        "url": "https://learn.microsoft.com/azure/web-application-firewall/ag/application-gateway-waf-faq#does-the-waf-support-ipv6-"
+      }
+    ]
+  },
+  "report": {
+    "update_id": "573861",
+    "update_title": "[Launched] Generally Available: IPv6 support for Application Gateway WAF",
+    "language": "ko",
+    "headline": "Application Gateway WAF의 IPv6 검사 정식 지원",
+    "summary": "Application Gateway v2를 듀얼 스택으로 운영하는 팀은 이제 기존 WAF 정책으로 IPv4와 IPv6 요청을 함께 보호하고 기록할 수 있습니다.",
+    "category": "new_feature",
+    "importance": "medium",
+    "impact_level": "low",
+    "relevance": "not_relevant",
+    "effective_date": "2026-12",
+    "body": "### IPv6 요청도 기존 WAF 정책으로 보호\n\nIPv6 주소로 공개한 웹 서비스에 Application Gateway를 붙일 때, 이제 WAF도 해당 요청을 IPv4와 같은 정책으로 검사합니다. WAF(Web Application Firewall)는 SQL 삽입이나 사이트 간 스크립트 같은 웹 공격을 규칙으로 탐지하고 차단합니다.\n\n듀얼 스택(IPv4와 IPv6를 함께 쓰는 구성) v2 게이트웨이에 WAF 정책을 연결하면, 같은 정책이 두 종류의 트래픽을 모두 보호합니다. 서비스가 제공하는 관리형 보안 규칙도 [IPv6에 적용됩니다](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/application-gateway-waf-faq). IPv6 주소나 범위를 조건으로 삼는 사용자 지정 규칙도 작동합니다. 진단 로그와 모니터링에도 IPv6 요청이 포함됩니다.\n\n[[F1]]\n\n### 듀얼 스택 v2 게이트웨이가 필요\n\n국가·지역별로 접근을 제한하는 IPv6 지리 규칙은 별도 조건이 있습니다. 구독에서 `AllowAppGwWafIpv6Geo` 기능을 등록해야 하며, 게이트웨이도 IPv6를 지원하는 듀얼 스택이어야 합니다. 일반 IPv6 검사와 주소·범위 규칙, 로그에는 이 등록이 필요하지 않습니다.\n\n[[F2]]\n\n사용 조건은 Application Gateway v2의 듀얼 스택 구성입니다. IPv6 전용 게이트웨이는 지원하지 않으며, 기존 IPv4 전용 게이트웨이를 듀얼 스택으로 [바꿀 수도 없습니다](https://learn.microsoft.com/en-us/azure/application-gateway/ipv6-application-gateway-portal). 따라서 IPv6 WAF 도입은 새 듀얼 스택 게이트웨이를 설계하는 시점에 반영해야 합니다. 백엔드 IPv6도 지원되지 않아 백엔드는 IPv4로 구성해야 합니다.",
+    "figures": [
+      {
+        "id": "F1",
+        "kind": "scene",
+        "title": "같은 WAF 정책으로 IPv4·IPv6 보호",
+        "caption": "IPv6-only 게이트웨이는 지원하지 않으며, 기존 IPv4 전용 게이트웨이도 듀얼 스택으로 전환할 수 없습니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "route",
+          "start": {
+            "name": "웹 요청",
+            "note": "",
+            "object": "message",
+            "state": "existing"
+          },
+          "destination": {
+            "name": "웹 앱",
+            "note": "",
+            "object": "app",
+            "state": "existing"
+          },
+          "routes": [
+            {
+              "name": "IPv4",
+              "note": "기존 보호",
+              "through": [
+                {
+                  "name": "WAF",
+                  "note": "v2 듀얼 스택",
+                  "object": "shield",
+                  "state": "existing"
+                }
+              ],
+              "state": "existing"
+            },
+            {
+              "name": "IPv6",
+              "note": "같은 WAF 정책",
+              "through": [
+                {
+                  "name": "WAF",
+                  "note": "v2 듀얼 스택",
+                  "object": "shield",
+                  "state": "existing"
+                }
+              ],
+              "state": "new"
+            }
+          ],
+          "limit": "v2 듀얼 스택 필요"
+        }
+      },
+      {
+        "id": "F2",
+        "kind": "comparison",
+        "title": "기능 등록은 IPv6 지리 규칙에만 필요",
+        "caption": "AllowAppGwWafIpv6Geo 등록은 IPv6 지리 기반 사용자 지정 규칙을 사용할 때만 필요합니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [
+          "기능",
+          "구독 기능 등록",
+          "듀얼 스택 필요"
+        ],
+        "rows": [
+          [
+            "관리형 규칙",
+            "불필요",
+            "필요"
+          ],
+          [
+            "주소·범위 규칙",
+            "불필요",
+            "필요"
+          ],
+          [
+            "로그·모니터링",
+            "불필요",
+            "필요"
+          ],
+          [
+            "지리 기반 규칙",
+            "필요",
+            "필요"
+          ]
+        ],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": null
+      }
+    ],
+    "environment": "현재 구독 전체에서 Application Gateway 리소스가 확인되지 않아 이 변경의 직접 영향은 없습니다. 기존 웹 앱이나 WAF 설정을 바꿀 필요는 없습니다. 향후 IPv6 서비스를 위해 v2 게이트웨이를 새로 설계할 때 듀얼 스택과 WAF 정책을 함께 반영하고, 지리 규칙이 필요할 때만 기능 등록을 계획합니다.",
+    "impact_groups": [],
+    "actions": [],
+    "open_questions": [],
+    "references": [
+      {
+        "title": "Frequently asked questions for Azure Web Application Firewall on Application Gateway",
+        "url": "https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/application-gateway-waf-faq",
+        "note": "IPv6 WAF 검사와 로그 지원"
+      },
+      {
+        "title": "IPv6 geo-based custom rules for Azure Web Application Firewall",
+        "url": "https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/custom-rules-geo-based-ipv6",
+        "note": "IPv6 지리 규칙 등록 조건"
+      },
+      {
+        "title": "Configure Application Gateway with a frontend public IPv6 address using the Azure portal",
+        "url": "https://learn.microsoft.com/en-us/azure/application-gateway/ipv6-application-gateway-portal",
+        "note": "듀얼 스택과 게이트웨이 제약"
+      }
+    ],
+    "trace_id": ""
+  }
+}

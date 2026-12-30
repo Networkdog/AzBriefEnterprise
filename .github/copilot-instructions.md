@@ -29,11 +29,15 @@ defined it like this, and every change is measured against it:
   change to people who design, build, or operate workloads on Azure.
 - Someone who has never used the service understands it. The reader does know the basics: virtual networks, VMs,
   private endpoints, IaaS and PaaS.
-- What is hard to say in words is shown: official diagrams and screenshots first, then flow, comparison, timeline, bars.
+- What is hard to say in words is shown in a drawn scene, following the `visual-explanation` skill: the verb of the
+  change, the one condition that decides, few words. Two pictures when the text holds two such ideas. Tables and official
+  diagrams accompany a scene.
+- Nothing is filtered by a subscriber's role. What lies outside this work is folded to its title.
 - It reports **how** the affected resources are configured, not merely that they exist.
 - It contains a call to action only when something has to be done. Most updates need none.
-- It works for 100,000 resources in 700 subscriptions: affected resources are grouped by the kind of impact, and a
-  resource is always named together with its subscription.
+- It works for 100,000 resources in 700 subscriptions: affected resources are grouped by the kind of impact and listed by
+  subscription (workload), and a resource is always named together with its subscription.
+- Every title, from the headline to the label of a section, is a phrase that ends with a noun, never a sentence.
 
 ## Architecture
 
@@ -43,18 +47,23 @@ Web app, manual run ─ src/admin/ ───────┴─ src/orchestrator.
                                               │ per update
                                         src/agent/analyzer.py
    documents.py + environment.py → research.py (agent, read-only tools) → writing.py (agent) → checks.py (code)
+                                 → illustrating.py (agent; drawn by src/illustration, compared by code and reviewer)
 ```
 
-One App Service site, one user-assigned managed identity, three Foundry Prompt Agents. Directory READMEs describe each
+One App Service site, one user-assigned managed identity, four Foundry Prompt Agents. Directory READMEs describe each
 part; [`AGENTS.md`](../AGENTS.md) is the map.
 
 ### Pipeline
 
 - The sequence is code. Only research is a loop. Its answer is returned once when an impact group is empty or covers
-  only part of the resources (`ResearchSession.review`), and a draft is rewritten at most once. Do not add an agent
-  framework, a second runtime, or an agent that plans or supervises other agents.
+  only part of the resources (`ResearchSession.review`), a draft is rewritten at most once, and pictures are corrected
+  at most three times. Do not add an agent framework, a second runtime, or an agent that plans or supervises other agents.
 - Checks are code. A model does not judge whether a number, date, link, or resource name is supported; `checks.py`
   compares it with the sources. What survives the rewrite is removed or disclosed, never delivered silently.
+- The meaning of a picture is the exception, as with commands: which way is closed, what is new, what follows what. The
+  reviewer compares it with the sources. What it calls false is left out; what could merely be misread, and a
+  quotation that is not exact, costs a correction, not the picture.
+- Pictures are optional. When the step fails, the article is published without them.
 - `src/agent` knows nothing about FastAPI, HTML, mail, or storage of results. `src/services` is data access only.
   `tests/test_architecture_boundaries.py` enforces both.
 
@@ -100,6 +109,20 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
 - No external scripts, styles, or fonts. Scripts and styles carry the CSP nonce, and page scripts build DOM nodes with
   `textContent`, never `innerHTML`.
 - One renderer, `src/report_html.py`, produces the article for the Archive and for mail. Mail gets inline styles.
+- The look is that of a newspaper: white paper, ink, one accent, and only Noto Sans KR or Apple SD Gothic Neo. What the
+  product owner decided about it is in the [`email-template`](skills/email-template/SKILL.md) skill.
+- A scene is SVG on a page and an attached PNG in mail, named by its content id. All pictures of a mail stay below 2.2 MB,
+  because Graph refuses requests above 4 MB. A relay is asked whether it passes images on; without that, and
+  wherever a picture cannot be drawn, `describing.py` tells it in words.
+- Graph takes four requests at a time for one mailbox and 150 MB within five minutes. `EmailService` therefore sends four
+  mails in parallel and waits after a 429. Only a 429 and a 503 are sent again, because nothing else proves that the
+  first mail did not leave.
+- Every explained update is printed in the mail. Its headline leads there, not to the Archive, and each report has a
+  header and a footer. Never print a folded update above the reader's own work, and never drop it: its report comes last.
+- What a reader can open or point at in a mail is an extra on top of a complete mail. Classic Outlook and apps that drop
+  the style sheet show none of it.
+- A code deployment does not configure a shared mail relay. Verify its private trigger, resolved workload vault
+  reference and sender authorization separately. For Outlook, check the relay identity on the active API connection.
 - `numberOfWorkers` is 1: run records, sessions, and the rate limiter live in process memory.
 - A disabled Admin console or Archive answers 404, and an empty allow-list denies everyone. `/api/analyze` answers 403
   until an `API_KEY` is configured, because it can mail a report about the environment to any address.
@@ -163,9 +186,11 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 | `foundry_agent_failed` | `status_code`: 403 role, 404 endpoint or deployment, 429 tokens per minute |
 | `research_tool_failed`, `impact_group_failed` | The KQL or the arguments the agent sent |
 | `draft_revision_requested` | Which checks failed; the same one again and again means the instructions are unclear |
+| `article_illustrated`, `illustration_failed` | `corrected` and `dropped`: what code or reviewer found wrong with a picture |
 | `analysis_complete` | Duration, tokens, documents, queries |
 | `learn_documentation_fetch_failed`, `learn_search_failed` | Blocked host or a changed service contract |
 | `run_issue`, `delivery_issue`, `orchestrator_run_complete` | Outcome of the run |
+| `mail_workflow_without_images`, `digest_pictures_refused`, `picture_failed` | Why a mail tells its pictures in words |
 | `checkpoint_commit_failed`, `checkpoint_not_advanced` | Why the next run covers the same updates again |
 | `scheduled_dispatch_claimed`, `scheduled_dispatch_claim_failed` | Whether a schedule was due and could be claimed |
 
@@ -179,8 +204,18 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
   number of awkward Korean phrases. A list of banned phrases moves the defect to the next synonym; name the
   construction and show the rewrite.
 - To change a decision of the model, change the field it has to fill in, not the prose around it.
+- A rule about form has a price in content. Asked for titles that end with a noun, the writer began to name categories
+  ("Scope and conditions") and to leave out the service. One example of an empty title and its rewrite brought both back.
 - What code can fix without changing the meaning (a link label after a sentence, a polite form) belongs in `_tidy()`.
 - One run proves little. The same instructions gave noticeably different scores, so compare several updates.
+- Discard a result only for what is wrong with it. A verbatim quotation as a condition cost right pictures because of
+  one omitted word, and an urge to correct everything that could be misread replaced good pictures by vague ones.
+- A picture states a wrong fact as clearly as a right one. Two phases drawn side by side looked like alternatives, an
+  example looked like a limit, and every word was correct. Give the model a field for the difference (`order`,
+  `ends_with`), and look at the picture, not at its data.
+- The reviewer found both of these errors and accepted nine of thirteen pictures without a remark. Asked for *any*
+  error, it also rejected correct ones until nothing was left. Let it separate *false* from *could be misread*.
+- Offered a table and a scene, the model prefers the table. That a table only accompanies a scene is therefore a check.
 
 **Evidence**
 
@@ -201,8 +236,18 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 - Deploy the kit to a real subscription before a release. That found a storage account without a private endpoint, a
   model deployment too small for long updates, and roles nobody was told to assign, while every unit test passed.
 - A green unit test suite does not prove that a mail renders. Look at `scripts.preview_email` after changes.
+- A mail that looks right in a browser can fall apart in classic Outlook: lines run together, borders break, space
+  disappears. Look at it with `scripts/preview_outlook.ps1`, which lays it out with the same engine.
 - In a mail, never set `display: block` on a single cell of a row; the text wraps after every character. Stack all
   cells of the row or none.
+- A media query sees the window, but a mail stands in a pane of it, and Gmail drops the style sheet for mailboxes that
+  are not Google accounts. Both made columns unreadable. `render_columns()` uses inline CSS `columns`, which follow the
+  pane; look at a mail in a pane of 700 pixels too, not only on a phone and in a wide window.
+- Tables of mail app support are old and incomplete. A local `.eml` opened with the new Outlook showed in minutes that it
+  removes `<details>` with its content, which no table mentions. `scripts.preview_email` writes such a file.
+- Outlook on Windows reads only the `width` attribute of an image, in pixels; a percentage refers to the size of the file.
+- In a Logic App definition a key that starts with `@` is written with `@@`, as in `@@odata.type`. The expressions of a
+  relay can be tried without a mailbox: a Consumption copy of the workflow with the backend replaced by an echo.
 
 **Tools on Windows**
 

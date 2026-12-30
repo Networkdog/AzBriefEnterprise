@@ -118,7 +118,7 @@ def _wanted(report: Optional[UpdateReport], alert_level: str) -> bool:
         return True
     if alert_level == "critical_only":
         return bool(report.actions) or report.impact_level == "high"
-    return report.needs_full_text or report.importance != "low"
+    return bool(report.actions) or report.applies or report.importance != "low"
 
 
 def _not_delivered(issue: IssueSink, email_service: EmailService, recipient: str) -> None:

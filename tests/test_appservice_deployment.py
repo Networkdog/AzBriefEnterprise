@@ -21,7 +21,7 @@ from src.services.microsoft_learn import ALLOWED_FETCH_DOMAINS, DOCUMENTATION_RE
 ROOT = Path(__file__).resolve().parent.parent
 BICEP = ROOT / "infra" / "appservice" / "main.bicep"
 KIT = ROOT / "infra" / "appservice"
-WEBJOB_DIR = ROOT / "appservice" / "webjobs" / "triggered" / "azbrief-digest-dispatcher"
+WEBJOB_DIR = KIT / "webjobs" / "triggered" / "azbrief-digest-dispatcher"
 JOB_ARCHIVE_DIR = "App_Data/jobs/triggered/azbrief-digest-dispatcher"
 
 
@@ -148,7 +148,7 @@ class TestWebJob:
         assert "exec python -m src.scheduler" in script
 
     def test_startup_script_serves_the_app_on_the_platform_port(self):
-        script = _text(ROOT / "appservice" / "startup.sh")
+        script = _text(KIT / "startup.sh")
 
         assert "uvicorn src.main:app" in script
         assert script.index(".python_packages/lib/site-packages") < script.index("$PYTHONPATH")
@@ -225,9 +225,9 @@ class TestBicep:
         assert "MAIL_ENABLED" in main
         assert "MAIL_LOGIC_APP_URL" in main
         assert "COMMUNICATION_SERVICES" not in main
-        assert (ROOT / "logicapp" / "send-mail" / "workflow.json").is_file()
-        assert (ROOT / "logicapp" / "infra" / "main.bicep").is_file()
-        assert (ROOT / "logicapp" / "infra" / "azuredeploy.json").is_file()
+        assert (ROOT / "infra" / "logicapp" / "send-mail" / "workflow.json").is_file()
+        assert (ROOT / "infra" / "logicapp" / "main.bicep").is_file()
+        assert (ROOT / "infra" / "logicapp" / "azuredeploy.json").is_file()
 
     def test_every_application_setting_is_known_to_settings(self, main):
         platform_only = {
@@ -329,7 +329,7 @@ class TestBicep:
         )
 
         mail_cfg = json.loads(
-            _text(ROOT / "logicapp" / "infra" / "deploy.mail-logicapp.example.json")
+            _text(ROOT / "infra" / "logicapp" / "deploy.mail-logicapp.example.json")
         )
         assert mail_cfg["resourceGroup"] == "rg-az01-og084902-stg-cloudwiz-msp-common-01"
         assert mail_cfg["logicAppName"] == "logic-az01-stg-cloudwiz-msp-sendbot-01"
@@ -341,7 +341,7 @@ class TestBicep:
         assert "staz01stgcloudwizmsprt01" in mail_cfg["storageAccount"]
 
     @pytest.mark.skipif(shutil.which("bicep") is None, reason="bicep CLI is not installed")
-    @pytest.mark.parametrize("folder", ["infra/appservice", "logicapp/infra"])
+    @pytest.mark.parametrize("folder", ["infra/appservice", "infra/logicapp"])
     def test_tracked_templates_match_their_bicep_source(self, folder, tmp_path):
         compiled = tmp_path / "azuredeploy.json"
         result = subprocess.run(
@@ -649,8 +649,8 @@ $calls
         [
             KIT / "Deploy-AppService.ps1",
             KIT / "deploy-appservice.sh",
-            ROOT / "logicapp" / "infra" / "Deploy-MailLogicApp.ps1",
-            ROOT / "logicapp" / "infra" / "deploy-mail-logicapp.sh",
+            ROOT / "infra" / "logicapp" / "Deploy-MailLogicApp.ps1",
+            ROOT / "infra" / "logicapp" / "deploy-mail-logicapp.sh",
         ],
         ids=lambda path: path.name,
     )
@@ -666,7 +666,7 @@ $calls
         [
             KIT / "deploy-appservice.sh",
             KIT / "build-package.sh",
-            ROOT / "logicapp" / "infra" / "deploy-mail-logicapp.sh",
+            ROOT / "infra" / "logicapp" / "deploy-mail-logicapp.sh",
         ],
         ids=lambda path: path.name,
     )
@@ -1087,7 +1087,7 @@ lacks_private_endpoint /st 2025-06-01 {group}
         "script",
         [
             *KIT.glob("*.ps1"),
-            *(ROOT / "logicapp/infra").glob("*.ps1"),
+            *(ROOT / "infra/logicapp").glob("*.ps1"),
             *(ROOT / "scripts").glob("*.ps1"),
         ],
         ids=lambda path: path.name,
@@ -1193,8 +1193,8 @@ class TestGitHubActionsWorkflow:
     def test_ci_workflow_watches_appservice_assets(self):
         ci = yaml.safe_load(_text(self.CI_WORKFLOW_PATH))
         triggers = ci.get("on") or ci[True]
-        assert "appservice/**" in triggers["push"]["paths"]
-        assert "appservice/**" in triggers["pull_request"]["paths"]
+        assert "infra/appservice/**" in triggers["push"]["paths"]
+        assert "infra/appservice/**" in triggers["pull_request"]["paths"]
 
     def test_setup_github_actions_script_parses_and_grants_subnet_rbac_for_selected_networks(self):
         script = _text(self.OIDC_SCRIPT_PATH)

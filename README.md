@@ -47,10 +47,13 @@ a colleague, for people who design, build, or operate workloads on Azure.
 | Part | Content |
 |---|---|
 | **Explanation** | A technical blog style article of one to two minutes. It says what the service does, how this was handled before, what is different now, and which conditions decide whether it can be used. Readers do not need experience with the service |
-| **Figure** | An official diagram or screenshot when the documentation has a fitting one, otherwise a before/after flow, comparison, timeline, or bar chart |
-| **Our environment** | How the affected workloads are configured today and what follows for them. Every resource appears as `subscription / resource`, grouped by the kind of impact |
-| **Call to action** | Only when something stops working, loses support, becomes insecure, or has a deadline. Steps, deadline, caution, and a way back. Most updates have none |
+| **Pictures** | One to three drawings of what is hard to say in words: which way the traffic takes now, how long a version is supported, which copy takes over. They show the idea and the one condition that decides. A table or an official diagram accompanies them where it helps |
+| **Our environment** | How the affected workloads are configured today and what follows for them. Resources are grouped by the kind of impact and listed by subscription, because teams know their workload by its name |
+| **Tasks** | Only when something stops working, loses support, becomes insecure, or has a deadline. Deadline, targets, steps, caution, and a way back. Most updates have none |
 | **Sources** | The official documents the article is based on |
+
+Titles of articles, sections, pictures, and tasks are phrases that end with a noun (*End of support for
+Java 8, 11 and 17*), never sentences.
 
 ## How it works
 
@@ -63,16 +66,18 @@ App Service (Linux, one site, one managed identity)
     1 collect    code        announcement, linked documents, and the links inside them
     2 research   agent       picks the documents to read (two levels deep, plus Learn search)
                              and queries how the affected resources are configured
-    3 write      agent       article, figure, and actions from the full documents
+    3 write      agent       article and actions from the full documents
     4 check      code        links, dates, numbers, resource names, length; one rewrite if needed
-    5 publish    code        Archive first, then email, then the checkpoint
+    5 illustrate agent       fills in a scene for each idea that needs a picture; code draws it, and
+                             code and the reviewer compare it with the sources
+    6 publish    code        Archive first, then email, then the checkpoint
 
-Microsoft Foundry            three Prompt Agents: researcher, writer, reviewer
+Microsoft Foundry            four Prompt Agents: researcher, writer, illustrator, reviewer
 Azure Resource Graph / ARM   read-only, with the app's managed identity
 Blob container azbrief       entries/ (articles)  state/ (checkpoint, Admin settings)
 ```
 
-- **The analysis runs inside App Service.** Foundry hosts only the three Prompt Agents. There is no
+- **The analysis runs inside App Service.** Foundry hosts only the four Prompt Agents. There is no
   second runtime, no agent framework, and no separate deployment for the agents.
 - **The app publishes its own agents.** Model, instructions, tools, and answer schemas belong to an
   agent version in Foundry. The first call of each role publishes the definition of the running app
@@ -80,29 +85,34 @@ Blob container azbrief       entries/ (articles)  state/ (checkpoint, Admin sett
   the Foundry portal are replaced; change [`instructions.py`](src/agent/instructions.py) instead.
 - **Requests are stateless** (`store=false`), so no conversation with environment data stays in the
   Foundry project.
-- **The reviewer** is used only when an action contains a command, which is withheld unless it is
-  confirmed against the documentation, and to rate updates for a subscriber's role.
+- **Pictures are drawn, not generated.** The illustrator chooses one of twelve scenes, such as *support
+  ends* or *traffic takes a route*, and fills in names, numbers, and dates. A program draws the scene
+  ([`src/illustration`](src/illustration/README.md)), as SVG in the Archive and as PNG in mail. Every
+  word of a picture is therefore checked like the text, and nothing is misspelled.
+- **The reviewer** gives a second opinion where code cannot: whether a picture as a whole says what the
+  sources say, whether a command is confirmed by the documentation (otherwise it is withheld), and how
+  much an update matters to a subscriber's role.
 - **Checks are code, not a second opinion.** A research result goes back once when a group of affected
   resources is empty or covers only part of them. A number, date, link, or resource name that does not
   appear in the sources sends the draft back once; what is still unsupported is removed.
 
-One update usually takes one to two minutes and 30,000 to 200,000 input tokens, a large part of it
-cached.
+One update usually takes one and a half to three minutes and 50,000 to 200,000 input tokens, about half
+of them cached.
 
 ## Large environments
 
 The design assumes hundreds of subscriptions and more than 100,000 resources.
 
 - Counts come from `summarize` queries, so they are exact no matter how many resources match.
-- Affected resources are grouped by **what happens to them**, for example `Java 11: support ends on
-  September 1, 2027`. A group of up to 12 resources is listed completely. A larger one shows the
-  subscriptions with the most resources, two examples each, and the split by environment when
-  subscription names contain one (`prd`, `stg`, `dev`).
-- Names always include the subscription, because workloads are usually separated by subscription and
-  owners recognize theirs by its name.
-- The Archive page of an article finds any resource by subscription or name, downloads the list as
-  CSV, and opens the query in Resource Graph Explorer. Up to 5,000 resources per group are stored
-  with the article; the page says so when a group is larger.
+- Affected resources are grouped by **what happens to them**, for example `Java 11: end of support on
+  September 1, 2027`, with the exact size of each group and its split by environment when subscription
+  names contain one (`prd`, `stg`, `dev`).
+- Below that stands **one list by subscription (workload)** for all groups: name, resources per group, and
+  total, so a team finds its line once. Production comes first, then the subscriptions with the most
+  resources. A group of up to 12 resources is listed completely, each resource below its subscription.
+- The Archive page of an article finds any resource of all groups by subscription or name, downloads the
+  list as CSV, and opens the queries in Resource Graph Explorer. Up to 5,000 resources per group are
+  stored with the article; the page says so when a group is larger.
 - Queries respect the Resource Graph limit of 15 requests per 5 seconds across parallel analyses.
 
 ## Quick start
@@ -241,11 +251,38 @@ counts as news of that day.
 - `RUN_TIME_BUDGET_S` (11 hours) postpones the rest before the platform would interrupt the process.
 
 **Mail.** With `MAIL_ENABLED=true` the app sends through Microsoft Graph with its managed identity, or
-through the shared Logic App when `MAIL_LOGIC_APP_URL` is set. See [logicapp/README.md](logicapp/README.md)
+through the shared Logic App when `MAIL_LOGIC_APP_URL` is set. See [infra/logicapp/README.md](infra/logicapp/README.md)
 for the relay, including the Office 365 Outlook variant. With mail disabled the digest is logged only.
+GitHub Actions deploys code, not the relay. For a relay deployment, set `mailLogicAppSecretName`
+to the callback secret in the app's own vault. Verify the trigger and the sender connection separately.
 
-**Digest.** Updates are listed under *action required*, *relevant to us*, and *other news*. Articles
-that matter follow in full, up to 12 plus every article with an action; the rest link to the Archive.
+**Pictures in mail** travel with the message, because Outlook and Gmail show neither SVG nor images that
+they would have to load. An older relay workflow drops them. The app asks the relay whether it passes
+images on, and describes the pictures in words until the workflow from
+[infra/logicapp](infra/logicapp/README.md) is deployed again. The diagnostics report it under **Mail**.
+A mailbox takes 150 MB in five minutes, so a digest with many pictures reaches its first hundred readers
+within about ten minutes; the app waits as long as Microsoft Graph asks it to.
+
+**Digest.** The front page is laid out like that of a newspaper. The line below the name tells how many
+updates there are, how many ask for action, and the first deadline. The most important update leads, the
+others that ask for action follow across the page, and the rest stands in columns, each with the resources
+concerned. What lies outside the work of a subscriber is never left out, but folded into one line at the
+end of the front page, with a hint when someone has to act.
+
+Every headline scrolls to its report further down in the same mail. A report opens with a band that carries
+its number, red when someone has to act, and closes with a line that names it and leads back to the front
+page. The reports of folded updates come last. A mail prints 30 reports and, beyond that, those with an
+action; the others link to the Archive. The layout follows the pane of the mail app, from one column on a
+phone to three within 828 pixels. Gmail cuts a message off at about 102 KB, which is after some four reports;
+the rest appears, and its headlines work, once the reader opens the entire message.
+
+In the new Outlook and in other mail apps that support it, a reader can open the summary of a folded update and
+further subscriptions in place, sees what a rating means when the mouse rests on it, and the first pictures move
+for a few seconds. All of this is extra: classic Outlook shows the same mail without it, and nothing is missing.
+
+Mail and Archive share one look: ink on white, dark red for what is urgent and for links, and only Noto
+Sans KR or Apple SD Gothic Neo (Noto Sans JP for Japanese). Malgun Gothic stands in on a Windows device that
+has neither.
 
 **Logs.** JSON logs go to the App Service log stream and, with `OTEL_ENABLED=true`, to Application
 Insights. Every event of one analysis carries the same `trace_id`; `analysis_complete` reports
@@ -270,10 +307,10 @@ request ID, and a hint:
 | Group | Checks |
 |---|---|
 | Managed identity | A token for each service |
-| Microsoft Foundry | The three agents match this version (missing or outdated ones are published), and one short model answer |
+| Microsoft Foundry | The four agents match this version (missing or outdated ones are published), and one short model answer |
 | Azure environment | Number of readable subscriptions and visible resources |
 | Storage, Key Vault | Read, write, and list access; every referenced secret |
-| Mail, network | Logic App trigger or `Mail.Send`; the Azure Updates feed and every public site the app reads |
+| Mail, network | Logic App trigger or `Mail.Send`, and whether pictures can be drawn and passed on; the Azure Updates feed and every public site the app reads |
 
 A passed configuration check only means that a setting exists. Use the diagnostics to find out whether
 it works, and **Manual runs → View → Issues** to see why a run failed.
@@ -301,7 +338,7 @@ Manage them under **Admin → Subscribers** or in the `SUBSCRIBERS` setting:
 | Field | Effect |
 |---|---|
 | `language` | The article is translated once per language. `ko`, `en`, and `ja` have their own writing rules |
-| `role`, `focus_services` | Each update is rated for this responsibility and gets one sentence on why it matters |
+| `role`, `focus_services` | Each update is rated for this responsibility. What matters to it comes first, with one sentence on why. What lies outside it is folded to its title and explained last, never removed |
 | `management_groups`, `subscriptions`, `resource_groups` | Resources outside the scope are removed, counts are queried again, and the shared Archive is not linked |
 | `alert_level` | `all`, `important_and_above`, or `critical_only` (an action or high impact) |
 
@@ -372,9 +409,9 @@ sign-in. The article is stored in the Archive before the response is sent:
  "email_sent": false, "archive_id": "...", "archive_url": "..."}
 ```
 
-An analysis usually takes one to two minutes. App Service closes a request after 230 seconds; the
-analysis continues even then, and its article appears in the Archive. `GET /health` reports whether the
-process is ready. `/api/admin/*` and `/api/archive/*` serve the pages and require a session.
+An analysis usually takes one and a half to three minutes. App Service closes a request after 230
+seconds; the analysis continues even then, and its article appears in the Archive. `GET /health` reports
+whether the process is ready. `/api/admin/*` and `/api/archive/*` serve the pages and require a session.
 
 ## Development
 
@@ -388,17 +425,18 @@ az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azu
 ```
 
 `--judge` lets the reviewer agent score each article for accuracy, understandability for newcomers,
-insight into the environment, figure, focus, and actions. Read the articles as well; a score is a hint.
+insight into the environment, pictures, focus, and actions. Read the articles as well; a score is a hint.
 
 | Directory | Content |
 |---|---|
-| [`src/agent`](src/agent/README.md) | Pipeline: documents, research, writing, checks, agents, instructions |
+| [`src/agent`](src/agent/README.md) | Pipeline: documents, research, writing, checks, illustration, agents, instructions |
+| [`src/illustration`](src/illustration/README.md) | Scenes: what a picture says, how it is drawn, and how it becomes a PNG |
 | [`src/services`](src/services/README.md), [`src/rss`](src/rss/README.md) | Resource Graph, ARM, cost, Microsoft Learn, Blob stores, feed |
 | `src/orchestrator.py`, `src/delivery.py`, `src/scheduler.py` | Runs, editions per recipient, WebJob entry point |
 | `src/report_html.py`, [`src/email`](src/email/README.md) | Article rendering for web and mail, digest, transports |
 | [`src/archive`](src/archive/README.md), [`src/admin`](src/admin/README.md), [`src/ui`](src/ui/README.md) | Pages and their APIs |
 | [`src/i18n`](src/i18n/README.md) | Languages and labels |
-| [`infra`](infra/README.md), [`appservice`](appservice/), [`logicapp`](logicapp/README.md) | Bicep, deployment kit, startup and WebJob, mail relay |
+| [`infra`](infra/README.md), [`infra/appservice`](infra/appservice/README.md), [`infra/logicapp`](infra/logicapp/README.md) | Bicep, deployment kit, startup and WebJob, mail relay |
 | [`scripts`](scripts/README.md), [`tests`](tests/README.md) | Tools and tests |
 
 Contributor rules are in [`.github/copilot-instructions.md`](.github/copilot-instructions.md).
@@ -437,6 +475,7 @@ an older version can no longer read `state/admin-config.json`.
 | Sign-in or `/api/analyze` answers 503 and names a Key Vault reference | **Key Vault Secrets User** is missing, or the references were not refreshed after the role was assigned. A restart does not read them again: `az rest --method post --url "https://management.azure.com/<web app resource ID>/config/configreferences/appsettings/refresh?api-version=2023-12-01"` |
 | The digest never starts | Always On is off, the WebJob is stopped, or `WEBSITE_SKIP_RUNNING_KUDUAGENT` is not `false` |
 | Mail is only logged | `MAIL_ENABLED` is `false`, or sender and recipients are missing |
+| Mail describes pictures in words | The relay workflow is older than the app, or the package has no renderer. **Pictures in mail** in the diagnostics tells which |
 | The same updates are processed twice | A run stopped before the checkpoint moved. This is intended; no update is skipped |
 
 ## License

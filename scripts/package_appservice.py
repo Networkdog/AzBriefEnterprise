@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Iterator
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ASSET_ROOT = REPO_ROOT / "appservice"
+ASSET_ROOT = REPO_ROOT / "infra" / "appservice"
 WEBJOB_NAME = "azbrief-digest-dispatcher"
 DEFAULT_DISPATCHER_SCHEDULE = "0 */5 * * * *"
 DEFAULT_PYTHON_VERSION = "3.12"

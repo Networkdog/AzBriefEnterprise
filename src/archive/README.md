@@ -18,8 +18,8 @@
 | `GET /archive/{id}` | 글 한 편. JavaScript 없이도 읽을 수 있음 |
 | `GET /api/archive/analyses` | 커서 방식 목록 |
 | `GET /api/archive/analyses/{id}` | 문서 원본 |
-| `GET /api/archive/analyses/{id}/resources?group=G1&q=` | 묶음 안에서 구독·리소스 이름 검색 |
-| `GET /api/archive/analyses/{id}/resources.csv?group=G1` | 묶음 전체 CSV |
+| `GET /api/archive/analyses/{id}/resources?q=` | 모든 묶음에서 구독·리소스 이름 검색. `group=G1`이면 그 묶음만 |
+| `GET /api/archive/analyses/{id}/resources.csv` | 모든 묶음의 CSV. `group=G1`이면 그 묶음만 |
 
 ## 저장 방식
 
@@ -35,6 +35,8 @@
 - 스키마를 바꾸면 버전을 올리고 이전 버전 변환을 유지합니다. 이미 저장된 문서는 고치지 않습니다.
 - CSV 셀이 수식으로 실행되지 않게 앞 글자를 막습니다. 내용은 모두 이스케이프합니다.
 - 외부 이미지는 공식 문서 호스트만 CSP에 허용합니다.
+- 화면은 메일과 디자인이 같습니다. 색과 크기를 바꿀 때는 `src/ui/assets/archive.css`와 `report_html.EMAIL_STYLES`를 함께
+  고칩니다.
 
 ```powershell
 & .\.venv\Scripts\Activate.ps1

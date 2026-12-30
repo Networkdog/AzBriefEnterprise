@@ -7,7 +7,8 @@ Azure와 Foundry를 호출하지 않는 단위 테스트입니다. 가짜 에이
 
 | 영역 | 파일 |
 |---|---|
-| 해설서 파이프라인 | `test_documents`, `test_research`, `test_writing`, `test_analyzer`, `test_foundry` |
+| 해설서 파이프라인 | `test_documents`, `test_research`, `test_writing`, `test_illustrating`, `test_analyzer`, `test_foundry` |
+| 그림 | `test_illustration`: 장면을 모든 언어로 그리고 설명하는지, 넘치는 글자를 알아채는지 |
 | 실행과 배달 | `test_orchestrator`, `test_scheduler`, `test_delivery`, `test_checkpoint` |
 | 화면과 메일 | `test_report_html`, `test_digest`, `test_archive`, `test_admin*`, `test_previews`, `test_mail_transport` |
 | Azure와 문서 접근 | `test_resource_graph`, `test_kql_sanitize`, `test_arm`, `test_learn_document_fetch`, `test_rss_parser`, `test_archive_store` |
@@ -23,8 +24,8 @@ python -m pytest tests -o "addopts=" -x
 ## 화면 검사
 
 [`browser/check_layout.mjs`](browser/check_layout.mjs)는 목록, 글, Admin, 메일을 다섯 가지 폭으로 열어 가로
-넘침, 스크립트 오류, 차단된 리소스, 설명 없는 이미지를 찾습니다. 화면은 `out/layout`에 저장하므로 직접
-열어 봅니다. Node 22 이상과 Edge 또는 Chrome이 필요합니다.
+넘침, 스크립트 오류, 차단된 리소스, 설명 없는 이미지, 도착 지점이 없는 링크를 찾습니다. 화면은 `out/layout`에
+저장하므로 직접 열어 봅니다. Node 22 이상과 Edge 또는 Chrome이 필요합니다.
 
 ```powershell
 python -m scripts.preview_web                     # 다른 터미널

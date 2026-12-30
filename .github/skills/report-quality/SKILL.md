@@ -23,9 +23,12 @@ Without `--environment` your own tenant is used. Read every article like a colle
 | Can I tell somebody what the service does and what changed? | The new item is named, the ones that existed before are not |
 | Is every statement in the sources? | "Until now you had to ..." without a source; a condition of one plan applied to all |
 | Does the environment section interpret? | It counts resources, or gives one example out of thousands |
-| Would I miss the figure? | A table that repeats a paragraph |
+| Does the picture show the central idea without its words? | Names joined by arrows; a picture that repeats the title |
+| Is what the picture says true? | A closed way that is open for some; an example drawn as a limit; everything marked as new |
 | Does the action exist because something ends or breaks? | Advice about an optional feature phrased as a task |
 | Is the relation right? | *Opportunity* although the feature is not available in our regions |
+
+Open `digest.html` in the output directory and look at the pictures; the judge only reads their content.
 
 `--judge` scores the same points from 1 to 5. The judge is a model of the same family: use its remarks as a list of
 places to look at, not as a verdict. It has marked correct dates as errors.
@@ -38,6 +41,8 @@ places to look at, not as a verdict. It has marked correct dates as errors.
 | The deciding setting was not queried | `RESEARCHER_INSTRUCTIONS`, `environment.py` |
 | The fact was in the material but not in the article | `WRITER_INSTRUCTIONS` |
 | A wrong number, date, name, or link got through | `checks.py`: add a check, not an instruction |
+| A picture says something untrue | a field in `src/illustration/models.py` for the difference, then `scenes.py` |
+| The wrong scene, or a picture nobody needs | `ILLUSTRATOR_INSTRUCTIONS`, the docstring of the scene |
 | Always the same small form error | `_tidy()` in `checks.py` |
 | It reads like a translation | writing rules of the language in `instructions.py` |
 

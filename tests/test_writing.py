@@ -1,27 +1,35 @@
-"""Draft ids become links and images, checks catch what sources do not support."""
+"""Draft ids become links, checks catch what sources do not support."""
 
 import json
 
 import pytest
 
-from src.agent.checks import command_problem, finalize, find_issues
-from src.agent.documents import Document, DocumentLibrary, Visual
-from src.agent.models import ActionItem, Figure, FigurePoint, FlowLane, FlowStep, Reference
+from src.agent.checks import (
+    as_title,
+    command_problem,
+    finalize,
+    find_issues,
+    heading_issues,
+    title_issues,
+)
+from src.agent.documents import Document, DocumentLibrary
+from src.agent.models import ActionItem, Figure, Reference
 from src.agent.research import ResearchNotes
 from src.agent.writing import (
     Draft,
     apply_translation,
     describe_group,
-    place_figures,
+    linked_words,
     to_report,
+    translation_problems,
     translation_request,
 )
 
 BASE = "https://learn.microsoft.com/en-us/azure"
 BODY = (
-    f"### 연결이 거부됩니다\n\n[변경 일정]({BASE}/tls)이 나왔습니다. "
+    f"### 연결 거부 시점\n\n[변경 일정]({BASE}/tls)이 나왔습니다. "
     + "Storage는 2027년 2월 1일부터 TLS 1.0 연결을 거부합니다. " * 8
-    + "\n\n### 클라이언트를 먼저 바꿉니다\n\n"
+    + "\n\n### 클라이언트 교체가 먼저\n\n"
     + "오래된 라이브러리는 TLS 1.2를 협상하지 못합니다. " * 6
 )
 SOURCES = "TLS 1.0 support ends on February 1, 2027. Requests above 500 MB fail."
@@ -29,24 +37,10 @@ SOURCES = "TLS 1.0 support ends on February 1, 2027. Requests above 500 MB fail.
 
 def _draft(**changes) -> Draft:
     values = dict(
-        headline="Storage가 TLS 1.0 연결을 받지 않습니다.",
+        headline="Storage의 TLS 1.0 연결 중단.",
         summary="2027년 2월 1일부터 TLS 1.0 클라이언트는 접속하지 못합니다.",
-        body="### 달라지는 점\n\n연결이 [2027년 2월부터 거부됩니다](D1). [[F1]] 근거 문서 [D1]\n\n"
+        body="### 달라지는 점\n\n연결이 [2027년 2월부터 거부됩니다](D1). 근거 문서 [D1]\n\n[[F1]]\n\n"
         "예외는 없습니다([D1], [D9]). 미리 준비합니다(D1).",
-        figures=[
-            dict(
-                id="F1",
-                kind="image",
-                title="흐름",
-                caption="",
-                image="V1",
-                columns=[],
-                rows=[],
-                lanes=[],
-                points=[],
-                unit="",
-            )
-        ],
         environment="`prod-order / stlegacy`가 TLS 1.0을 허용합니다.",
         actions=[],
         open_questions=[],
@@ -62,9 +56,6 @@ def _draft(**changes) -> Draft:
 def _library(fakes) -> DocumentLibrary:
     library = DocumentLibrary(fakes.Learn({}))
     library.documents["D1"] = Document("D1", f"{BASE}/storage/tls", "TLS", 0, content="text")
-    library.visuals["V1"] = Visual(
-        "V1", f"{BASE}/storage/media/flow.png", "Handshake", "", "Flow", "D1"
-    )
     return library
 
 
@@ -89,10 +80,42 @@ def test_ids_resolve_to_known_pages_and_unknown_ids_disappear(fakes, factory) ->
     assert f"[2027년 2월부터 거부됩니다]({BASE}/storage/tls)" in report.body
     assert "D1" not in report.body
     assert report.body.endswith("예외는 없습니다. 미리 준비합니다.")
-    assert "\n\n[[F1]]\n\n" in report.body
-    assert [figure.image_url for figure in report.figures] == [f"{BASE}/storage/media/flow.png"]
+    assert "[[F1]]" not in report.body and report.figures == []  # the illustrator adds figures
     assert [item.url for item in report.references] == [f"{BASE}/storage/tls"]
     assert not report.headline.endswith(".")
+
+
+@pytest.mark.parametrize(
+    "label, language, words",
+    [
+        ("정식 지원 중인 Java 25는 2029년 5월까지 지원됩니다", "ko", "2029년 5월까지 지원됩니다"),
+        ("보안 업데이트가 중단됩니다", "ko", ""),
+        ("복구 지점을 백업 전용 구독에 있는 vault에 보관합니다", "ko", "vault에 보관합니다"),
+        (
+            "복제본을 같은 리전이나 다른 Azure 리전에 둘 수 있습니다",
+            "ko",
+            "Azure 리전에 둘 수 있습니다",
+        ),
+        (
+            "구독마다 먼저 `Register feature Ipv6` 명령으로 등록",
+            "ko",
+            "`Register feature Ipv6` 명령으로 등록",
+        ),
+        ("Every plan is supported until the end of May 2029", "en", "until the end of May 2029"),
+        ("すべてのプランが対象で、2029年5月末までサポートされます", "ja", ""),
+    ],
+)
+def test_only_the_end_of_a_long_statement_is_linked(label, language, words) -> None:
+    lead, linked = linked_words(label, language)
+    assert lead + linked == label and linked == (words or label)
+
+
+def test_a_statement_with_several_sources_links_to_the_first(fakes, factory) -> None:
+    body = "### 제목\n\n[거부됩니다](D1, D9). [표에 없습니다][D1]. 근거 [D1][D9]."
+    page = f"{BASE}/storage/tls"
+    assert _report(fakes, factory, _draft(body=body)).body == (
+        f"### 제목\n\n[거부됩니다]({page}). [표에 없습니다]({page}). 근거."
+    )
 
 
 def test_an_id_used_as_a_word_becomes_the_title_of_its_page(fakes, factory) -> None:
@@ -107,12 +130,6 @@ def test_an_id_used_as_a_word_becomes_the_title_of_its_page(fakes, factory) -> N
 
 def test_an_announced_retirement_stays_one(fakes, factory) -> None:
     assert _report(fakes, factory, _draft(category="sdk_tooling")).category == "retirement"
-
-
-def test_figures_are_placed_once_and_never_forgotten() -> None:
-    assert place_figures("A [[F1]] B\n\n[[F1]]\n\n[[F7]]", ["F1", "F2"]) == (
-        "A\n\n[[F1]]\n\nB\n\n[[F2]]"
-    )
 
 
 def test_a_sound_report_passes_and_each_defect_is_named(factory) -> None:
@@ -169,12 +186,91 @@ def test_a_product_name_from_the_sources_is_not_taken_for_a_leaked_id(factory) -
     assert "V2" in find_issues(report, SOURCES + " [V2]")[0]
 
 
+@pytest.mark.parametrize(
+    ("sentence", "title"),
+    [
+        ("Java 8 지원이 종료됩니다.", "Java 8 지원이 종료됨"),
+        ("코드와 버전을 함께 옮깁니다", "코드와 버전을 함께 옮김"),
+        ("변경할 앱이 없습니다", "변경할 앱이 없음"),
+        ("절차가 쉽습니다", "절차가 쉬움"),
+        ("요금이 줄어듭니다", "요금이 줄어듦"),
+        ("Service Tag를 쓴다", "Service Tag를 씀"),
+        ("설정은 적용되지 않는다", "설정은 적용되지 않음"),
+        ("Java 25로 이전하십시오", "Java 25로 이전"),
+        ("설정을 바꾸세요", "설정을 바꾸기"),
+    ],
+)
+def test_a_sentence_becomes_a_title_without_losing_a_word(sentence, title) -> None:
+    assert title_issues([sentence], "ko")
+    assert as_title(sentence, "ko") == title and not title_issues([title], "ko")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Java 8 지원 종료",
+        "앱 실행은 유지, 보안 업데이트는 중단",
+        "설정 변경 불필요",
+        "바다",
+        "Java 25",
+    ],
+)
+def test_a_title_is_left_alone(title) -> None:
+    assert not title_issues([title], "ko") and as_title(title, "ko") == title
+
+
+@pytest.mark.parametrize(
+    "sentence, title",
+    [
+        ("Support for Java 8 ends in May", "End of support for Java 8 in May"),
+        ("IPv6 inspection requires a v2 gateway", "IPv6 inspection for v2 gateways only"),
+        ("App settings stay the same", "No change to app settings"),
+        ("Apps are not affected", "Keep apps that are still on Java 8 out of production"),
+        ("Clients can fall back", "TLS between front ends and workers"),
+    ],
+)
+def test_an_english_title_has_no_verb_behind_its_subject(sentence, title) -> None:
+    assert title_issues([sentence], "en") and not title_issues([title], "en")
+
+
+def test_every_title_of_a_draft_is_checked_and_none_is_published_as_a_sentence(factory) -> None:
+    report = factory.report(
+        headline="TLS 1.0 연결이 거부됩니다",
+        body=BODY.replace("### 연결 거부 시점", "### 연결이 끊깁니다"),
+        impact_groups=[factory.group([factory.resource("stlegacy")], label="TLS 1.0을 씁니다")],
+    )
+    [action] = report.actions
+    report.actions = [action.model_copy(update={"task": "TLS 버전을 올립니다."})]
+    told = "\n".join(find_issues(report, SOURCES))
+    assert '"TLS 1.0 연결이 거부됩니다", "연결이 끊깁니다", "TLS 버전을 올립니다."' in told
+
+    published, _ = finalize(report, SOURCES, "{values}")
+    assert published.headline == "TLS 1.0 연결이 거부됨"
+    assert published.body.startswith("### 연결이 끊김\n\n")
+    assert published.actions[0].task == "TLS 버전을 올림"
+    assert published.impact_groups[0].label == "TLS 1.0을 씀"
+
+
+@pytest.mark.parametrize(
+    "language, topic, fact",
+    [
+        ("ko", "지원 대상과 보안 경계", "Key Vault와 Event Hubs만 지원"),
+        ("ko", "호스팅 조건 확인", "v2와 IPv4 백엔드가 적용 조건"),
+        ("ko", "계정 유형과 네트워크 규칙을 먼저 확인", "공개 네트워크를 끈 계정은 대상에서 제외"),
+        ("ko", "이전 전에 코드와 플랜을 확인합니다", "Linux Consumption은 플랜부터 이전"),
+        ("en", "Scope and conditions", "Only for TLS 1.3 clients"),
+        ("ja", "適用範囲と条件", "TLS 1.3 のクライアントだけが対象"),
+    ],
+)
+def test_a_heading_has_to_say_more_than_its_topic(language, topic, fact) -> None:
+    assert f'"{topic}"' in heading_issues(f"### {topic}\n\nText.", language)[0]
+    assert heading_issues(f"### {fact}\n\nText.", language) == []
+
+
 def test_what_a_rewrite_did_not_fix_is_removed_or_disclosed(factory) -> None:
     broken = factory.report(
         effective_date="2031-05-01",
         summary="요금이 37% 오릅니다.",
-        body="### 제목\n\n본문\n\n[[F1]]",
-        figures=[Figure(id="F1", kind="bars", title="빈 그림")],
         actions=[
             ActionItem(
                 task="올립니다.", deadline="2030-01-01", targets=["G1", "G9"], command="rm x"
@@ -184,27 +280,27 @@ def test_what_a_rewrite_did_not_fix_is_removed_or_disclosed(factory) -> None:
     report, changes = finalize(broken, SOURCES, "확인하지 못한 값: {values}")
 
     assert report.effective_date == ""
-    assert report.figures == [] and "[[F1]]" not in report.body
     action = report.actions[0]
     assert (action.deadline, action.targets, action.command) == ("", ["G1"], "")
     assert action.command_withheld
     assert report.open_questions == ["확인하지 못한 값: 37%"]
-    assert len(changes) == 4
+    assert len(changes) == 3
 
 
 def test_form_is_settled_without_asking_the_writer_again(factory) -> None:
     group = factory.group([factory.resource("psql-order", "shop-prod")])
     report = factory.report(
         body="### 제목\n디스크만 복제했고, VM은 켜지 않았습니다([복제 범위](https://learn.microsoft.com/a)). "
-        "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다. 그대로 쓰지 마세요.",
+        "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다.\n그대로 쓰지 마세요:\n"
+        "- 운영\n- 결제",
         environment="psql-order (shop-prod)은 공개되어 있습니다. 확장은 4월에 퇴역됩니다.",
-        figures=[Figure(id="F1", kind="comparison", title="퇴역 기능별 경로", rows=[["은퇴일"]])],
         impact_groups=[group],
     )
     tidy, _ = finalize(report, report.model_dump_json(), "{values}")
     assert tidy.body == (
-        "### 제목\n디스크만 복제했고, [VM은 켜지 않았습니다](https://learn.microsoft.com/a). "
-        "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다. 그대로 쓰지 마십시오."
+        "### 제목\n\n디스크만 복제했고, [VM은 켜지 않았습니다](https://learn.microsoft.com/a). "
+        "기존보다 [낮은 요금](https://learn.microsoft.com/b)이 적용됩니다.\n\n"
+        "그대로 쓰지 마십시오:\n- 운영\n- 결제"
     )
     assert tidy.environment.startswith("shop-prod / psql-order은")
     assert tidy.environment.endswith("확장은 4월에 지원이 종료됩니다.")
@@ -250,34 +346,107 @@ def test_the_writer_sees_size_distribution_and_owners_of_a_large_group(factory) 
     assert "sub-dev-app00 / st0 (minimumTls=TLS1_0)" in text
 
 
-def test_translation_keeps_facts_and_rejects_a_different_structure(factory) -> None:
-    figure = Figure(
-        id="F1",
-        kind="flow",
-        title="연결",
-        lanes=[FlowLane(name="이후", steps=[FlowStep(label="요청"), FlowStep(label="거부")])],
-        points=[FigurePoint(label="a", value=3)],
-    )
-    report = factory.report(body="### 제목\n\n본문\n\n[[F1]]", figures=[figure])
+SCENE = {
+    "kind": "swap",
+    "stays": "연결 규칙",
+    "incoming": {"name": "TLS 1.2", "note": "새 기본값", "object": "lock", "state": "new"},
+    "outgoing": {"name": "TLS 1.0", "object": "lock"},
+    "by": "Storage가 거부",
+}
+LABELS = [
+    "TLS 1.0 allowed: connections fail from 1 February 2027",
+    "Storage asks for TLS 1.2",
+    "Old clients fail",
+    "Connection rule",
+    "TLS 1.2",
+    "new default",
+    "TLS 1.0",
+    "refused by Storage",
+]
+
+
+def _translation(report, **changes) -> dict:
+    """Answer of the writer to the translation request of a report with one scene."""
     prompt = translation_request(report, "en")
-    article = prompt.split("## Article\n", 1)[1].split("\n\n## Impact group labels", 1)[0]
+    article = prompt.split("## Article\n", 1)[1].split("\n\n## Labels", 1)[0]
     data = json.loads(article)
     data.update(
-        headline="Storage rejects TLS 1.0",
+        headline="End of TLS 1.0 in Storage.",
         body="### Title\n\nText\n\n[[F1]]",
-        open_questions=["TLS 1.0 allowed: connections fail from 1 February 2027"],
+        open_questions=[f"[{number}] {label}." for number, label in enumerate(LABELS, start=1)],
     )
     data["actions"][0].update(task="Raise the minimum TLS version.", deadline="1999-01-01")
+    return {**data, **changes}
 
+
+def _illustrated(factory):
+    figure = Figure(id="F1", kind="scene", title="TLS 1.2 필수", caption="주의", scene=SCENE)
+    return factory.report(body="### 제목\n\n본문\n\n[[F1]]", figures=[figure])
+
+
+def test_translation_carries_over_every_word_and_no_fact(factory) -> None:
+    report = _illustrated(factory)
+    prompt = translation_request(report, "en")
+    assert "[4] 연결 규칙\n[5] TLS 1.2\n[6] 새 기본값" in prompt
+
+    data = _translation(report)
     translated = apply_translation(report, Draft.model_validate(data), "en")
 
     assert translated.language == "en"
-    assert translated.headline == "Storage rejects TLS 1.0"
-    assert translated.impact_groups[0].label.startswith("TLS 1.0 allowed")
+    assert translated.headline == "End of TLS 1.0 in Storage"
+    assert translated.impact_groups[0].label == LABELS[0]
     assert translated.impact_groups[0].resources == report.impact_groups[0].resources
-    assert translated.actions[0].task == "Raise the minimum TLS version."
+    assert translated.actions[0].task == "Raise the minimum TLS version"
     assert translated.actions[0].deadline == "2027-02-01"
+    figure = translated.figures[0]
+    assert [figure.title, figure.caption] == LABELS[1:3]
+    assert figure.scene.incoming.name == "TLS 1.2" and figure.scene.incoming.state == "new"
+    assert figure.scene.by == "refused by Storage"
+    assert translation_problems(report, json.dumps(data), "en") == ""
 
-    data["body"] = "The figure is gone"
-    with pytest.raises(ValueError, match="structure"):
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"open_questions": [f"[{n}] x" for n in range(1, 8)]}, r"lacks the labels \[8\]"),
+        ({"actions": []}, "exactly the entries of the original"),
+        ({"body": "The figure is gone"}, r"needs the lines \[\[F1\]\]"),
+    ],
+)
+def test_a_translation_with_another_structure_is_returned(factory, changes, problem) -> None:
+    report = _illustrated(factory)
+    data = _translation(report, **changes)
+    with pytest.raises(ValueError, match=problem):
         apply_translation(report, Draft.model_validate(data), "en")
+    assert "solved" in translation_problems(report, json.dumps(data), "en")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "### Title\nText\n- one\n- two\n\n[[F2]]",
+        "### Title\n\nText [[F1]]\n\n- one\n- two\n\n[[F2]]",
+        "### Title\n\nText [[F1]]\n\n[[F1]]\n\n- one\n- two\n\n[[F2]]",
+        "### Title\n\nText\n\n[[F2]]\n\n- one\n- two\n\n[[F1]]",
+    ],
+)
+def test_a_figure_line_that_a_translation_forgot_or_moved_is_put_back(factory, body) -> None:
+    report = _illustrated(factory).model_copy(
+        update={"body": "### 제목\n\n본문\n\n[[F1]]\n\n- 하나\n- 둘\n\n[[F2]]"}
+    )
+    data = _translation(report, body=body)
+    translated = apply_translation(report, Draft.model_validate(data), "en")
+    assert translated.body == "### Title\n\nText\n\n[[F1]]\n- one\n- two\n\n[[F2]]"
+
+
+def test_a_translated_title_is_not_a_sentence_either(factory) -> None:
+    report = _illustrated(factory)
+    data = _translation(report, headline="Storage の TLS 1.0 接続が終了します")
+    assert "接続が終了します" in translation_problems(report, json.dumps(data), "ja")
+
+
+def test_a_translated_label_has_to_fit_into_the_picture(factory) -> None:
+    report = _illustrated(factory)
+    data = _translation(report)
+    data["open_questions"][3] = "[4] The rule that decides which connections Storage still accepts"
+    assert "is too long for its place" in translation_problems(report, json.dumps(data), "en")

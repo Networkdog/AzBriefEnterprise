@@ -8,8 +8,10 @@
 |---|---|---|
 | [`test_local.py`](test_local.py) | 업데이트 목록, 환경 요약, 해설서 생성, 채점 | Azure 조회와 모델 비용. 필요하면 에이전트를 게시. 메일·Archive·체크포인트는 건드리지 않음 |
 | [`preview_web.py`](preview_web.py) | 합성 데이터로 실제 웹앱 실행 | 없음. 임시 디렉터리만 사용 |
-| [`preview_email.py`](preview_email.py) | 합성 데이터로 다이제스트 HTML 생성 | 없음 |
+| [`preview_email.py`](preview_email.py) | 합성 데이터로 다이제스트 HTML과 새 Outlook에서 열어 볼 `digest.eml` 생성 | 없음 |
+| [`preview_outlook.ps1`](preview_outlook.ps1) | 그 HTML을 기존 Outlook과 같은 Word 엔진으로 그려 PDF로 저장. Windows와 Word 필요 | 없음 |
 | [`crawl_azure_updates.py`](crawl_azure_updates.py) | 피드에서 사라진 과거 업데이트 수집 | Git에서 제외한 `data/`에 기록 |
+| [`export_scene_objects.mjs`](export_scene_objects.mjs), [`build_scene_fonts.py`](build_scene_fonts.py) | [그림](../src/illustration/README.md)의 사물과 글꼴을 원본에서 다시 만듦 | `src/illustration/assets`에 기록 |
 | [`package_appservice.py`](package_appservice.py) | 배포 ZIP 생성(리눅스 휠, 실행 비트, 재현 가능) | 로컬 파일만 |
 | [`provision_appservice_platform.ps1`](provision_appservice_platform.ps1) | 개발 구독에 공용 기반(VNet, 플랜, 사설 Storage)을 만들고 `deploy.config.json` 작성 | 리소스 생성 |
 | [`setup_github_actions.ps1`](setup_github_actions.ps1) | GitHub Actions용 OIDC 관리 ID와 저장소 변수 | 관리 ID와 역할 할당 생성 |

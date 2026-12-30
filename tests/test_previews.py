@@ -1,7 +1,10 @@
 """The offline previews run the real application and the real email over finished reports."""
 
+import re
 import subprocess
 import sys
+from email import message_from_bytes
+from email.policy import default
 
 _WEB = """
 from pathlib import Path
@@ -39,3 +42,10 @@ def test_email_preview_writes_the_digest_with_and_without_styles(tmp_path) -> No
     plain = (tmp_path / "digest-inline-only.html").read_text(encoding="utf-8")
     assert "<style" in digest and "<style" not in plain
     assert (tmp_path / "digest.txt").stat().st_size > 500
+
+    mail = message_from_bytes((tmp_path / "digest.eml").read_bytes(), policy=default)
+    page = mail.get_body(("html",)).get_content()
+    images = [part for part in mail.walk() if part.get_content_type() == "image/png"]
+    assert images and {part["Content-ID"].strip("<>") for part in images} == set(
+        re.findall(r'src="cid:([^"]+)"', page)
+    )

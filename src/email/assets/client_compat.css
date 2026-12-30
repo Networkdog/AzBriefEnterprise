@@ -1,5 +1,10 @@
+body, table, td, th, p, h1, h2, h3, li, a, span, strong, pre { font-family: __FONT_STACK__; }
 table { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
-td { mso-line-height-rule: at-least; }
+td, th { mso-line-height-rule: at-least; }
+p, h1, h2, h3, li { mso-line-height-rule: exactly; }
+p { font-size: 14.5px; line-height: 26px; color: #443d35; }
+h1, h2, h3, .az-title { text-wrap: balance; }
+.az-joined { white-space: nowrap; }
 img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
-.az-pre, .az-code { word-break: break-word; overflow-wrap: anywhere; }
-a:focus-visible { outline: 2px solid #365b8c; outline-offset: 3px; }
+a { text-decoration-color: #9b1c1c; text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid #9b1c1c; outline-offset: 3px; }

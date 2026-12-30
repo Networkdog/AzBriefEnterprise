@@ -1,4 +1,4 @@
-"""Definitions of the three Prompt Agents as they are published to Foundry.
+"""Definitions of the four Prompt Agents as they are published to Foundry.
 
 An agent version holds the model, the standing instructions, the function tools, and the output
 schema. ``FoundryAgents`` publishes a definition that differs from the project before calling the
@@ -9,13 +9,20 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from src.agent.illustrating import Illustrations
 from src.agent.instructions import AGENT_INSTRUCTIONS
 from src.agent.models import strict_schema
 from src.agent.research import RESEARCH_TOOLS, ResearchNotes
 from src.agent.writing import Draft
 
-AGENT_ROLES = ("researcher", "writer", "reviewer")
-REASONING_EFFORT = {"researcher": "low", "writer": "medium", "reviewer": "medium"}
+AGENT_ROLES = ("researcher", "writer", "illustrator", "reviewer")
+REASONING_EFFORT = {
+    "researcher": "low",
+    "writer": "medium",
+    "illustrator": "medium",
+    "reviewer": "medium",
+}
+ANSWERS = {"researcher": ResearchNotes, "writer": Draft, "illustrator": Illustrations}
 
 
 def agent_name(role: str) -> str:
@@ -36,7 +43,7 @@ def agent_definition(role: str, model: str) -> dict[str, Any]:
         "reasoning": {"effort": REASONING_EFFORT[role]},
         "text": {"format": {"type": "json_object"}},
     }
-    answer = {"researcher": ResearchNotes, "writer": Draft}.get(role)
+    answer = ANSWERS.get(role)
     if answer is not None:
         definition["text"] = {
             "format": {

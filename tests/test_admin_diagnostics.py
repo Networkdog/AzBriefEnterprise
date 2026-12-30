@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import sys
 import time
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Union
@@ -37,6 +38,7 @@ from src.admin.diagnostics import (
 )
 from src.agent.definitions import AGENT_ROLES, agent_definition
 from src.config import Settings, get_settings
+from src.illustration.raster import render_png
 
 ENDPOINT = "https://acct.services.ai.azure.com/api/projects/proj"
 FOUNDRY_HOST = "acct.services.ai.azure.com"
@@ -931,7 +933,9 @@ class TestMail:
         assert results["mail_delivery"].status == "skipped"
         assert "secret text" not in report.model_dump_json()
         assert "operator@example.org" not in report.model_dump_json()
-        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 1
+        # A trigger that answers is asked a second time, whether it passes pictures on.
+        asked = [r for r in azure.requests if r.url.host == LOGIC_APP_HOST]
+        assert len(asked) == (2 if expected == "ok" else 1)
 
     @pytest.mark.parametrize(
         ("status", "state", "expected"),
@@ -947,6 +951,8 @@ class TestMail:
             body = json.loads(request.content)
             if "recipients" not in body:
                 return httpx.Response(400, json={"error": {"code": "TriggerInputSchemaMismatch"}})
+            if not body["content"]["subject"]:
+                return httpx.Response(400, json={"status": "rejected"})
             assert request.headers["x-caller-app"] == body["callerApp"] == "azbrief"
             assert request.headers["x-azbrief-message-id"] == body["messageId"]
             assert request.headers["Authorization"] == f"Bearer {SECRET_TOKEN}"
@@ -976,7 +982,7 @@ class TestMail:
             azure,
             send_test_email=True,
         )
-        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 2
+        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 3
         assert results["mail_logic_app"].status == "ok"
         delivery = results["mail_delivery"]
         assert delivery.status == expected
@@ -1005,7 +1011,44 @@ class TestMail:
         )
         assert results["mail_delivery"].status == "failed"
         assert "EMAIL_RECIPIENT_ADDRESS" in results["mail_delivery"].hint
-        assert len([r for r in azure.requests if r.url.host == LOGIC_APP_HOST]) == 1
+        sent = [json.loads(r.content) for r in azure.requests if r.url.host == LOGIC_APP_HOST]
+        assert not any(body.get("content", {}).get("subject") for body in sent)
+
+    @pytest.mark.parametrize(
+        ("answer", "status", "message"),
+        [
+            ({"status": "rejected", "supports": ["inlineImages"]}, "ok", "passes them on"),
+            ({"status": "rejected"}, "warning", "does not pass on images"),
+        ],
+    )
+    async def test_a_relay_that_would_drop_pictures_is_reported(self, answer, status, message):
+        def relay(request: httpx.Request) -> httpx.Response:
+            reachable = {"error": {"code": "TriggerInputSchemaMismatch"}}
+            known = "recipients" in json.loads(request.content)
+            return httpx.Response(400, json=answer if known else reachable)
+
+        azure = _healthy_azure().on("POST", LOGIC_APP_URL, handler=relay)
+        report, results = await _run(
+            _settings(mail_enabled=True, mail_logic_app_url=LOGIC_APP_URL), azure
+        )
+        pictures = results["mail_pictures"]
+        assert (pictures.status, message in pictures.message) == (status, True)
+        assert ("infra/logicapp" in pictures.hint) == (status == "warning")
+        assert "SECRETSIG" not in report.model_dump_json()
+
+    async def test_a_renderer_that_cannot_run_is_a_warning_because_mail_still_leaves(
+        self, monkeypatch
+    ):
+        render_png.cache_clear()
+        monkeypatch.setitem(sys.modules, "resvg_py", None)
+        credential = FakeCredential(tokens={GRAPH_SCOPE: _jwt({"roles": ["Mail.Send"]})})
+        _, results = await _run(
+            _settings(mail_enabled=True, email_sender_address="noreply@co.com"),
+            _healthy_azure(),
+            credential,
+        )
+        assert results["mail_pictures"].status == "warning"
+        assert "described in words" in results["mail_pictures"].message
 
     async def test_invalid_callback_does_not_abort_other_checks(self):
         report, results = await _run(
@@ -1068,6 +1111,7 @@ class TestMail:
         )
 
         assert results["mail_graph"].status == expected
+        assert results["mail_pictures"].status == "ok"
         assert results["identity_graph"].status == "ok"
 
     async def test_enabled_mail_without_transport_fails(self):

@@ -145,6 +145,7 @@ class FoundryAgents:
         call_tool: Optional[ToolCaller] = None,
         max_tool_rounds: int = 0,
         review: Optional[AnswerReview] = None,
+        corrections: int = 1,
         trace_id: str = "",
     ) -> AgentReply:
         """Run one agent to completion, executing the function tools it asks for.
@@ -156,7 +157,8 @@ class FoundryAgents:
                 failures as text so the model can correct its own arguments.
             max_tool_rounds: Rounds after which the agent has to answer without more tools.
             review: Checks the answer and returns what is wrong with it, or an empty string. The
-                agent gets one chance to correct its answer, with a few more rounds of tools.
+                agent can then correct its answer, with a few more rounds of tools.
+            corrections: How often it may do so.
             trace_id: Correlates every request of one analysis in the logs.
 
         Raises:
@@ -184,10 +186,12 @@ class FoundryAgents:
 
                 calls = [item for item in response.output or [] if item.type == "function_call"]
                 if not calls or call_tool is None:
-                    correction = await review(response.output_text or "") if review else ""
+                    correction = ""
+                    if review and corrections > 0:
+                        correction = await review(response.output_text or "")
                     if not correction:
                         break
-                    review = None
+                    corrections -= 1
                     max_tool_rounds = requests + CORRECTION_ROUNDS
                     history.extend(item.model_dump(exclude_none=True) for item in response.output)
                     history.append({"role": "user", "content": correction})

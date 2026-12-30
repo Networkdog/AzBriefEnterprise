@@ -1,6 +1,6 @@
 ---
 name: foundry-agent-architecture
-description: 'Change the agents and the analysis pipeline of AzBrief. Use when: Prompt Agent, researcher, writer, reviewer, agent definition, agent version, publish agents, Responses API, research tool, answer schema, model deployment, reasoning effort, tokens per minute, agent loop, multi-agent question, simplify or restructure the pipeline.'
+description: 'Change the agents and the analysis pipeline of AzBrief. Use when: Prompt Agent, researcher, writer, illustrator, reviewer, agent definition, agent version, publish agents, Responses API, research tool, answer schema, model deployment, reasoning effort, tokens per minute, agent loop, multi-agent question, simplify or restructure the pipeline.'
 ---
 
 # Agents and pipeline
@@ -14,13 +14,17 @@ changes.
 |---|---|---|
 | `researcher` | once per update, several tool rounds | `ResearchNotes` schema |
 | `writer` | once or twice per update, once per further language | `Draft` schema |
-| `reviewer` | only for commands in an action and for role ratings | JSON described in the request |
+| `illustrator` | one to four times per update, after the article is final | `Illustrations` schema |
+| `reviewer` | to compare pictures with the sources, for commands in an action, for role ratings | JSON described in the request |
 
 The rest is code: collecting documents, counting resources, checking the draft, publishing.
 
 An earlier version ran in a Hosted Agent with five specialists, a planner, and an evaluator. It was slower, harder to
 deploy, and wrote worse articles, because each specialist passed on a summary of its evidence. Add an agent only when a
 step needs judgement that neither code nor an existing role can provide, and show the gain with real articles.
+
+The illustrator is separate from the writer for that reason: twelve scenes need instructions of their own, and unrelated
+rules made the prose worse. It works on the finished article, so a failed picture never costs an article.
 
 ## Change an agent
 
@@ -38,9 +42,19 @@ step needs judgement that neither code nor an existing role can provide, and sho
 3. Tools are read-only. ARM access goes through `ArmClient.get`, which accepts known path forms only.
 4. Say in the description when to use the tool and what its answer does not prove.
 
+## Change the pictures
+
+1. What a scene can say is its model in `src/illustration/models.py`. Docstrings and field descriptions are sent to the
+   agent, so they carry the guidance; `ILLUSTRATOR_INSTRUCTIONS` only says how to choose and how to read a picture back.
+2. When a scene states something untrue, look for the missing field first. Prose in the instructions did not help.
+3. Draw at least ten real updates and read every picture next to its sources: order, number, and connection of the parts
+   are statements too. Include updates you did not tune with.
+
 ## Service behaviour to know
 
 - An agent version holds model, instructions, tools, and format. A request that names an agent cannot override them.
+- A strict schema takes `anyOf` and `const`. It takes no other key beside a `$ref`, so describe a nested object in the
+  docstring of the model that contains it. Fields are written in the order of the schema: put the ones that decide first.
 - `json_object` answers require the word "JSON" in the request, otherwise the service returns 400.
 - The rate limiter estimates the size of a request from its characters. A request above the deployment's tokens per
   minute is rejected with 429 on every attempt. Requests reach about 60,000 tokens; 100,000 per minute is the minimum

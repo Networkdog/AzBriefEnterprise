@@ -12,8 +12,8 @@ Admin, Archive, 로그인 화면의 HTML·CSS·JavaScript와 공용 인증 해�
 | `templates/admin.html`, `assets/admin.*` | Admin 콘솔 |
 | `templates/archive.html` | Archive 공통 틀. 본문은 목록 또는 글 |
 | `templates/archive_list.html`, `assets/archive.js` | 검색과 필터 |
-| `assets/article.js` | 글 화면의 링크 복사와 묶음 안 리소스 검색 |
-| `assets/archive.css` | 목록과 글의 스타일. `az-*` 클래스는 `report_html.py`가 만듦 |
+| `assets/article.js` | 글 화면의 링크 복사와 리소스 검색 |
+| `assets/archive.css` | 목록과 글의 스타일. 색 토큰을 메일과 같게 덮어쓰며, `az-*` 클래스는 `report_html.py`가 만듦 |
 | `assets/base.*`, `assets/icons.html` | 디자인 토큰, 공통 머리글, 로컬 SVG 아이콘 |
 
 ## 지켜야 할 것

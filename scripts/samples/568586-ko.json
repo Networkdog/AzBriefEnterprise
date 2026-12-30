@@ -33,73 +33,64 @@
     "update_id": "568586",
     "update_title": "Retirement: Support for Java 8, 11 and 17 in Azure Functions ends on September 1, 2027",
     "language": "ko",
-    "headline": "Azure Functions의 Java 8·11·17 지원이 2027년 9월 1일 종료됩니다",
-    "summary": "Azure Functions에서 Java 8·11·17을 사용하는 앱은 2027년 9월 1일부터 보안 업데이트와 Microsoft 고객 지원을 받지 못해 지원 버전으로 전환해야 합니다.",
+    "headline": "Azure Functions Java 8·11·17 지원 종료",
+    "summary": "Azure Functions에서 Java 8·11·17 지원이 2027년 9월 1일 종료되며, 해당 앱은 계속 실행되지만 보안 업데이트와 Microsoft 고객 지원을 받지 못합니다.",
     "category": "retirement",
     "importance": "high",
     "impact_level": "high",
     "relevance": "relevant",
     "effective_date": "2027-09-01",
-    "body": "### 앱은 계속 실행되지만 지원은 끊깁니다\n\nJava로 만든 이벤트 처리 앱을 운영한다면 런타임 전환을 정기 점검 일정에 올려야 합니다. Azure Functions는 요청이나 메시지 같은 이벤트가 오면 코드를 실행합니다.\n\n2027년 9월 1일부터 Java 8·11·17 지원이 종료됩니다. 앱은 계속 실행되지만 보안 업데이트와 Microsoft 고객 지원은 중단됩니다. [지원 종료 후에도 앱은 실행되지만 보안 패치와 공식 지원을 받지 못합니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy).\n\n### 호스팅 계획에 맞춰 전환 경로를 정합니다\n\n공지에서는 Java 25로 전환하도록 안내합니다. [Java 25는 2029년 5월까지 정식 지원됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages). 다만 Linux Consumption에서는 Java 21이 마지막 지원 버전이며, Java 21 지원은 2028년 9월까지입니다. 이후 Java 버전이 필요하면 Flex Consumption 이전을 계획해야 합니다.\n\n[[F1]]\n\n프로젝트의 빌드 대상과 라이브러리를 새 버전에 맞춰 점검하고, 코드를 테스트해 배포한 뒤 런타임 설정을 바꿉니다. 설정 경로는 Windows·Linux와 호스팅 계획에 따라 다릅니다. [설정을 바꾸면 앱이 재시작되며, 운영 앱을 바로 바꾸면 통상 30~60초 동안 이용할 수 없습니다](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions).",
+    "body": "Java로 작성한 메시지 처리나 예약 작업이 Azure Functions에서 돌아간다면 Function App의 Java 버전이 대상입니다. Azure Functions는 HTTP 요청이나 메시지 같은 트리거(실행을 시작하는 사건)에 맞춰 코드를 실행합니다.\n\n2027년 9월 1일부터 Java 8·11·17 지원이 [종료됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy). 앱은 계속 실행되지만 보안 업데이트와 Microsoft 고객 지원을 받지 못합니다. 따라서 중단 여부보다 보안 공백과 문제 발생 시 지원 부재가 운영 판단에 직접 영향을 줍니다.\n\n[[F1]]\n\n### 실행은 유지, 보안 지원은 중단\n\n현재 지원 목록에는 Java 21과 Java 25도 있습니다. Java 21은 2028년 9월까지, Java 25는 2029년 5월까지 [지원됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages). 공지에서 권하는 목표 버전은 정식 지원 중인 Java 25입니다.\n\n### Java 25 이전은 코드와 런타임 설정을 함께 변경\n\n프로젝트의 pom.xml은 빌드할 Java 버전을 정하고, Azure 설정은 실행 환경의 버전을 정하므로 두 값을 맞춰야 합니다. 패키지와 바인딩 확장의 호환성을 확인하고 Java 25에서 로컬 테스트를 마친 뒤 코드를 배포합니다. 이어 운영체제와 호스팅 플랜에 맞춰 Azure 포털의 Java Version 또는 Linux의 linuxFxVersion을 바꾸고 앱을 재시작합니다. 재시작 중에는 잠시 요청이 실패할 수 있어 운영 앱은 점검 시간에 적용하고, 이후 상태와 함수 실행을 [확인합니다](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions).",
     "figures": [
       {
         "id": "F1",
-        "kind": "comparison",
-        "title": "Java 8·11·17 지원 종료 전후",
-        "caption": "앱 실행은 유지되지만 보안 업데이트와 Microsoft 지원이 중단됩니다.",
+        "kind": "scene",
+        "title": "2027년 9월 1일 Java 8·11·17 지원 종료",
+        "caption": "앱은 계속 실행되지만 보안 업데이트와 Microsoft 고객 지원은 중단되므로, 종료일 전에 Java 25로 업그레이드해야 합니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
         "source_url": "",
-        "columns": [
-          "기준",
-          "지원 종료 전",
-          "지원 종료 후"
-        ],
-        "rows": [
-          [
-            "앱 실행",
-            "실행",
-            "계속 실행"
-          ],
-          [
-            "보안 업데이트",
-            "제공",
-            "중단"
-          ],
-          [
-            "Microsoft 고객 지원",
-            "제공",
-            "중단"
-          ]
-        ],
+        "columns": [],
+        "rows": [],
         "lanes": [],
         "points": [],
-        "unit": ""
+        "unit": "",
+        "scene": {
+          "kind": "end",
+          "ending": "Java 8·11·17",
+          "end_date": "2027-09-01",
+          "afterwards": "runs_unsupported",
+          "consequence": "보안 업데이트와 고객 지원 없음",
+          "successor": "Java 25",
+          "successor_until": "",
+          "move": "Java 25로 업그레이드",
+          "limit": ""
+        }
       }
     ],
-    "environment": "영향 대상은 Korea Central의 Java Function App 5,971개입니다. Java 8 Windows Consumption 618개, Java 11 Linux Consumption 2,022개, Java 17 Linux Elastic Premium 3,331개로 운영·검증·개발 구독에 분포합니다. 앱은 계속 실행되지만 보안 패치는 끊기므로 팀별로 빌드와 의존성을 시험한 뒤 전환하십시오. Java 11 Linux Consumption은 Java 25 설정에 앞서 Flex Consumption 이전을 계획하십시오.",
+    "environment": "한국 중부에서 Java 8 618개(416개 구독, Windows Dynamic), Java 11 2,022개(678개 구독, Linux Dynamic), Java 17 3,331개(713개 구독, Linux ElasticPremium)가 대상이며 운영·검증·개발 구독에 나뉩니다. 앱 코드와 라이브러리의 Java 25 호환성은 확인되지 않았으므로 개발·검증 앱에서 빌드와 기능을 먼저 시험한 뒤 운영으로 옮기십시오.",
     "impact_groups": [
       {
         "id": "G1",
-        "label": "Java 8: 2027년 9월 1일 지원 종료 — 업그레이드 필요",
-        "kql": "Resources | where type =~ 'microsoft.web/sites' | where tostring(kind) has 'functionapp' | extend siteId=tolower(id), os=iff(tostring(kind) has 'linux','Linux','Windows'), plan=tostring(properties.sku), linuxFx=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, java=tostring(properties.JavaVersion)) on siteId | extend javaRuntime=case(linuxFx has 'Java|8','Java 8',linuxFx has 'Java|11','Java 11',linuxFx has 'Java|17','Java 17',java == '1.8','Java 8',java == '11','Java 11',java == '17','Java 17','Other/unknown') | where javaRuntime in ('Java 8','Java 11','Java 17') | project id, name, type, resourceGroup, subscriptionId, location, os, plan, runtime=javaRuntime, linuxFx, java\n| where tostring(runtime) in~ ('Java 8')"
+        "label": "Java 8: 2027년 9월 1일까지 Java 25로 업그레이드 검토 필요",
+        "kql": "AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | join kind=inner (Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' and not(tostring(kind) has 'linux') | project siteId=tolower(id),appName=name,resourceGroup,subscriptionId,location,planTier=tostring(properties.sku)) on siteId | extend runtime=tostring(properties.JavaVersion) | where runtime in ('1.8','8','11','17') | project id=siteId,name=appName,type='microsoft.web/sites',resourceGroup,subscriptionId,location,planTier,runtime"
       },
       {
         "id": "G2",
-        "label": "Java 11: 2027년 9월 1일 지원 종료 — 업그레이드 및 Linux Consumption 계획 확인 필요",
-        "kql": "Resources | where type =~ 'microsoft.web/sites' | where tostring(kind) has 'functionapp' | extend siteId=tolower(id), os=iff(tostring(kind) has 'linux','Linux','Windows'), plan=tostring(properties.sku), linuxFx=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, java=tostring(properties.JavaVersion)) on siteId | extend javaRuntime=case(linuxFx has 'Java|8','Java 8',linuxFx has 'Java|11','Java 11',linuxFx has 'Java|17','Java 17',java == '1.8','Java 8',java == '11','Java 11',java == '17','Java 17','Other/unknown') | where javaRuntime in ('Java 8','Java 11','Java 17') | project id, name, type, resourceGroup, subscriptionId, location, os, plan, runtime=javaRuntime, linuxFx, java\n| where tostring(runtime) in~ ('Java 11')"
+        "label": "Java 11: 2027년 9월 1일까지 Java 25로 업그레이드 검토 필요",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' and tostring(kind) has 'linux' | extend runtime=tostring(properties.siteConfig.linuxFxVersion) | where runtime in ('Java|11','Java|17') | project id,name,type,resourceGroup,subscriptionId,location,planTier=tostring(properties.sku),runtime\n| where tostring(runtime) in~ ('Java|11')"
       },
       {
         "id": "G3",
-        "label": "Java 17: 2027년 9월 1일 지원 종료 — 업그레이드 필요",
-        "kql": "Resources | where type =~ 'microsoft.web/sites' | where tostring(kind) has 'functionapp' | extend siteId=tolower(id), os=iff(tostring(kind) has 'linux','Linux','Windows'), plan=tostring(properties.sku), linuxFx=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, java=tostring(properties.JavaVersion)) on siteId | extend javaRuntime=case(linuxFx has 'Java|8','Java 8',linuxFx has 'Java|11','Java 11',linuxFx has 'Java|17','Java 17',java == '1.8','Java 8',java == '11','Java 11',java == '17','Java 17','Other/unknown') | where javaRuntime in ('Java 8','Java 11','Java 17') | project id, name, type, resourceGroup, subscriptionId, location, os, plan, runtime=javaRuntime, linuxFx, java\n| where tostring(runtime) in~ ('Java 17')"
+        "label": "Java 17: 2027년 9월 1일까지 Java 25로 업그레이드 검토 필요",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' and tostring(kind) has 'linux' | extend runtime=tostring(properties.siteConfig.linuxFxVersion) | where runtime in ('Java|11','Java|17') | project id,name,type,resourceGroup,subscriptionId,location,planTier=tostring(properties.sku),runtime\n| where tostring(runtime) in~ ('Java|17')"
       }
     ],
     "actions": [
       {
-        "task": "영향 Function App을 지원되는 Java 버전으로 전환합니다.",
-        "why": "Java 8·11·17은 2027년 9월 1일 지원이 종료되고 보안 업데이트와 Microsoft 고객 지원이 중단됩니다.",
+        "task": "Java 8·11·17 Function App을 Java 25로 이전",
+        "why": "지원 종료 후 보안 업데이트와 Microsoft 고객 지원을 받지 못합니다.",
         "deadline": "2027-09-01",
         "targets": [
           "G1",
@@ -107,14 +98,13 @@
           "G3"
         ],
         "steps": [
-          "앱의 빌드 대상과 패키지 의존성이 목표 Java 버전과 호환되는지 확인합니다.",
-          "코드를 목표 Java 버전에서 테스트하고 수정 사항을 배포합니다.",
-          "Java 11 Linux Consumption 앱은 Java 21이 마지막 지원 버전임을 반영해 Flex Consumption 이전 여부를 정합니다.",
-          "운영 앱의 런타임 설정을 바꾸고 재시작 후 앱 상태와 함수 동작을 확인합니다."
+          "프로젝트의 pom.xml에서 목표 Java 버전을 확인하고 패키지와 바인딩 확장이 Java 25와 호환되는지 점검합니다.",
+          "Java 25 환경에서 로컬 빌드와 실행을 검증한 뒤 업데이트한 코드를 배포합니다.",
+          "운영체제와 호스팅 플랜에 맞춰 Java Version 또는 linuxFxVersion을 Java 25로 바꾸고 재시작 뒤 앱 상태와 함수 실행을 확인합니다."
         ],
         "command": "",
-        "caution": "설정 변경으로 앱이 재시작됩니다. 운영 앱을 직접 바꾸면 진행 중인 요청이 종료되고 새 요청이 실패할 수 있습니다.",
-        "rollback": "이전 Java 런타임 설정으로 되돌리고 이전 코드 버전을 다시 배포한 뒤 앱을 확인합니다.",
+        "caution": "재시작 중 앱을 잠시 사용할 수 없고 진행 중인 요청이 실패할 수 있습니다.",
+        "rollback": "이전 Java 버전으로 설정을 되돌리고 이전 코드 버전을 다시 배포합니다.",
         "reference_url": "https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions",
         "command_withheld": false
       }
@@ -124,22 +114,17 @@
       {
         "title": "Update language stack versions in Azure Functions",
         "url": "https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions",
-        "note": "Java 런타임 설정 변경, 테스트 및 롤백 절차"
+        "note": "언어 버전 변경, 테스트 및 되돌리기 절차"
       },
       {
         "title": "Azure Functions language stack support policy",
         "url": "https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy",
-        "note": "지원 종료 후 앱 실행과 지원 정책"
+        "note": "Functions 언어 버전 지원 종료 정책"
       },
       {
         "title": "Supported languages in Azure Functions",
         "url": "https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages",
-        "note": "Java 버전별 지원 현황과 Linux Consumption 제약"
-      },
-      {
-        "title": "Azure Functions Java developer guide",
-        "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-java",
-        "note": "Java 프로젝트의 빌드 버전과 구성"
+        "note": "Java 지원 버전과 지원 종료 시점"
       }
     ],
     "trace_id": ""

@@ -29,52 +29,57 @@
     "update_id": "583641",
     "update_title": "[Launched] Generally Available: Service Tags for Inbound Access Rules in network security perimeter",
     "language": "ko",
-    "headline": "Network Security Perimeter 인바운드 규칙이 Service Tag를 지원합니다",
-    "summary": "Network Security Perimeter에서 Azure 서비스의 IP 대역을 자동 갱신하는 Service Tag를 인바운드 접근 규칙의 소스로 정식 지원합니다.",
+    "headline": "Network Security Perimeter 인바운드 규칙에 Service Tag 지원",
+    "summary": "Network Security Perimeter의 인바운드 규칙에서 지원되는 Service Tag를 쓸 수 있어, 해당 PaaS 리소스 운영자는 동적 IP 허용 목록을 직접 갱신하지 않아도 됩니다.",
     "category": "feature_change",
-    "importance": "medium",
+    "importance": "low",
     "impact_level": "low",
     "relevance": "not_relevant",
     "effective_date": "2026-12",
-    "body": "Azure 서비스가 PaaS 리소스에 접근하도록 허용할 때, IP 대역 변경은 허용 목록 수정으로 이어졌습니다. Network Security Perimeter는 [가상 네트워크 밖 PaaS의 공용 접근을 규칙으로 제어합니다](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts).\n\n### 인바운드 규칙에서 IP 목록 대신 태그를 선택합니다\n2026년 12월부터 인바운드 규칙의 소스로 Service Tag를 정식 지원합니다. Service Tag는 Azure 서비스 IP 접두사 묶음이며, [Microsoft가 주소 변경을 자동 반영합니다](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview). 예전에는 CIDR(IP 대역 표기)이나 개별 IP를 규칙에 넣었습니다. 이제 태그 이름으로 허용 대상을 지정하며, [기존 CIDR 규칙도 계속 사용할 수 있습니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).\n\n[[F1]]\n\n### 지원 서비스와 신뢰 범위를 확인합니다\nKey Vault, Azure Monitor, Azure AI Search가 대상입니다. Event Hubs와 Azure Service Bus도 지원됩니다. Azure Storage에는 이 규칙을 적용하지 마십시오. Service Tag에는 [여러 Microsoft 소유 인스턴스의 트래픽이 포함될 수 있습니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). 따라서 IP 한 개를 지정할 때보다 신뢰 범위가 넓어집니다. 필요한 태그만 고르고, 지역 태그가 있으면 우선 선택하십시오.\n\nTransition mode(기존 접근을 관찰하는 모드)에서 연결과 로그를 확인하십시오. 검증 뒤 Enforced mode(허용 규칙으로 접근을 제한하는 모드)로 전환하십시오.",
+    "body": "### IP 목록 대신 Service Tag로 인바운드 규칙 구성\n\n공개 엔드포인트를 쓰는 PaaS는 Network Security Perimeter로 외부 접근을 통제합니다. 허용할 Azure 서비스의 IP가 바뀌면 인바운드 규칙도 갱신해야 했습니다. 이제 규칙의 원본으로 Service Tag를 지정해 IP 대역을 직접 적지 않습니다.\n\nService Tag는 Azure 서비스의 IP 주소 범위를 묶은 이름입니다. Microsoft가 주소 변화를 태그에 반영하므로, 허용 목록을 직접 추적하지 않아도 됩니다. 태그에 포함되는 IP 접두사는 [Microsoft가 자동 갱신합니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).\n\n### 지원 PaaS와 태그 범위에 맞춰 적용\n\n기능은 Network Security Perimeter에 연결된 Key Vault, Azure Monitor, Azure AI Search에 적용됩니다. Event Hubs와 Service Bus도 지원합니다. 인바운드 규칙에서 고를 수 있는 것은 [지원되는 정식 출시 태그뿐입니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). Azure Storage는 perimeter에 연결돼도 인바운드 Service Tag 규칙을 지원하지 않습니다. Storage 접근 제어에는 이 방식을 사용하지 마십시오.\n\n[[F1]]\n\nService Tag가 여러 Microsoft 소유 인스턴스의 트래픽을 포함할 수 있습니다. 관련 없는 테넌트나 신뢰하지 않는 코드까지 범위에 들 수 있으므로, [요구에 맞는 가장 좁은 태그를 선택하십시오](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag). Enforced mode로 바꾸기 전 Transition mode에서 연결을 검증하고, 접근 로그를 확인하는 편이 좋습니다.",
     "figures": [
       {
         "id": "F1",
-        "kind": "comparison",
-        "title": "인바운드 규칙에서 IP와 Service Tag 비교",
-        "caption": "주소 갱신 부담은 줄지만, 허용 범위는 서비스 단위로 넓어집니다.",
+        "kind": "scene",
+        "title": "인바운드 규칙에 Service Tag 지원",
+        "caption": "태그가 여러 Microsoft 소유 인스턴스의 트래픽을 포함할 수 있으므로, 요구에 맞는 가장 좁은 태그를 선택해야 합니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
         "source_url": "",
-        "columns": [
-          "기준",
-          "IP/CIDR 규칙",
-          "Service Tag 규칙"
-        ],
-        "rows": [
-          [
-            "규칙에 지정",
-            "주소 또는 대역",
-            "태그 이름"
-          ],
-          [
-            "주소 변경 반영",
-            "운영자가 갱신",
-            "Microsoft가 자동 갱신"
-          ],
-          [
-            "기존 규칙",
-            "계속 사용 가능",
-            "추가 선택지"
-          ]
-        ],
+        "columns": [],
+        "rows": [],
         "lanes": [],
         "points": [],
-        "unit": ""
+        "unit": "",
+        "scene": {
+          "kind": "fit",
+          "platform": "인바운드 규칙",
+          "parts": [
+            {
+              "name": "기존 규칙",
+              "note": "계속 사용 가능",
+              "object": "checklist",
+              "state": "existing"
+            },
+            {
+              "name": "Service Tag",
+              "note": "IP 접두사 자동 갱신",
+              "object": "checklist",
+              "state": "new"
+            },
+            {
+              "name": "Storage 태그",
+              "note": "인바운드 규칙 미지원",
+              "object": "checklist",
+              "state": "limited"
+            }
+          ],
+          "limit": "지원되는 GA 태그만 선택"
+        }
       }
     ],
-    "environment": "720개 구독에서 Network Security Perimeter 리소스가 확인되지 않아 현재 적용할 워크로드는 없습니다. Storage나 Key Vault가 있어도 perimeter에 연결하지 않았다면 이 인바운드 규칙 변경의 영향은 없습니다. 향후 perimeter를 도입할 때는 지원 서비스와 태그의 허용 범위를 따져 적용하십시오.",
+    "environment": "현재 720개 구독에서 Network Security Perimeter가 확인되지 않아, 이 기능을 적용할 기존 프로필이나 연결 리소스는 없습니다. 기존 워크로드의 접근이나 운영도 바뀌지 않습니다. 이후 플랫폼 조직이 perimeter를 도입하면 Key Vault나 Azure Monitor 등 지원 PaaS의 인바운드 규칙부터 검토하면 됩니다.",
     "impact_groups": [],
     "actions": [],
     "open_questions": [],
@@ -82,17 +87,12 @@
       {
         "title": "Configure service tag access in Azure Network Security Perimeter",
         "url": "https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag",
-        "note": "인바운드 Service Tag 규칙의 설정, 지원 범위와 주의사항"
+        "note": "Service Tag 인바운드 규칙 구성과 적용 제한"
       },
       {
         "title": "What is a network security perimeter?",
         "url": "https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts",
-        "note": "Network Security Perimeter의 PaaS 접근 제어와 모드"
-      },
-      {
-        "title": "Azure service tags overview for virtual network security",
-        "url": "https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview",
-        "note": "Service Tag의 IP 접두사 관리 방식"
+        "note": "Network Security Perimeter의 동작과 지원 리소스"
       }
     ],
     "trace_id": ""

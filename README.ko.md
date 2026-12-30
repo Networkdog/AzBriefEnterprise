@@ -14,7 +14,7 @@
 </div>
 
 AzBrief는 Azure Updates 피드를 읽고 공지마다 짧은 해설서를 씁니다. 무엇이 바뀌었는지, 그 서비스가 무슨
-일을 하는지, **우리** Azure 리소스에는 어떤 의미가 있는지, 해야 할 일이 있다면 무엇인지 설명합니다.
+일을 하는지, **우리** Azure 리소스에는 어떤 의미가 있는지, 할 일이 있다면 무엇인지 설명합니다.
 해설서는 검색할 수 있는 Archive에 쌓이고 메일 다이제스트로도 전달됩니다.
 
 > Automation Runbook 에디션은 [Networkdog/AzBrief](https://github.com/Networkdog/AzBrief)에 있습니다.
@@ -46,10 +46,12 @@ Cloud Solution Architect가 동료에게 설명하듯 공지를 다시 씁니다
 | 구성 | 내용 |
 |---|---|
 | **해설** | 1~2분이면 읽는 기술 블로그 형식의 글입니다. 서비스가 하는 일, 지금까지의 방식, 달라진 점, 사용 여부를 가르는 조건을 설명합니다. 그 서비스를 써 본 적이 없어도 읽을 수 있습니다 |
-| **도식** | 문서에 알맞은 공식 그림이나 스크린샷이 있으면 그것을 쓰고, 없으면 전후 흐름, 비교표, 타임라인, 막대 차트를 그립니다 |
-| **우리 환경** | 관련 워크로드가 지금 어떻게 구성되어 있고 무엇이 달라지는지 설명합니다. 리소스는 `구독 / 리소스 이름`으로 표시하고 영향의 종류별로 묶습니다 |
-| **해야 할 일** | 동작이 멈추거나 지원이 끝나거나 보안이 약해지거나 기한이 있을 때만 씁니다. 단계, 기한, 주의 사항, 되돌리는 방법을 담습니다. 대부분의 업데이트에는 없습니다 |
-| **출처** | 해설의 근거가 된 공식 문서입니다 |
+| **그림** | 말로 설명하기 어려운 것을 한 장에서 세 장까지 그립니다. 트래픽이 이제 어디로 가는지, 어떤 버전이 언제까지 지원되는지, 장애가 나면 무엇이 대신하는지 보여 주고, 사용 여부를 가르는 조건 하나를 함께 적습니다. 도움이 되면 비교표나 공식 구성도를 곁들입니다 |
+| **우리 환경** | 관련 워크로드가 지금 어떻게 구성되어 있고 무엇이 달라지는지 설명합니다. 리소스는 영향의 종류별로 묶고 구독별로 보여 줍니다. 담당 팀이 구독 이름으로 자기 워크로드를 알아보기 때문입니다 |
+| **할 일** | 동작이 멈추거나 지원이 끝나거나 보안이 약해지거나 기한이 있을 때만 씁니다. 기한, 대상, 단계, 주의 사항, 되돌리는 방법을 담습니다. 대부분의 업데이트에는 없습니다 |
+| **참고 문서** | 해설의 근거가 된 공식 문서입니다 |
+
+글, 섹션, 그림, 할 일의 제목은 문장이 아니라 명사로 끝나는 개조식입니다. 예: *Java 8·11·17 지원 종료*.
 
 ## 동작 방식
 
@@ -62,41 +64,47 @@ App Service (Linux, 사이트 하나, 관리 ID 하나)
     1 수집    코드           공지, 링크된 문서, 그 문서 안의 링크
     2 조사    에이전트       읽을 문서를 고르고(링크 2단계, Learn 검색 포함)
                              영향받는 리소스의 구성을 조회
-    3 작성    에이전트       문서 전문을 근거로 글, 도식, 해야 할 일을 작성
+    3 작성    에이전트       문서 전문을 근거로 글과 할 일을 작성
     4 검사    코드           링크, 날짜, 숫자, 리소스 이름, 분량; 필요하면 한 번 다시 작성
-    5 발행    코드           Archive 저장 후 메일 발송, 그다음 체크포인트
+    5 그림    에이전트       그림이 필요한 개념마다 장면의 내용을 채움; 그리기는 코드가 하고,
+                             코드와 reviewer가 그림을 출처와 대조
+    6 발행    코드           Archive 저장 후 메일 발송, 그다음 체크포인트
 
-Microsoft Foundry            Prompt Agent 3개: researcher, writer, reviewer
+Microsoft Foundry            Prompt Agent 4개: researcher, writer, illustrator, reviewer
 Azure Resource Graph / ARM   앱의 관리 ID로 읽기만 수행
 Blob 컨테이너 azbrief        entries/ (해설서)  state/ (체크포인트, Admin 설정)
 ```
 
-- **분석은 App Service 안에서 돕니다.** Foundry에는 Prompt Agent 3개만 둡니다. 별도 런타임이나 에이전트
+- **분석은 App Service 안에서 돕니다.** Foundry에는 Prompt Agent 4개만 둡니다. 별도 런타임이나 에이전트
   프레임워크가 없고, 에이전트를 따로 배포하는 단계도 없습니다.
 - **앱이 자기 에이전트를 직접 게시합니다.** 모델, 지침, 도구, 응답 스키마는 Foundry의 에이전트 버전에
   들어 있습니다. 각 역할을 처음 부를 때 실행 중인 앱 버전의 정의가 프로젝트에 없으면 새로 게시하고, 항상 그
   버전을 지정해 호출합니다. Foundry 포털에서 고친 내용은 덮어쓰므로
   [`instructions.py`](src/agent/instructions.py)를 수정하십시오.
 - **요청은 상태를 남기지 않습니다**(`store=false`). 환경 정보가 담긴 대화가 Foundry 프로젝트에 쌓이지 않습니다.
-- **reviewer**는 두 가지 일만 합니다. 해야 할 일에 명령이 있으면 문서로 확인되는지 검증하고, 확인되지 않으면
-  명령을 싣지 않습니다. 구독자의 역할에 업데이트가 얼마나 중요한지도 평가합니다.
+- **그림은 생성하지 않고 그립니다.** illustrator는 *지원이 끝난다*, *트래픽이 어떤 길로 간다* 같은 장면 열두 개
+  가운데 하나를 고르고 이름, 숫자, 날짜를 채웁니다. 그리기는 프로그램이 맡아
+  ([`src/illustration`](src/illustration/README.md)) Archive에는 SVG로, 메일에는 PNG로 넣습니다. 그래서 그림 속 글자도
+  본문과 똑같이 검사하고, 철자가 깨지지 않습니다.
+- **reviewer**는 코드로 판단할 수 없는 것만 봅니다. 그림 전체가 말하는 내용이 출처와 같은지, 할 일의 명령이
+  문서로 확인되는지(확인되지 않으면 싣지 않습니다), 업데이트가 구독자의 직무에 얼마나 중요한지 평가합니다.
 - **검사는 또 다른 모델의 의견이 아니라 코드입니다.** 영향받는 리소스 묶음이 비었거나 일부만 담고 있으면 조사
   결과를 한 번 돌려보냅니다. 출처에 없는 숫자, 날짜, 링크, 리소스 이름이 있으면 초안을 한 번 돌려보내고, 그래도
   근거가 없으면 제거합니다.
 
-업데이트 하나에 보통 1~2분, 입력 토큰 3만~20만 개를 쓰며 그중 상당 부분은 캐시됩니다.
+업데이트 하나에 보통 1분 30초~3분, 입력 토큰 5만~20만 개를 쓰며 그중 절반가량은 캐시됩니다.
 
 ## 대규모 환경
 
 구독 수백 개와 리소스 10만 개 이상을 전제로 설계했습니다.
 
 - 개수는 `summarize` 쿼리로 세므로 해당 리소스가 아무리 많아도 정확합니다.
-- 영향받는 리소스는 `Java 11: 2027년 9월 1일 지원 종료`처럼 **리소스에 생기는 일**을 기준으로 묶습니다.
-  12개까지는 모두 나열합니다. 더 많으면 리소스가 많은 구독과 예시를 두 개씩 보여 주고, 구독 이름에
-  `prd`·`stg`·`dev`가 있으면 환경별 개수도 표시합니다.
-- 리소스 이름에는 항상 구독을 함께 씁니다. 워크로드를 구독별로 나누는 조직에서는 담당자가 구독 이름으로 자기
-  리소스를 알아보기 때문입니다.
-- Archive의 해설서 화면에서는 구독이나 이름으로 리소스를 찾고, 목록을 CSV로 내려받고, 같은 쿼리를
+- 영향받는 리소스는 `Java 11: 2027년 9월 1일 지원 종료`처럼 **리소스에 생기는 일**을 기준으로 묶고, 묶음마다 정확한
+  개수를 표시합니다. 구독 이름에 `prd`·`stg`·`dev`가 있으면 환경별 개수도 표시합니다.
+- 그 아래에는 모든 묶음을 합친 **구독(워크로드)별 목록 하나**를 둡니다. 구독 이름, 묶음별 개수, 합계를 한 줄에 적어 담당
+  팀이 자기 구독을 한 번만 찾으면 됩니다. 운영 구독을 먼저, 그다음 리소스가 많은 순서로 보여 줍니다. 12개까지의 묶음은
+  리소스를 모두 구독 아래에 나열합니다.
+- Archive의 해설서 화면에서는 모든 묶음의 리소스를 구독이나 이름으로 한 번에 찾고, 목록을 CSV로 내려받고, 같은 쿼리를
   Resource Graph Explorer에서 열 수 있습니다. 해설서에는 묶음마다 최대 5,000개를 저장하며, 이보다 많으면
   화면에 표시합니다.
 - 동시에 분석하더라도 Resource Graph의 호출 한도(5초에 15회)를 넘지 않습니다.
@@ -231,11 +239,34 @@ Archive에 저장한 뒤 게시 주차와 수신자별로 다이제스트를 하
 - `RUN_TIME_BUDGET_S`(11시간)를 넘기면 플랫폼이 프로세스를 중단하기 전에 나머지를 다음 실행으로 미룹니다.
 
 **메일.** `MAIL_ENABLED=true`면 관리 ID로 Microsoft Graph에서 보냅니다. `MAIL_LOGIC_APP_URL`이 있으면 공용
-Logic App을 거칩니다. Office 365 Outlook 방식을 포함한 릴레이는 [logicapp/README.md](logicapp/README.md)를
+Logic App을 거칩니다. Office 365 Outlook 방식을 포함한 릴레이는 [infra/logicapp/README.md](infra/logicapp/README.md)를
 보십시오. 메일을 끄면 다이제스트를 로그로만 남깁니다.
+GitHub Actions는 코드만 배포합니다. 공용 릴레이를 쓰려면 앱 전용 Key Vault에 콜백 URL을 저장하고
+`mailLogicAppSecretName`에 비밀 이름을 지정하세요. 트리거 접근과 발신 계정 연결은 따로 확인합니다.
 
-**다이제스트.** 업데이트를 *조치가 필요한 업데이트*, *우리 환경과 관련된 업데이트*, *그 밖의 소식*으로 나눕니다. 중요한 해설서는 최대
-12개까지 전문을 싣고, 해야 할 일이 있는 해설서는 모두 싣습니다. 나머지는 Archive로 연결합니다.
+**메일 속 그림**은 메일에 첨부해 함께 보냅니다. Outlook과 Gmail은 SVG를 표시하지 않고, 외부에서 불러와야 하는
+그림도 막기 때문입니다. 이전 버전의 릴레이 워크플로는 첨부를 버립니다. 앱은 릴레이가 그림을 전달하는지 먼저 물어보고,
+[infra/logicapp](infra/logicapp/README.md)의 워크플로를 다시 배포할 때까지 그림 내용을 글로 대신합니다. 진단의
+**Mail** 항목에서 확인할 수 있습니다. 사서함 하나는 5분에 150MB까지만 보낼 수 있습니다. 그림이 많은 다이제스트를 100명에게
+보내면 10분가량 걸릴 수 있으며, 앱은 Microsoft Graph가 요청한 시간만큼 기다렸다가 이어서 보냅니다.
+
+**다이제스트.** 첫 화면은 신문 1면처럼 배치합니다. 제호 아래 한 줄에 업데이트 수, 조치가 필요한 건수, 첫 기한을 적습니다. 가장
+중요한 업데이트가 머리기사이고, 조치가 필요한 나머지를 이어서 크게, 그 밖의 소식을 여러 단으로 싣습니다. 소식마다 해당 리소스
+수를 표시합니다. 구독자의 직무와 거리가 먼 업데이트는 빼지 않고 첫 화면 끝에 한 줄로 접어 둡니다. 누군가 조치해야 하는
+글이면 그 줄에 표시합니다.
+
+제목을 누르면 같은 메일의 아래쪽에 있는 해설로 이동합니다. 해설마다 번호를 적은 머리띠로 시작하며, 조치가 필요하면 머리띠가
+빨간색입니다. 끝에는 어느 해설이 끝났는지 적고 첫 화면으로 돌아가는 링크를 둡니다. 접어 둔 업데이트의 해설은 맨 뒤에 옵니다.
+메일 한 통에 해설을 30편까지 싣고, 그보다 많으면 할 일이 있는 해설만 더 싣습니다. 나머지는 Archive로 연결합니다. 배치는 메일을
+읽는 창의 폭을 따라 휴대폰의 1단부터 최대 828픽셀의 3단까지 바뀝니다. Gmail은 메일이 약 102KB를 넘으면 뒷부분을 자릅니다.
+해설 네 편쯤 뒤가 여기에 해당하며, 전체 메일을 열면 나머지가 보이고 제목 링크도 동작합니다.
+
+새 Outlook처럼 지원하는 앱에서는 접어 둔 업데이트의 요약과 나머지 구독을 제자리에서 펼칠 수 있습니다. 영향도 같은 평가에
+마우스를 올리면 뜻을 보여 주고, 앞쪽 그림은 몇 초 동안 움직입니다. 모두 덤이므로 기존 Outlook에서는 이런 기능 없이 같은 메일이
+보이며, 빠지는 내용은 없습니다.
+
+메일과 Archive는 디자인이 같습니다. 흰 바탕에 먹색 글자를 쓰고, 급한 것과 링크만 짙은 빨강으로 표시합니다. 글꼴은 Noto Sans KR과
+Apple SD Gothic Neo만 씁니다(일본어는 Noto Sans JP). 둘 다 없는 Windows에서만 맑은 고딕으로 보입니다.
 
 **로그.** JSON 로그가 App Service 로그 스트림에 남습니다. `OTEL_ENABLED=true`면 Application Insights로도 보냅니다.
 분석 하나에서 나온 이벤트는 모두 `trace_id`가 같습니다. `analysis_complete`에는 소요 시간, 토큰, 문서와 쿼리 수가
@@ -257,10 +288,10 @@ Logic App을 거칩니다. Office 365 Outlook 방식을 포함한 릴레이는 [
 | 구분 | 확인 내용 |
 |---|---|
 | 관리 ID | 서비스별 토큰 발급 |
-| Microsoft Foundry | 에이전트 3개가 이 버전과 같은지 확인하고(없거나 다르면 게시), 짧은 모델 응답을 받아 봅니다 |
+| Microsoft Foundry | 에이전트 4개가 이 버전과 같은지 확인하고(없거나 다르면 게시), 짧은 모델 응답을 받아 봅니다 |
 | Azure 환경 | 읽을 수 있는 구독 수와 보이는 리소스 수 |
 | Storage, Key Vault | 읽기, 쓰기, 목록 권한과 참조하는 모든 비밀 |
-| 메일, 네트워크 | Logic App 트리거 또는 `Mail.Send`, Azure Updates 피드와 앱이 여는 모든 공개 사이트 |
+| 메일, 네트워크 | Logic App 트리거 또는 `Mail.Send`, 그림을 그리고 전달할 수 있는지, Azure Updates 피드와 앱이 여는 모든 공개 사이트 |
 
 **Configuration status**가 정상이면 설정값이 있다는 뜻일 뿐입니다. 실제로 동작하는지는 진단으로 확인하고, 실행이 실패한
 이유는 **Manual runs → View → Issues**에서 확인하십시오.
@@ -287,9 +318,9 @@ Archive에는 모두가 함께 보는 해설서만 저장합니다. 구독자별
 | 항목 | 효과 |
 |---|---|
 | `language` | 언어마다 한 번씩 번역합니다. `ko`, `en`, `ja`에는 전용 글쓰기 규칙이 있습니다 |
-| `role`, `focus_services` | 이 담당자에게 업데이트가 얼마나 중요한지 평가하고, 이유를 한 문장으로 덧붙입니다 |
+| `role`, `focus_services` | 이 직무에 업데이트가 얼마나 중요한지 평가합니다. 중요한 글은 이유 한 문장과 함께 맨 앞에 싣습니다. 직무와 거리가 먼 글은 빼지 않고 첫 화면에 제목만 남기며, 해설은 맨 뒤에 싣습니다 |
 | `management_groups`, `subscriptions`, `resource_groups` | 범위 밖의 리소스를 빼고 개수를 다시 셉니다. 공용 Archive 링크는 넣지 않습니다 |
-| `alert_level` | `all`, `important_and_above`, `critical_only`(해야 할 일이 있거나 영향이 큰 업데이트) |
+| `alert_level` | `all`, `important_and_above`, `critical_only`(할 일이 있거나 영향이 큰 업데이트) |
 
 **언어 추가:** [`src/i18n/__init__.py`](src/i18n/__init__.py)에 등록합니다. `src/i18n/labels/<code>.py`의 화면 문구와
 `src/agent/instructions.py`의 글쓰기 규칙은 선택 사항입니다. 없는 문구는 `fallback`에 지정한 언어로 표시하며 기본값은
@@ -357,7 +388,7 @@ Archive에 저장한 뒤 응답합니다.
  "email_sent": false, "archive_id": "...", "archive_url": "..."}
 ```
 
-분석은 보통 1~2분 걸립니다. App Service는 230초가 지나면 요청을 끊지만 분석은 계속되고, 해설서는 Archive에 남습니다.
+분석은 보통 1분 30초~3분 걸립니다. App Service는 230초가 지나면 요청을 끊지만 분석은 계속되고, 해설서는 Archive에 남습니다.
 `GET /health`는 프로세스가 준비되었는지 알려 줍니다. `/api/admin/*`와 `/api/archive/*`는 화면에서 쓰는 API이고 로그인
 세션이 필요합니다.
 
@@ -372,18 +403,19 @@ node tests/browser/check_layout.mjs                     # 다섯 가지 폭의 �
 az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azuredeploy.json
 ```
 
-`--judge`는 reviewer 에이전트로 정확성, 처음 읽는 사람의 이해도, 환경에 대한 통찰, 도식, 간결함, 해야 할 일을 채점합니다.
+`--judge`는 reviewer 에이전트로 정확성, 처음 읽는 사람의 이해도, 환경에 대한 통찰, 그림, 간결함, 할 일을 채점합니다.
 점수는 참고용이므로 글도 직접 읽으십시오.
 
 | 디렉터리 | 내용 |
 |---|---|
-| [`src/agent`](src/agent/README.md) | 파이프라인: 문서, 조사, 작성, 검사, 에이전트, 지침 |
+| [`src/agent`](src/agent/README.md) | 파이프라인: 문서, 조사, 작성, 검사, 그림, 에이전트, 지침 |
+| [`src/illustration`](src/illustration/README.md) | 장면: 그림이 말하는 내용, 그리는 코드, PNG 변환 |
 | [`src/services`](src/services/README.md), [`src/rss`](src/rss/README.md) | Resource Graph, ARM, 비용, Microsoft Learn, Blob 저장소, 피드 |
 | `src/orchestrator.py`, `src/delivery.py`, `src/scheduler.py` | 실행, 수신자별 판, WebJob 진입점 |
 | `src/report_html.py`, [`src/email`](src/email/README.md) | 웹과 메일의 해설서 화면, 다이제스트, 전송 |
 | [`src/archive`](src/archive/README.md), [`src/admin`](src/admin/README.md), [`src/ui`](src/ui/README.md) | 화면과 API |
 | [`src/i18n`](src/i18n/README.md) | 언어와 화면 문구 |
-| [`infra`](infra/README.md), [`appservice`](appservice/), [`logicapp`](logicapp/README.md) | Bicep, 배포 키트, 시작 스크립트와 WebJob, 메일 릴레이 |
+| [`infra`](infra/README.md), [`infra/appservice`](infra/appservice/README.md), [`infra/logicapp`](infra/logicapp/README.md) | Bicep, 배포 키트, 시작 스크립트와 WebJob, 메일 릴레이 |
 | [`scripts`](scripts/README.md), [`tests`](tests/README.md) | 도구와 테스트 |
 
 기여 규칙은 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)에 있습니다.
@@ -419,6 +451,7 @@ az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azu
 | 로그인이나 `/api/analyze`가 503이고 Key Vault 참조를 읽지 못했다고 나옵니다 | **Key Vault Secrets User**가 없거나, 역할을 할당한 뒤 참조를 새로 고치지 않았습니다. 다시 시작하는 것만으로는 다시 읽지 않습니다: `az rest --method post --url "https://management.azure.com/<웹 앱 리소스 ID>/config/configreferences/appsettings/refresh?api-version=2023-12-01"` |
 | 다이제스트가 시작되지 않습니다 | Always On이 꺼져 있거나, WebJob이 멈췄거나, `WEBSITE_SKIP_RUNNING_KUDUAGENT`가 `false`가 아닙니다 |
 | 메일이 로그에만 남습니다 | `MAIL_ENABLED`가 `false`이거나 보내는 사서함 또는 수신자가 없습니다 |
+| 메일에 그림 대신 글이 나옵니다 | 릴레이 워크플로가 앱보다 오래되었거나 패키지에 그림 변환기가 없습니다. 진단의 **Pictures in mail**에서 어느 쪽인지 확인합니다 |
 | 같은 업데이트를 두 번 처리합니다 | 체크포인트가 움직이기 전에 실행이 멈췄습니다. 업데이트를 건너뛰지 않으려는 동작입니다 |
 
 ## 라이선스

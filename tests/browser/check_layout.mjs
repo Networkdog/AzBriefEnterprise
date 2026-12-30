@@ -5,7 +5,8 @@
 //   node tests/browser/check_layout.mjs [http://127.0.0.1:8765] [out/email-preview/digest.html]
 //
 // Opens every page at five widths, fails on horizontal overflow, script errors, blocked
-// resources, and images without a description, and writes screenshots to out/layout for review.
+// resources, images without a description, and links that lead nowhere in the page, and writes
+// screenshots to out/layout for review.
 // Needs Node 22 or later and an installed Edge or Chrome (BROWSER overrides the path).
 import {spawn} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
@@ -86,6 +87,9 @@ const inspect = `JSON.stringify((() => {
       return box.width && box.right > innerWidth + 1 && !scrolls(node);
     }).slice(0, 5).map(node => node.tagName.toLowerCase() + '.' + node.className),
     undescribed: [...document.images].filter(image => !image.alt).map(image => image.src),
+    lost: [...document.querySelectorAll('a[href^="#"]:not([data-section])')]  // scripts handle those
+      .map(link => link.hash.slice(1))
+      .filter(name => !document.getElementById(name)),
   };
 })())`;
 
@@ -113,6 +117,7 @@ for (const [name, url] of pages) {
     if (page.overflow) problems.push('the page scrolls sideways');
     if (page.outside.length) problems.push(`outside the page: ${page.outside.join(', ')}`);
     if (page.undescribed.length) problems.push(`images without alt: ${page.undescribed.length}`);
+    if (page.lost.length) problems.push(`links without a target: ${page.lost.join(', ')}`);
     const shot = await send('Page.captureScreenshot', {
       format: 'png', captureBeyondViewport: true,
       clip: {x: 0, y: 0, width, height: Math.min(page.height, 8000), scale: 1},

@@ -34,70 +34,131 @@
     "update_id": "579952",
     "update_title": "Retirement: Support for Azure Functions OpenAI Extension ends on April 20, 2027",
     "language": "ko",
-    "headline": "Azure Functions OpenAI 확장 지원이 2027년 4월 종료됩니다",
-    "summary": "Azure Functions OpenAI 확장 지원이 2027년 4월 20일 종료되며, 기존 사용 앱은 시나리오에 맞는 SDK로 이전해야 합니다.",
+    "headline": "Azure Functions OpenAI 확장 지원 종료",
+    "summary": "Azure Functions OpenAI 확장을 쓰는 앱은 2027년 4월 20일까지 시나리오별 SDK로 이전해야 하며, 이후 지원이 종료됩니다.",
     "category": "retirement",
     "importance": "high",
     "impact_level": "medium",
     "relevance": "unknown",
     "effective_date": "2027-04-20",
-    "body": "### 기존 바인딩 호출을 직접 SDK 사용으로 옮깁니다\nAzure Functions에서 OpenAI를 호출하는 앱은 바인딩 사용 여부부터 살펴야 합니다. Azure Functions OpenAI 확장은 텍스트 생성, 임베딩, assistant 호출을 함수의 트리거·바인딩에 연결했습니다. 바인딩은 서비스 연결을 함수 매개변수에 선언하는 방법입니다. [트리거는 함수를 실행하고 바인딩은 서비스 데이터를 주고받습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-triggers-bindings).\n\n이제 기존 바인딩 대신 시나리오에 맞는 SDK를 직접 호출해야 합니다. 선택지는 OpenAI, Microsoft Foundry, Azure AI Search SDK입니다. SDK는 서비스 기능을 코드에서 직접 호출하는 개발 도구입니다. 호출부와 인증·연결 설정도 선택한 SDK 방식에 맞춰 바꿉니다. [이전할 SDK의 인증·연결 지침을 따라야 합니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai).\n\n[[F1]]\n\n### 번들 설정으로 지원 종료를 피할 수 없습니다\n2027년 4월 20일까지 비-.NET 앱은 [4.60.0 미만 preview 번들로 실행할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). [4.60.0 이상 번들에는 확장이 포함되지 않습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). .NET 앱은 관련 NuGet 패키지를 직접 사용해 계속 실행할 수 있습니다. 두 방법 모두 종료일 뒤까지 지원을 연장하지 않습니다.\n\n지원은 2027년 4월 20일 종료됩니다. 이후 보안 업데이트·패치·기술 지원이 중단됩니다. 미지원 확장으로 운영하면 문제나 성능 저하가 생길 수 있습니다. 사용 앱은 종료일 전에 시나리오에 맞는 SDK로 이전해야 합니다.",
+    "body": "### 함수 바인딩에서 직접 SDK 호출로 전환\n\nAI 작업을 Function에서 처리하는 앱은 프롬프트나 임베딩을 함수 코드에 연결할 때 OpenAI 확장을 사용해 왔을 수 있습니다. Azure Functions는 이벤트에 따라 코드를 실행하고 다른 서비스와 연결하는 서버리스 서비스입니다. OpenAI 확장은 프롬프트 완성, Assistant, 임베딩, 벡터 저장과 의미 검색을 [바인딩으로 연결했습니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). 바인딩은 서비스와 데이터를 주고받도록 코드 밖에서 설정합니다. 트리거와 바인딩은 함수 실행과 서비스 입출력을 [선언적으로 연결합니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-triggers-bindings).\n\n앞으로는 바인딩 대신 시나리오에 맞는 OpenAI, Microsoft Foundry 또는 Azure AI Search SDK를 앱 코드에서 직접 호출해야 합니다. SDK는 서비스 기능을 코드에서 호출하도록 제공되는 개발 도구 모음입니다. SDK로 옮기면 연결과 인증도 선택한 SDK의 지침에 따라 구성해야 합니다.\n\n[[F1]]\n\n### 번들 버전과 종료일이 영향 결정\n\n2027년 4월 20일 Azure Functions OpenAI 확장 [지원이 종료됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai). 그날 이후 보안 업데이트와 패치, 기술 지원을 받을 수 없습니다. .NET 앱은 계속 실행될 수 있고, 다른 언어 앱은 Preview 확장 번들 4.60.0 미만을 설정하면 종료일까지 실행을 이어갈 수 있습니다.\n\n[[F2]]\n\n다만 Preview 확장 번들 4.60.0 이상에는 OpenAI 확장이 포함되지 않습니다. 이전 번들을 고정하거나 .NET NuGet 패키지를 계속 사용해도 지원 종료일은 바뀌지 않습니다. 프로젝트 종속성, 트리거·바인딩 정의와 `host.json`의 `extensionBundle` 설정을 함께 확인해야 실제 영향과 이전 대상을 찾을 수 있습니다.",
     "figures": [
       {
         "id": "F1",
-        "kind": "comparison",
-        "title": "지원 종료 전후 앱별 실행 조건",
-        "caption": "실행을 이어가는 설정도 종료일 이후 지원을 연장하지 않습니다.",
+        "kind": "scene",
+        "title": "확장 바인딩에서 SDK 직접 호출로 전환",
+        "caption": "OpenAI, Microsoft Foundry, Azure AI Search 중 시나리오에 맞는 SDK를 선택합니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
         "source_url": "",
-        "columns": [
-          "구분",
-          "2027년 4월 20일 전",
-          "2027년 4월 20일부터"
-        ],
-        "rows": [
-          [
-            "비-.NET 앱",
-            "4.60.0 미만 번들에서 실행 가능",
-            "지원 종료"
-          ],
-          [
-            ".NET 앱",
-            "관련 NuGet 패키지 직접 사용 가능",
-            "지원 종료"
-          ]
-        ],
+        "columns": [],
+        "rows": [],
         "lanes": [],
         "points": [],
-        "unit": ""
+        "unit": "",
+        "scene": {
+          "kind": "route",
+          "start": {
+            "name": "Function 코드",
+            "note": "",
+            "object": "code",
+            "state": "existing"
+          },
+          "destination": {
+            "name": "관련 서비스",
+            "note": "",
+            "object": "cloud",
+            "state": "existing"
+          },
+          "routes": [
+            {
+              "name": "확장 바인딩",
+              "note": "기존 호출 방식",
+              "through": [
+                {
+                  "name": "OpenAI 확장",
+                  "note": "",
+                  "object": "library",
+                  "state": "existing"
+                }
+              ],
+              "state": "existing"
+            },
+            {
+              "name": "SDK 직접 호출",
+              "note": "시나리오별 선택",
+              "through": [
+                {
+                  "name": "시나리오별 SDK",
+                  "note": "",
+                  "object": "tool",
+                  "state": "new"
+                }
+              ],
+              "state": "new"
+            }
+          ],
+          "limit": "시나리오에 맞는 SDK 선택"
+        }
+      },
+      {
+        "id": "F2",
+        "kind": "scene",
+        "title": "2027년 4월 20일 OpenAI 확장 지원 종료",
+        "caption": ".NET 앱은 계속 실행될 수 있고, 비 .NET 앱은 Preview 확장 번들 4.60.0 미만에서 종료일까지 실행할 수 있습니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "end",
+          "ending": "OpenAI 확장",
+          "end_date": "2027-04-20",
+          "afterwards": "runs_unsupported",
+          "consequence": "보안 업데이트·패치·기술 지원 없음",
+          "successor": "",
+          "successor_until": "",
+          "move": "시나리오별 SDK로 이전",
+          "limit": "비 .NET 앱은 번들 4.60.0 미만 설정 필요"
+        }
       }
     ],
-    "environment": "후보 Function App은 720개 구독에 12,561개이며, 운영 4,195개·검증 4,253개·개발 4,113개입니다. 리소스 설정으로는 확장 사용 여부와 .NET 여부를 가릴 수 없습니다. 팀은 코드·프로젝트 패키지와 host.json의 extensionBundle을 점검하고, 사용 앱을 월간 점검 일정에 맞춰 SDK로 이전하십시오.",
+    "environment": "Azure Korea Central의 Function App 12,561개가 720개 구독에 있습니다. Linux 11,943개는 개발 3,912개·검증 4,038개·운영 3,993개이며, Windows 618개도 있습니다. 메타데이터만으로 OpenAI 확장 사용 여부는 판별되지 않습니다. 담당 팀은 프로젝트 종속성, 바인딩과 `host.json`을 확인하고, 사용 앱은 종료일까지 시나리오별 SDK로 이전하는 편이 좋습니다.",
     "impact_groups": [
       {
         "id": "G1",
-        "label": "OpenAI 확장 사용 여부와 마이그레이션 필요성을 확인해야 하는 Function App",
-        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' | extend siteId=tolower(id) | project id, name, type, resourceGroup, subscriptionId, location, siteId, ['kind']=tostring(kind), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, windowsJava=tostring(properties.JavaVersion), windowsNode=tostring(properties.NodeVersion), windowsDotnet=tostring(properties.NetFrameworkVersion)) on siteId | project id, name, type, resourceGroup, subscriptionId, location, kind, planTier, linuxRuntime, windowsJava, windowsNode, windowsDotnet"
+        "label": "Linux Function App: OpenAI 확장 사용 여부 확인 필요",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' | project id, name, type, resourceGroup, subscriptionId, location, ['kind']=tostring(kind), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion)\n| where tostring(kind) in~ ('functionapp,linux')"
+      },
+      {
+        "id": "G2",
+        "label": "Windows Function App: OpenAI 확장 사용 여부 확인 필요",
+        "kql": "AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | join kind=inner (Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' and tostring(kind) !has 'linux' | project siteId=tolower(id), name, resourceGroup, subscriptionId, location, planTier=tostring(properties.sku), ['kind']=tostring(kind)) on siteId | project id, name, type, resourceGroup, subscriptionId, location, kind, planTier, java=tostring(properties.JavaVersion), node=tostring(properties.NodeVersion), netFramework=tostring(properties.NetFrameworkVersion)"
       }
     ],
     "actions": [
       {
-        "task": "OpenAI 확장 사용 앱을 찾아 시나리오별 SDK로 이전합니다.",
-        "why": "2027년 4월 20일 이후 확장 지원과 보안 업데이트가 종료됩니다.",
+        "task": "OpenAI 확장 사용 앱을 SDK로 이전",
+        "why": "확장 지원 종료 후에는 보안 업데이트, 패치와 기술 지원을 받을 수 없습니다.",
         "deadline": "2027-04-20",
         "targets": [
-          "G1"
+          "G1",
+          "G2"
         ],
         "steps": [
-          "소스 코드와 프로젝트 파일에서 OpenAI 트리거·바인딩 및 관련 NuGet 패키지를 찾습니다.",
-          "host.json의 extensionBundle 설정과 버전을 확인합니다.",
-          "사용 앱은 시나리오에 맞는 SDK로 이전하고 종료일 전에 배포합니다."
+          "프로젝트의 NuGet 또는 언어별 패키지 종속성에서 Azure Functions OpenAI 확장 사용 여부를 확인합니다.",
+          "함수의 트리거·바인딩 정의와 `host.json`의 `extensionBundle` 설정도 확인합니다.",
+          "사용 중인 앱은 시나리오에 맞는 OpenAI, Microsoft Foundry 또는 Azure AI Search SDK로 이전하고 종료일 전에 검증합니다."
         ],
         "command": "",
-        "caution": "이전 번들 고정이나 .NET NuGet 패키지 직접 사용은 종료일 뒤 지원을 보장하지 않습니다.",
-        "rollback": "",
+        "caution": "기존 바인딩 연결 설정은 SDK 호출에 그대로 적용되지 않으므로, 선택한 SDK의 인증·연결 지침을 따릅니다.",
+        "rollback": "변경 중 문제가 생기면 이전 코드와 설정으로 되돌릴 수 있습니다. 다만 이전 확장으로 복귀해도 종료일 이후 지원은 복구되지 않습니다.",
         "reference_url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai",
         "command_withheld": false
       }
@@ -107,12 +168,12 @@
       {
         "title": "Azure OpenAI extension for Azure Functions",
         "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-openai",
-        "note": "확장 지원 종료, 번들 조건 및 SDK 이전 지침"
+        "note": "확장 기능, 지원 종료와 번들 설정"
       },
       {
         "title": "Azure Functions triggers and bindings",
         "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-triggers-bindings",
-        "note": "Azure Functions 트리거와 바인딩의 역할"
+        "note": "Functions 트리거와 바인딩 개념"
       }
     ],
     "trace_id": ""

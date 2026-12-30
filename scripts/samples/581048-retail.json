@@ -1,0 +1,158 @@
+{
+  "environment": "retail",
+  "update": {
+    "id": "581048",
+    "title": "[Launched] Generally Available: Cross-subscription backup for Azure Virtual Machines in Azure Backup",
+    "description": "Azure Backup now supports cross-subscription backup for Azure Virtual Machines, enabling customers to protect VMs using a Recovery Services vault located in a different Azure subscription within the same tenant. This capability allows organizations to centralize backup management across multiple subscriptions, simplifying backup administration, improving governance, and reducing the need to maintain separate backup vaults in each subscription. It is particularly valuable for enterprises managing large Azure environments with dedicated subscriptions for backup and security operations. Learn more .",
+    "link": "https://azure.microsoft.com/updates?id=581048",
+    "published_date": "2026-11-18T18:00:04+00:00",
+    "categories": [
+      "Launched",
+      "Management and governance",
+      "Storage",
+      "Azure Backup",
+      "Management",
+      "Microsoft Ignite",
+      "Feature"
+    ],
+    "azure_services": [
+      "Azure Backup"
+    ],
+    "update_type": "General Availability",
+    "status": "Now Available",
+    "learn_more_links": [
+      {
+        "text": "Learn\nmore",
+        "url": "https://learn.microsoft.com/en-us/azure/backup/backup-azure-arm-vms-prepare#apply-a-backup-policy"
+      }
+    ]
+  },
+  "report": {
+    "update_id": "581048",
+    "update_title": "[Launched] Generally Available: Cross-subscription backup for Azure Virtual Machines in Azure Backup",
+    "language": "ko",
+    "headline": "Azure Backup의 구독 간 가상 머신 백업 지원",
+    "summary": "여러 구독에서 가상 머신을 관리하는 조직은 이제 같은 테넌트의 VM을 하나의 Recovery Services vault로 백업할 수 있습니다.",
+    "category": "new_feature",
+    "importance": "medium",
+    "impact_level": "medium",
+    "relevance": "opportunity",
+    "effective_date": "2026-11",
+    "body": "### 구독 경계를 넘어 VM 백업 중앙화\n\n다른 구독의 가상 머신(VM)까지 한곳에서 보호하려는 경우에 해당합니다. Recovery Services vault는 백업 복구 지점을 보관하고 정책을 관리합니다. 이전에는 다른 구독의 VM을 같은 vault에서 보호할 수 없었습니다. Azure Backup은 2026년 11월부터 [교차 구독 백업을 정식 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-arm-vms-prepare).\n\n이제 VM과 vault가 서로 다른 구독에 있어도 한 vault에서 VM을 선택해 보호합니다. 백업 정책이 일정을 정하면 Azure Backup이 VM 디스크 스냅샷을 만듭니다. 이후 백업 데이터를 [vault에 옮겨 복구 지점으로 보관합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-vms-introduction). 중앙 관리 구독에 vault를 두면 구독별 백업 운영을 한곳에 모을 수 있습니다.\n\n[[F1]]\n\n### 같은 테넌트와 리전이 적용 조건\n\n구독이 달라도 VM과 vault는 같은 테넌트와 리전에 있어야 합니다. 교차 구독 백업은 [모든 Azure 리전에서 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 따라서 Korea Central의 VM은 같은 리전에 있는 vault로 묶을 수 있습니다.\n\nConfidential VM은 이 기능으로 백업할 수 없습니다. 기존 백업 데이터를 [다른 vault로 옮기는 기능도 아닙니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 대상 VM의 보안 유형과 현재 보호 상태를 살핀 뒤 새 백업 구성을 설계해야 합니다.\n\n[[F2]]",
+    "figures": [
+      {
+        "id": "F1",
+        "kind": "scene",
+        "title": "다른 구독의 VM도 한 vault로 백업",
+        "caption": "여러 구독의 백업 관리를 중앙화할 수 있지만, VM과 vault는 같은 테넌트와 리전에 있어야 합니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "route",
+          "start": {
+            "name": "Azure VM",
+            "note": "",
+            "object": "server",
+            "state": "existing"
+          },
+          "destination": {
+            "name": "Recovery Services vault",
+            "note": "",
+            "object": "cloud",
+            "state": "existing"
+          },
+          "routes": [
+            {
+              "name": "같은 구독",
+              "note": "",
+              "through": [],
+              "state": "existing"
+            },
+            {
+              "name": "다른 구독",
+              "note": "같은 테넌트·리전",
+              "through": [],
+              "state": "new"
+            }
+          ],
+          "limit": "같은 테넌트·리전만"
+        }
+      },
+      {
+        "id": "F2",
+        "kind": "scene",
+        "title": "Confidential VM은 교차 구독 백업 제외",
+        "caption": "이미 백업된 데이터를 다른 vault로 옮기는 기능은 지원하지 않으므로 새 보호 구성을 검토해야 합니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "fit",
+          "platform": "교차 구독 백업",
+          "parts": [
+            {
+              "name": "같은 구독 VM",
+              "note": "기존 백업",
+              "object": "server",
+              "state": "existing"
+            },
+            {
+              "name": "다른 구독 VM",
+              "note": "같은 테넌트·리전",
+              "object": "server",
+              "state": "new"
+            },
+            {
+              "name": "Confidential VM",
+              "note": "지원 안 함",
+              "object": "server",
+              "state": "limited"
+            }
+          ],
+          "limit": "같은 테넌트·리전만"
+        }
+      }
+    ],
+    "environment": "한빛의 Recovery Services vault는 hanbit-prod에 있고, ERP VM 3대와 개발 점프 VM 1대는 hanbit-prod·hanbit-dev에 있습니다. 모두 Korea Central이므로 구독·리전 조건은 맞습니다. 보호 여부와 Confidential VM 여부는 확인되지 않았습니다. Backup center의 보호 항목과 VM 보안 유형을 확인한 뒤, 조건에 맞으면 rsv-erp-prod를 중앙 vault로 활용하는 구성을 검토하는 편이 좋습니다.",
+    "impact_groups": [
+      {
+        "id": "G1",
+        "label": "다른 구독 VM의 백업 중앙화 후보: 보호 여부와 기밀 VM 조건 확인",
+        "kql": "Resources | where type in~ ('microsoft.compute/virtualmachines','microsoft.recoveryservices/vaults') | project id, name, type, resourceGroup, subscriptionId, location, vmSize=tostring(properties.hardwareProfile.vmSize), offer=tostring(properties.storageProfile.imageReference.offer), sku=tostring(properties.sku.name), tags"
+      }
+    ],
+    "actions": [],
+    "open_questions": [],
+    "references": [
+      {
+        "title": "Back up Azure VMs in a Recovery Services vault",
+        "url": "https://learn.microsoft.com/en-us/azure/backup/backup-azure-arm-vms-prepare",
+        "note": "Recovery Services vault에서 VM 백업 설정"
+      },
+      {
+        "title": "An overview of Azure VM backup",
+        "url": "https://learn.microsoft.com/en-us/azure/backup/backup-azure-vms-introduction",
+        "note": "VM 백업 처리 과정과 스냅샷"
+      },
+      {
+        "title": "Support matrix for Azure VM backups",
+        "url": "https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas",
+        "note": "교차 구독 백업 조건과 제한"
+      }
+    ],
+    "trace_id": ""
+  }
+}

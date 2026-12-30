@@ -223,10 +223,10 @@ class DocumentLibrary:
         """Pages the announcement points to, or the best search results without links."""
         return [item for item in self.documents.values() if item.depth == 0 and item.content]
 
-    def writer_text(self, documents: list[Document]) -> str:
-        """Full text of the selected pages within the writer's document budget."""
+    def writer_text(self, documents: list[Document], budget: int = WRITER_DOCUMENT_CHARS) -> str:
+        """Full text of the selected pages within a budget of characters."""
         parts: list[str] = []
-        remaining = WRITER_DOCUMENT_CHARS
+        remaining = budget
         for position, document in enumerate(documents):
             share = max(remaining // (len(documents) - position), 8_000)
             text = self.render(document, limit=min(share, DOCUMENT_CHARS), links=False)

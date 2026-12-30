@@ -47,6 +47,16 @@ description: 'Deploy AzBrief to the KT Azure environment and build the customer 
     the site cannot be opened from there, when ARM confirms the start (`deploymentStatus`). HTTP 200 alone proves
     nothing: the old version answers for another minute while the new one fails.
 
+## When a shared mail relay is requested
+
+The web kit and the GitHub code deployment do not provision the relay. Resolve the live site, workflow and
+sender backend before using a kit default (`sendbot-01` can differ from the catalog's `comm-01`). For Outlook,
+follow [the relay guide](../../../infra/logicapp/README.md), not the Graph/ACS ZIP. Check the actual connection
+reference after the operator signs in, the relay UAMI access policy and the identity used for the token store.
+Keep delivery off until authorization is ready. Bind the signed callback via AzBrief's own vault and specify
+`mailLogicAppSecretName` explicitly; an empty name selects direct Graph, not the relay. Test private trigger
+access separately from submission to an approved recipient. A healthy web process proves neither.
+
 ## Build and check the kit
 
 ```powershell

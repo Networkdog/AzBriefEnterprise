@@ -35,72 +35,112 @@
     "update_id": "582748",
     "update_title": "[Launched] Generally Available: Post-quantum TLS key exchange for Azure App Service and Azure Functions",
     "language": "ko",
-    "headline": "App Service와 Azure Functions에 새 연결 키 교환이 추가됩니다",
-    "summary": "App Service 웹 앱과 Azure Functions에서 통신을 암호화하는 TLS 1.3의 새 키 교환을 호환 클라이언트가 자동 협상합니다.",
+    "headline": "App Service·Azure Functions의 양자내성 키 교환 지원",
+    "summary": "App Service 인프라의 Web App과 Function App에서 TLS 1.3 호환 클라이언트가 양자내성 하이브리드 키 교환을 자동 협상하도록 정식 지원합니다.",
     "category": "feature_change",
     "importance": "medium",
     "impact_level": "medium",
     "relevance": "relevant",
     "effective_date": "2026-11",
-    "body": "### 인바운드 연결에서 키 교환이 달라집니다\nApp Service 웹 앱이나 Azure Functions에 암호화된 요청이 들어오면 플랫폼 프런트 엔드가 클라이언트와 연결합니다. TLS는 클라이언트와 앱 사이의 통신을 암호화합니다. 키 교환은 연결에 쓸 비밀키를 정합니다. 2026년 11월 정식 출시되어 기존 고전 키 교환에 새 방식을 더했습니다. [X25519MLKEM768은 고전 X25519와 양자 컴퓨터 공격에 대비한 ML-KEM-768을 결합합니다](https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html). 연결 키를 정할 때 두 방식의 결과를 함께 씁니다.\n\n[[F1]]\n\n### 클라이언트와 프런트 엔드가 협상을 결정합니다\nTLS 1.3 클라이언트와 연결을 받는 프런트 엔드가 모두 지원하면 새 방식을 자동 협상합니다. [지원하지 않는 클라이언트는 기존 고전 키 교환으로 연결을 이어갑니다](https://learn.microsoft.com/en-us/azure/app-service/overview-tls). 따라서 클라이언트 앱이나 SDK를 일괄 변경할 사안은 아닙니다.\n\n적용 범위는 공용 Azure의 App Service 인프라에서 끝나는 웹 앱과 Functions의 인바운드 연결입니다. Azure Container Apps에서 실행하는 Functions와 프런트 엔드에서 워커로 가는 별도 연결은 제외합니다. 롤아웃은 단계적으로 진행되며 [리전과 연결을 처리하는 프런트 엔드에 따라 사용 시점이 달라집니다](https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html). 앱 코드·플랫폼 설정·인증서는 바꾸지 않아도 됩니다. 최소 TLS 설정으로 새 키 교환을 강제할 수도 없습니다. 새 연결에서는 핸드셰이크 시간이 늘 수 있지만, 연결을 재사용하면 요청마다 키를 다시 교환하지 않습니다.",
+    "body": "### TLS 연결에서 하이브리드 키 교환\n\nWeb App이나 Function App에 HTTPS 요청이 들어오면 프런트엔드가 클라이언트와 TLS 연결을 맺습니다. App Service는 웹 앱과 함수를 관리형 환경에서 실행합니다. 이번 변화는 이 연결의 키 교환에 적용됩니다.\n\n기존 클래식 키 교환에 더해, TLS 1.3 클라이언트와 프런트엔드가 모두 지원하면 [X25519MLKEM768을 자동 협상합니다](https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html). X25519는 기존 키 교환 방식이며, ML-KEM-768은 양자 컴퓨터 공격에 대비하도록 설계됐습니다. 두 방식을 함께 써 연결 키를 만들므로 한 알고리즘에만 의존하지 않습니다.\n\n[[F1]]\n\n### 앱 설정은 그대로, 적용 범위는 인바운드 연결\n\nX25519MLKEM768은 암호군이 아니라 키 교환 그룹이므로 최소 TLS 버전이나 암호군 [설정을 바꾸지 않습니다](https://learn.microsoft.com/en-us/azure/app-service/overview-tls). 앱 코드와 플랫폼 설정, 인증서도 변경할 필요가 없습니다. 하이브리드 그룹을 지원하지 않는 클라이언트는 기존 클래식 방식으로 계속 연결됩니다.\n\n2026년 11월 정식 출시됐지만, 공개 Azure에서 리전과 프런트엔드에 따라 가용 시점은 다를 수 있습니다. Windows·Linux의 App Service 호스팅 플랜이 대상이며, Azure Container Apps에서 실행되는 Functions는 제외됩니다. 이 기능은 [클라이언트와 프런트엔드 사이의 연결](https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html)에 적용됩니다. 프런트엔드와 워커 사이 TLS는 별도로 협상하므로 같은 키 교환을 전제하면 안 됩니다.\n\n[[F2]]",
     "figures": [
       {
         "id": "F1",
-        "kind": "flow",
-        "title": "클라이언트 지원 여부에 따른 키 교환",
-        "caption": "호환되지 않는 클라이언트도 기존 키 교환으로 연결을 이어갑니다.",
+        "kind": "scene",
+        "title": "X25519MLKEM768 자동 협상과 대체 경로",
+        "caption": "양쪽이 TLS 1.3과 X25519MLKEM768을 지원하면 하이브리드를 협상하고, 아니면 클래식 방식으로 연결합니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
         "source_url": "",
         "columns": [],
         "rows": [],
-        "lanes": [
-          {
-            "name": "호환 클라이언트",
-            "steps": [
-              {
-                "label": "TLS 1.3 연결",
-                "detail": "클라이언트가 연결을 시작"
-              },
-              {
-                "label": "지원 확인",
-                "detail": "클라이언트와 프런트 엔드"
-              },
-              {
-                "label": "새 키 교환",
-                "detail": "X25519MLKEM768 협상"
-              }
-            ]
-          },
-          {
-            "name": "미지원 클라이언트",
-            "steps": [
-              {
-                "label": "TLS 연결",
-                "detail": "클라이언트가 연결을 시작"
-              },
-              {
-                "label": "새 방식 미지원",
-                "detail": "하이브리드 그룹을 협상하지 않음"
-              },
-              {
-                "label": "기존 키 교환",
-                "detail": "고전 방식으로 연결 유지"
-              }
-            ]
-          }
-        ],
+        "lanes": [],
         "points": [],
-        "unit": ""
+        "unit": "",
+        "scene": {
+          "kind": "route",
+          "start": {
+            "name": "TLS 클라이언트",
+            "note": "TLS 1.3",
+            "object": "app",
+            "state": "existing"
+          },
+          "destination": {
+            "name": "App Service 프런트엔드",
+            "note": "",
+            "object": "server",
+            "state": "existing"
+          },
+          "routes": [
+            {
+              "name": "하이브리드 교환",
+              "note": "양쪽 그룹 지원",
+              "through": [],
+              "state": "new"
+            },
+            {
+              "name": "클래식 교환",
+              "note": "하이브리드 미지원 시",
+              "through": [],
+              "state": "existing"
+            }
+          ],
+          "limit": "리전·프런트엔드별 가용성 상이"
+        }
+      },
+      {
+        "id": "F2",
+        "kind": "scene",
+        "title": "하이브리드 TLS 적용 대상과 제외 대상",
+        "caption": "Azure Container Apps의 Functions와 프런트엔드-워커 TLS 연결은 적용 범위 밖입니다.",
+        "image_url": "",
+        "image_alt": "",
+        "source_title": "",
+        "source_url": "",
+        "columns": [],
+        "rows": [],
+        "lanes": [],
+        "points": [],
+        "unit": "",
+        "scene": {
+          "kind": "fit",
+          "platform": "하이브리드 TLS",
+          "parts": [
+            {
+              "name": "Web Apps",
+              "note": "App Service 인프라",
+              "object": "app",
+              "state": "new"
+            },
+            {
+              "name": "Functions",
+              "note": "App Service 인프라",
+              "object": "app",
+              "state": "new"
+            },
+            {
+              "name": "Functions",
+              "note": "Container Apps 기반 제외",
+              "object": "app",
+              "state": "limited"
+            }
+          ],
+          "limit": ""
+        }
       }
     ],
-    "environment": "Korea Central의 App Service 사이트 18,429개가 720개 구독에 분포하며, 운영 6,154개·검증 6,192개·개발 6,083개입니다. Linux·Windows 웹 앱과 App Service 기반 Functions, 확인된 Dynamic·ElasticPremium·PremiumV3 플랜은 적용 대상입니다. 앱 변경은 필요 없고 최소 TLS 설정과 인증서도 그대로 둬도 됩니다. 현재 설정만으로 개별 연결의 협상 결과까지는 알 수 없습니다.",
+    "environment": "한국 중부의 Web App·Function App 18,429개가 720개 구독에서 Linux·Windows, Dynamic·ElasticPremium·PremiumV3로 운영됩니다. 운영 6,154개, 검증 6,192개, 개발 6,083개가 모두 대상입니다. 앱 설정이나 인증서는 바꿀 필요가 없습니다. 클라이언트 지원 여부는 인벤토리로 알 수 없으므로, 담당 팀은 주요 TLS 1.3 클라이언트의 연결 테스트부터 시작하십시오.",
     "impact_groups": [
       {
         "id": "G1",
-        "label": "자동 하이브리드 키 교환 적용 대상(호환 TLS 1.3 클라이언트는 롤아웃 시 사용)",
-        "kql": "AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id, '/config/')[0])) | join kind=inner (Resources | where type =~ 'microsoft.web/sites' | extend appKind=tostring(kind), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion), os=iff(tostring(kind) has 'linux','Linux','Windows') | project siteId=tolower(id), id, name, type, resourceGroup, subscriptionId, location, appKind, os, planTier, linuxRuntime) on siteId | project id,name,type,resourceGroup,subscriptionId,location,appKind,os,planTier,linuxRuntime,windowsJava=tostring(properties.JavaVersion),windowsNode=tostring(properties.NodeVersion),windowsNetFramework=tostring(properties.NetFrameworkVersion),minTls=tostring(properties.MinTlsVersion)"
+        "label": "Linux App Service Web App 및 Function App: 호환 클라이언트의 하이브리드 키 교환 자동 협상 대상",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' | extend siteId=tolower(id), appKind=tostring(kind), os=iff(tostring(kind) has 'linux','Linux','Windows'), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, windowsJava=tostring(properties.JavaVersion), windowsNode=tostring(properties.NodeVersion), windowsNetFramework=tostring(properties.NetFrameworkVersion)) on siteId | project id, name, type, resourceGroup, subscriptionId, location, appKind, os, planTier, runtime=iff(os == 'Linux', linuxRuntime, strcat('Java=', windowsJava, '; Node=', windowsNode, '; .NET=', windowsNetFramework))\n| where tostring(os) in~ ('Linux')"
+      },
+      {
+        "id": "G2",
+        "label": "Windows App Service Web App 및 Function App: 호환 클라이언트의 하이브리드 키 교환 자동 협상 대상",
+        "kql": "Resources | where type =~ 'microsoft.web/sites' | extend siteId=tolower(id), appKind=tostring(kind), os=iff(tostring(kind) has 'linux','Linux','Windows'), planTier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, windowsJava=tostring(properties.JavaVersion), windowsNode=tostring(properties.NodeVersion), windowsNetFramework=tostring(properties.NetFrameworkVersion)) on siteId | project id, name, type, resourceGroup, subscriptionId, location, appKind, os, planTier, runtime=iff(os == 'Linux', linuxRuntime, strcat('Java=', windowsJava, '; Node=', windowsNode, '; .NET=', windowsNetFramework))\n| where tostring(os) in~ ('Windows')"
       }
     ],
     "actions": [],
@@ -109,12 +149,12 @@
       {
         "title": "Preparing Azure App Service and Azure Functions TLS for post-quantum cryptography",
         "url": "https://azure.github.io/AppService/2026/11/09/post-quantum-tls-app-service-azure-functions.html",
-        "note": "하이브리드 키 교환 방식과 롤아웃 범위"
+        "note": "하이브리드 키 교환의 작동 방식과 적용 범위"
       },
       {
         "title": "What is TLS/SSL in Azure App Service?",
         "url": "https://learn.microsoft.com/en-us/azure/app-service/overview-tls",
-        "note": "TLS 협상, 적용 범위와 설정 영향"
+        "note": "App Service TLS 설정과 하이브리드 키 교환"
       }
     ],
     "trace_id": ""

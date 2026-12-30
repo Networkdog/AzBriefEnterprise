@@ -15,6 +15,9 @@ httpx>=0.26.0,<1.0
 # RSS Parsing
 beautifulsoup4>=4.12.0,<5.0
 
+# Pictures in mail: turns the drawn scenes into PNG
+resvg-py>=0.5.0,<1.0
+
 # Utilities
 structlog>=24.1.0,<26.0
 croniter>=2.0.0,<7.0

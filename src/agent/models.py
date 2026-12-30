@@ -9,9 +9,11 @@ import re
 from collections import Counter
 from datetime import date
 from enum import Enum
-from typing import Any, Iterable, Literal, Optional
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from src.illustration.models import Scene, map_words
 
 Level = Literal["high", "medium", "low"]
 UpdateCategory = Literal[
@@ -24,7 +26,8 @@ UpdateCategory = Literal[
     "sdk_tooling",
     "pricing",
 ]
-FigureKind = Literal["image", "comparison", "flow", "timeline", "bars"]
+# Articles in the Archive may still hold a flow, a timeline, or bars; new ones have scenes.
+FigureKind = Literal["scene", "image", "comparison", "flow", "timeline", "bars"]
 
 FIGURE_MARK = re.compile(r"^[ \t]*\[\[(F\d+)\]\][ \t]*$", re.MULTILINE)
 
@@ -81,6 +84,34 @@ class Figure(_Model):
     lanes: list[FlowLane] = Field(default_factory=list)
     points: list[FigurePoint] = Field(default_factory=list)
     unit: str = ""
+    scene: Optional[Scene] = None
+
+    @property
+    def texts(self) -> list[str]:
+        """Every text a reader sees in and around the figure, in a fixed order."""
+        found: list[str] = []
+
+        def note(text: str) -> str:
+            found.append(text)
+            return text
+
+        map_words(self.model_dump(exclude=_FIGURE_FACTS), note)
+        return found
+
+    def with_texts(self, texts: Sequence[str]) -> Figure:
+        """The same figure with other texts, for example in another language.
+
+        Raises:
+            ValueError: The number of texts is not that of :attr:`texts`.
+        """
+        rest = list(texts)
+        if len(rest) != len(self.texts):
+            raise ValueError("The texts do not match the figure")
+        words = map_words(self.model_dump(exclude=_FIGURE_FACTS), lambda _: rest.pop(0))
+        return Figure.model_validate({**self.model_dump(include=_FIGURE_FACTS), **words})
+
+
+_FIGURE_FACTS = {"id", "kind", "image_url", "image_alt", "source_title", "source_url"}
 
 
 class ActionItem(_Model):
@@ -197,11 +228,6 @@ class UpdateReport(_Model):
         return self.relevance in (RelevanceStatus.RELEVANT, RelevanceStatus.OPPORTUNITY)
 
     @property
-    def needs_full_text(self) -> bool:
-        """Whether a digest should carry the whole article instead of a summary line."""
-        return bool(self.actions) or self.applies or self.importance == "high"
-
-    @property
     def resource_count(self) -> int:
         """Resources concerned by the change; a resource in two groups counts once."""
         if all(group.complete for group in self.impact_groups):
@@ -213,6 +239,22 @@ class UpdateReport(_Model):
                 }
             )
         return sum(group.resource_count for group in self.impact_groups)
+
+    @property
+    def subscription_count(self) -> int:
+        """Subscriptions that hold a resource concerned by the change."""
+        return len(
+            {share.id.casefold() for group in self.impact_groups for share in group.subscriptions}
+        )
+
+    @property
+    def deadline(self) -> str:
+        """First day that counts here: of an action, or the end of support of what may be in use."""
+        deadlines = [item.deadline for item in self.actions if parse_effective_date(item.deadline)]
+        if deadlines:
+            return min(deadlines)
+        ends = self.category == "retirement" and self.relevance != RelevanceStatus.NOT_RELEVANT
+        return self.effective_date if ends and parse_effective_date(self.effective_date) else ""
 
     @property
     def reading_minutes(self) -> int:
@@ -252,22 +294,6 @@ def parse_effective_date(value: str) -> Optional[date]:
         return date(int(match[1]), int(match[2]), int(match[3] or 1))
     except ValueError:
         return None
-
-
-def retirement_countdowns(
-    reports: Iterable[UpdateReport], today: date
-) -> list[tuple[int, UpdateReport]]:
-    """Days left for retirements that affect this environment or may do so, most urgent first."""
-    rows = []
-    for report in reports:
-        effective = parse_effective_date(report.effective_date)
-        if (
-            report.category == "retirement"
-            and report.relevance != RelevanceStatus.NOT_RELEVANT
-            and effective
-        ):
-            rows.append(((effective - today).days, report))
-    return sorted(rows, key=lambda row: row[0])
 
 
 def strict_schema(model: type[BaseModel]) -> dict[str, Any]:

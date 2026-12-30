@@ -292,10 +292,10 @@ class TestRoutes:
         assert 'href="/archive?q=Storage"' in page
         for anchor in ("article", "environment", "actions"):
             assert f'<section id="{anchor}"' in page and f'href="#{anchor}"' in page
-        assert "리소스 9,000개 · 구독 2개" in page
-        # 다 보여 줄 수 없는 묶음에만 검색과 내려받기가 붙는다.
+        assert ">9,000개</td>" in page and "구독\u00a02개" in page
+        # 묶음이 여러 개여도 검색창은 하나다.
         assert page.count('class="finder"') == 1
-        assert f"/api/archive/analyses/{ARCHIVE_ID}/resources?group=G1" in page
+        assert f'data-source="/api/archive/analyses/{ARCHIVE_ID}/resources"' in page
 
     def test_owners_find_their_resources_in_a_large_group(self, client):
         base = f"/api/archive/analyses/{ARCHIVE_ID}/resources"
@@ -309,6 +309,18 @@ class TestRoutes:
         rest = client.get(base, params={"group": "G1", "q": "shop 01", "limit": 50, "offset": 5})
         assert len(rest.json()["items"]) == 6
         assert client.get(base, params={"group": "G9"}).status_code == 404
+
+    def test_a_search_without_a_group_covers_the_whole_report(self, client):
+        base = f"/api/archive/analyses/{ARCHIVE_ID}/resources"
+        page = client.get(base, params={"q": "prod-order st"}).json()
+        assert (page["total"], page["stored"], page["complete"]) == (30, 61, False)
+        assert page["items"][-1]["name"] == "stone"
+        assert page["items"][-1]["details"] == "minimumTls: TLS1_0"
+
+        table = client.get(f"{base}.csv")
+        rows = list(csv.DictReader(io.StringIO(table.text.lstrip("\ufeff"))))
+        assert len(rows) == 61 and rows[-1]["impact"].startswith("TLS 1.0 허용")
+        assert table.headers["content-disposition"].endswith(f'"{ARCHIVE_ID}.csv"')
 
     def test_the_csv_opens_in_a_spreadsheet_without_running_formulas(self, client):
         response = client.get(
