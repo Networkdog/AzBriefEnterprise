@@ -30,7 +30,7 @@ from src.email.digest import DigestItem, DigestMessage, build_digest  # noqa: E4
 ARCHIVE_URL = "https://azbrief.example.com/archive/{id}"
 _FITS = {
     "568586": RoleFit(
-        level="high", note="담당하는 Functions 앱의 런타임을 올릴 일정을 정해야 합니다."
+        level="high", note="담당하는 Functions 앱의 런타임을 업그레이드할 일정을 정해야 합니다."
     ),
     "582195": RoleFit(level="low"),
     "582734": RoleFit(level="low"),

@@ -268,9 +268,10 @@ class UpdateAnalyzer:
                 'Answer with the JSON object {"ratings": [{"id": "0", "level": "high|medium|low", '
                 '"note": "..."}]} and one entry per update. note tells this person in one short '
                 f"sentence in {get_language(subscriber.language).english_name} what the update "
-                "means for their work, the way a colleague would say it to them: one thought, a "
-                "verb for what they do or decide, and no strings of nouns. Leave it empty for "
-                "low.\n\n"
+                "means for their work: what has to be done, what is worth checking, or what has "
+                "become possible. Write a single thought in the style of a technical blog, in "
+                "written rather than spoken language, and neither a command nor a string of nouns. "
+                "Leave it empty for low.\n\n"
                 f"## Person\nResponsibility: {subscriber.role or 'not stated'}\n"
                 f"Services of interest: {', '.join(subscriber.focus_services) or 'not stated'}\n\n"
                 f"## Updates\n{json.dumps(items, ensure_ascii=False)}",

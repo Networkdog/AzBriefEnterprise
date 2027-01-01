@@ -27,6 +27,8 @@ defined it like this, and every change is measured against it:
   Microsoft Learn search.
 - It reads as if a Cloud Solution Architect who knows the organization's Azure environment and business explained the
   change to people who design, build, or operate workloads on Azure.
+- It has the style of a technical blog: easy to follow and in written, not spoken language, but without the stiffness of
+  an official report.
 - Someone who has never used the service understands it. The reader does know the basics: virtual networks, VMs,
   private endpoints, IaaS and PaaS.
 - What is hard to say in words is shown in a drawn scene, following the `visual-explanation` skill: the verb of the
@@ -213,6 +215,8 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
   construction and show the rewrite.
 - Bans on form made the Korean worse, and a larger model did not repair it. One fact per sentence, a length limit, and no
   connectives gave chopped sentences without reasons. Say how sentences connect and show two passages of good prose.
+- An example teaches more than the rule around it. One "~확인하십시오" inside a rule about tone nearly doubled the commands
+  in the reports. Read the examples as strictly as an article.
 - A model recognizes weak sentences that it has just written, when reading is its only task. That is why an editor of its
   own improved the reports more than another rule for the writer. The measurements are in the
   [`language-naturalness`](skills/language-naturalness/SKILL.md) skill.

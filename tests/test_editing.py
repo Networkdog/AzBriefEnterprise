@@ -5,6 +5,7 @@ import json
 import pytest
 
 from src.agent.editing import CopyDesk
+from src.agent.instructions import language_rules
 from src.agent.models import Figure, Reference
 from src.illustration.models import FitScene
 
@@ -111,6 +112,43 @@ def test_a_rewrite_that_says_something_else_is_not_taken_over(report, rewrite, r
     desk = CopyDesk(report)
     edited, review = desk.edit(_answer(desk, {"Redis 6은": rewrite}))
     assert review.refused == ({reason: 1} if reason else {}) and (edited == report) == bool(reason)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "rewrite", "taken"),
+    [
+        ("공용 액세스가 꺼져 있습니다.", "공용 액세스가 비활성화되어 있습니다.", True),
+        ("공용 액세스가 꺼져 있습니다.", "공용 액세스가 활성화되어 있지 않습니다.", True),
+        ("검색이 바로 켜지는 것은 아닙니다.", "검색이 바로 활성화되지는 않습니다.", True),
+        ("VM을 끄면 접속할 수 없습니다.", "VM을 중지하면 접속할 수 없습니다.", True),
+        ("한 번 켜면 해제할 수 없습니다.", "한 번 활성화하면 비활성화할 수 없습니다.", True),
+        ("공용 액세스가 꺼져 있습니다.", "공용 액세스가 활성화되어 있습니다.", False),
+        ("기능이 꺼져 있어 쓸 수 없습니다.", "기능이 활성화되어 있어 쓸 수 없습니다.", False),
+        ("VM을 끄면 요금이 줄어듭니다.", "VM을 시작하면 요금이 줄어듭니다.", False),
+    ],
+)
+def test_a_rewrite_does_not_switch_on_what_is_off(factory, sentence, rewrite, taken) -> None:
+    desk = CopyDesk(factory.report(environment=sentence))
+    edited, review = desk.edit(_answer(desk, {sentence: rewrite}))
+    assert edited.environment == (rewrite if taken else sentence)
+    assert review.refused == ({} if taken else {"negation": 1})
+
+
+def test_code_points_out_spoken_words_that_an_editor_may_pass_over(factory) -> None:
+    request = CopyDesk(
+        factory.report(environment="로그를 꺼내 확인합니다. 이 기능은 끌 수 없습니다.")
+    ).request()
+    [found] = [line for line in request.split("## Article")[0].splitlines() if '"끌"' in line]
+    assert f"{found.split(']')[0]}] 이 기능은 끌 수 없습니다." in request
+
+    written = factory.report(environment="이 기능은 비활성화할 수 없습니다.")
+    assert "## Found by a program" not in CopyDesk(written).request()
+
+
+def test_the_examples_of_good_prose_need_no_correction_themselves(factory) -> None:
+    examples = language_rules("ko").split("본보기 1", 1)[1]
+    request = CopyDesk(factory.report(body=examples)).request()
+    assert "artifact streaming" in request and "## Found by a program" not in request
 
 
 def test_a_link_that_the_editor_forgot_is_put_back(report) -> None:

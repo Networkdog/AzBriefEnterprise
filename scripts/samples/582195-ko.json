@@ -30,19 +30,19 @@
     "update_title": "[Launched] Generally Available: Support for Up to Four Geo-Replicas with Hyperscale",
     "language": "ko",
     "headline": "Azure SQL Database Hyperscale, 지역 복제본 최대 4개 지원",
-    "summary": "Azure SQL Database Hyperscale에서 지역 복제본을 최대 4개까지 구성할 수 있어, 운영 팀이 재해 복구와 읽기 확장 설계를 넓힐 수 있습니다.",
+    "summary": "Azure SQL Database Hyperscale에서 지역 복제본을 최대 4개까지 구성할 수 있어, 운영 팀은 재해 복구와 읽기 확장을 위한 설계 선택지를 넓힐 수 있습니다.",
     "category": "feature_change",
     "importance": "medium",
     "impact_level": "low",
     "relevance": "not_relevant",
     "effective_date": "2026-11",
-    "body": "### Hyperscale의 지역 복제본, 최대 4개까지\n\nAzure SQL Database Hyperscale을 쓰는 팀은 주 데이터베이스에 geo-replica(지역 복제본)를 최대 4개까지 만들 수 있습니다. 지역 복제본은 주 데이터베이스의 읽기 전용 사본으로, 읽기 요청을 분산하거나 장애 발생 시 주 데이터베이스로 승격할 수 있습니다. 지역 복제본은 Hyperscale에서 최대 4개까지 [구성할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale-replicas?view=azuresql).\n\n[[F1]]\n\n### 비동기 복제와 별도 서버 구성\n\n복제본은 주 데이터베이스의 변경 내용을 비동기식으로 받아옵니다. 그래서 복제 지연이 생길 수 있고, 장애가 난 시점에 따라 최근 변경 내용이 복제본에 아직 반영되지 않았을 수 있습니다. 지역 복제본은 지역 장애 복구와 지역 간 읽기 확장에 [활용할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql).\n\n각 복제본은 주 데이터베이스와 다른 논리 서버에 만들어야 하며, 같은 리전이나 다른 리전에 둘 수 있습니다. 하지만 같은 리전에 둔 복제본은 리전 전체 장애에 대비한 복구 수단이 아닙니다. 지역 장애 복구가 목적이면 다른 리전을 선택하고, 읽기 확장이 목적이면 복제 지연을 고려해 쿼리를 분산하십시오. Hyperscale은 Azure SQL Database에서 제공되며, Azure SQL Managed Instance에서는 [지원되지 않습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale?view=azuresql).",
+    "body": "### Hyperscale, 지역 복제본 최대 4개 지원\n\nAzure SQL Database Hyperscale을 쓰는 팀은 주 데이터베이스에 geo-replica(지역 복제본)를 최대 4개까지 만들 수 있습니다. 지역 복제본은 주 데이터베이스의 읽기 전용 사본으로, 읽기 요청을 분산하거나 장애 발생 시 주 데이터베이스 역할로 승격할 수 있습니다. Hyperscale에서는 지역 복제본을 [최대 4개까지 구성할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale-replicas?view=azuresql).\n\n[[F1]]\n\n### 비동기 복제와 별도 서버 구성\n\n주 데이터베이스의 변경 사항은 복제본에 비동기적으로 복제됩니다. 따라서 복제 지연이 생길 수 있고, 장애 발생 시점에 따라 최근 변경 사항이 복제본에 아직 반영되지 않았을 수 있습니다. 지역 복제본은 지역 장애 복구와 지역 간 읽기 확장에 [활용할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql).\n\n각 복제본은 주 데이터베이스와 다른 논리 서버에 만들어야 하며, 같은 리전이나 다른 리전에 둘 수 있습니다. 하지만 같은 리전에 둔 복제본은 리전 전체 장애에 대비한 복구 수단이 아닙니다. 지역 장애 복구가 목적이라면 다른 리전을 선택하고, 읽기 확장이 목적이라면 복제 지연을 고려해 쿼리를 분산하는 편이 좋습니다. Hyperscale은 Azure SQL Database에서 제공되며, Azure SQL Managed Instance에서는 [지원되지 않습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale?view=azuresql).",
     "figures": [
       {
         "id": "F1",
         "kind": "scene",
-        "title": "Hyperscale 지역 복제본 최대 4개",
-        "caption": "같은 리전의 복제본은 읽기 확장에는 쓸 수 있지만, 리전 전체 장애의 복구 대상으로는 적합하지 않습니다.",
+        "title": "Hyperscale, 지역 복제본 최대 4개 지원",
+        "caption": "같은 리전의 복제본은 읽기 확장에는 쓸 수 있지만, 리전 전체 장애에 대비한 복구 수단으로는 적합하지 않습니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
@@ -92,7 +92,7 @@
         }
       }
     ],
-    "environment": "확인한 Azure SQL Database 1,364개는 모두 Korea Central의 General Purpose였고, Hyperscale 데이터베이스는 찾지 못했습니다. 따라서 현재 확인한 범위에서는 이번 기능을 직접 적용할 데이터베이스가 없습니다. 애플리케이션이 별도 데이터베이스에 의존하는지, 목록에 나타나지 않는 데이터베이스가 사용 중인지는 확인하지 못했습니다. Hyperscale 도입이나 마이그레이션을 검토할 때는 지역 복제본을 재해 복구와 읽기 확장 중 어떤 용도로 쓸지 설계 단계에서 정하십시오.",
+    "environment": "확인한 Azure SQL Database 1,364개는 모두 Korea Central 리전에 있었고, 서비스 계층은 General Purpose였습니다. Hyperscale 데이터베이스는 찾지 못했습니다. 따라서 현재 확인한 범위에서는 이번 기능을 직접 적용할 데이터베이스가 없습니다. 애플리케이션이 별도 데이터베이스에 의존하는지, 목록에 없는 데이터베이스를 사용 중인지는 확인하지 못했습니다. Hyperscale 도입이나 마이그레이션을 검토할 때는 설계 단계에서 지역 복제본을 재해 복구와 읽기 확장 중 어떤 용도로 쓸지 정하는 편이 좋습니다.",
     "impact_groups": [],
     "actions": [],
     "open_questions": [],
@@ -110,7 +110,7 @@
       {
         "title": "Active geo-replication",
         "url": "https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql",
-        "note": "지역 복제, 비동기 복제와 장애 복구 동작"
+        "note": "지역 복제와 비동기 복제, 장애 복구 동작"
       }
     ],
     "trace_id": ""

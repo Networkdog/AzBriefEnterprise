@@ -36,7 +36,7 @@
     "impact_level": "low",
     "relevance": "not_relevant",
     "effective_date": "2026-12",
-    "body": "### IP 주소 목록 대신 Service Tag로 인바운드 허용\n\nNetwork Security Perimeter의 인바운드 규칙에서 Service Tag를 지정해 Azure 서비스의 트래픽을 허용할 수 있습니다. Network Security Perimeter는 가상 네트워크 밖에 있는 PaaS 리소스에 대한 공용 액세스를 [규칙으로 제어합니다](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts). 이전에는 서비스 IP 주소가 바뀌면 허용 목록도 직접 관리해야 했지만, 이제 Microsoft가 Service Tag의 주소 범위를 자동으로 갱신하므로 목록을 직접 [수정할 필요가 없습니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).\n\n[[F1]]\n\nService Tag는 Azure 서비스가 사용하는 IP 주소 범위를 묶은 이름입니다. 지원되는 태그만 선택할 수 있고, 기존 CIDR 기반 규칙도 계속 쓸 수 있습니다.\n\n### Key Vault 등 지원되는 리소스에서만 사용 가능\n\n이 기능은 Network Security Perimeter에 연결된 Azure Key Vault, Azure Monitor, Azure AI Search, Event Hubs, Azure Service Bus에서 사용할 수 있습니다. Azure Storage는 인바운드 Service Tag 규칙을 지원하지 않으므로 사용하지 마십시오.\n\n다만 태그에는 Microsoft가 소유한 여러 서비스 인스턴스의 IP 주소가 포함될 수 있어 허용 범위가 넓어질 수 있습니다. 요구에 맞는 가장 좁은 태그를 고르고, 가능하면 리전 태그를 사용하십시오. Enforced mode로 전환하기 전에 Transition mode에서 연결 및 액세스 로그를 확인하고, 규칙이 제대로 작동하는지 검증한 뒤 중복 CIDR 규칙을 제거하십시오.",
+    "body": "### IP 주소 목록 대신 Service Tag로 인바운드 트래픽 허용\n\nNetwork Security Perimeter의 인바운드 규칙에서 Service Tag를 지정해 Azure 서비스의 트래픽을 허용할 수 있습니다. Network Security Perimeter는 가상 네트워크 밖에 있는 PaaS 리소스에 대한 공용 액세스를 [규칙으로 제어합니다](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts). 이전에는 서비스의 IP 주소가 바뀔 때마다 허용 목록을 직접 관리해야 했지만, 이제는 Microsoft가 Service Tag에 포함된 주소 범위를 자동으로 갱신하므로 목록을 [수정하지 않아도 됩니다](https://learn.microsoft.com/en-us/azure/private-link/configure-network-security-perimeter-service-tag).\n\n[[F1]]\n\nService Tag는 Azure 서비스에서 사용하는 IP 주소 범위를 묶어 부르는 이름입니다. 지원되는 태그만 선택할 수 있고, 기존 CIDR 기반 규칙도 계속 쓸 수 있습니다.\n\n### Key Vault 등 지원되는 리소스에서만 사용 가능\n\n이 기능은 Network Security Perimeter에 연결된 Azure Key Vault, Azure Monitor, Azure AI Search, Event Hubs, Azure Service Bus에서 사용할 수 있습니다. Azure Storage에서는 인바운드 Service Tag 규칙을 사용할 수 없습니다.\n\n다만 태그에는 Microsoft가 소유한 여러 서비스 인스턴스의 IP 주소가 포함될 수 있어 허용 범위가 넓어질 수 있습니다. 요구 사항을 충족하는 태그 중 범위가 가장 좁은 것을 선택하고, 가능하면 리전 태그를 사용하는 편이 좋습니다. Enforced mode로 전환하기 전에 Transition mode에서 연결 및 액세스 로그를 확인해 규칙이 제대로 작동하는지 검증하고, 이후 중복 CIDR 규칙을 제거하는 편이 좋습니다.",
     "figures": [
       {
         "id": "F1",
@@ -98,7 +98,7 @@
         }
       }
     ],
-    "environment": "현재 구독에서 Network Security Perimeter를 사용하는 리소스는 찾지 못해, 이 기능을 바로 적용할 워크로드는 없습니다. Key Vault와 Storage 계정은 있지만, 둘 다 Network Security Perimeter에 연결되어 있지 않습니다. Storage는 인바운드 Service Tag 규칙도 지원하지 않습니다.",
+    "environment": "현재 구독에서는 Network Security Perimeter를 사용하는 리소스를 찾지 못했습니다. 따라서 이 기능을 바로 적용할 워크로드는 없습니다. Key Vault와 Storage 계정은 있지만, 둘 다 Network Security Perimeter에 연결되어 있지 않습니다. Storage는 인바운드 Service Tag 규칙도 지원하지 않습니다.",
     "impact_groups": [],
     "actions": [],
     "open_questions": [],

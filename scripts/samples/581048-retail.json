@@ -38,12 +38,12 @@
     "impact_level": "medium",
     "relevance": "opportunity",
     "effective_date": "2026-11",
-    "body": "### 구독이 달라도 VM 백업을 한곳에서 관리\n\n다른 구독에 있는 가상 머신(VM)도 한곳에서 보호하려는 경우 이 기능을 사용할 수 있습니다. Recovery Services vault는 백업 복구 지점을 보관하고 정책을 관리합니다. 이전에는 다른 구독의 VM을 같은 vault에서 보호할 수 없었습니다. Azure Backup은 2026년 11월부터 [교차 구독 백업을 정식 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-arm-vms-prepare).\n\nVM과 vault가 서로 다른 구독에 있어도 vault에서 VM을 선택해 보호할 수 있습니다. 백업 정책에 설정된 일정에 따라 Azure Backup이 VM 디스크의 스냅샷을 만듭니다. 이후 백업 데이터를 [vault로 옮겨 복구 지점으로 저장합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-vms-introduction). 중앙 관리 구독에 vault를 두면 구독별 백업 운영을 한곳에 모을 수 있습니다.\n\n[[F1]]\n\n### 같은 테넌트·리전에서만 교차 구독 백업 가능\n\n구독이 달라도 VM과 vault는 같은 테넌트와 리전에 있어야 합니다. 교차 구독 백업은 [모든 Azure 리전에서 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 따라서 Korea Central에 있는 VM은 같은 리전의 vault로 백업할 수 있습니다.\n\nConfidential VM은 이 기능으로 백업할 수 없습니다. 이 기능으로 기존 백업 데이터를 다른 vault로 [옮길 수도 없습니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 대상 VM의 보안 유형과 현재 보호 상태를 살핀 뒤 새 백업 구성을 설계해야 합니다.\n\n[[F2]]",
+    "body": "### 구독이 달라도 VM 백업을 한곳에서 관리\n\n다른 구독에 있는 가상 머신(VM)도 한곳에서 보호하려는 경우 이 기능을 사용할 수 있습니다. Recovery Services vault는 백업 복구 지점을 보관하고 정책을 관리합니다. 이전에는 다른 구독의 VM을 같은 vault에서 보호할 수 없었습니다. Azure Backup은 2026년 11월부터 [교차 구독 백업을 정식 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-arm-vms-prepare).\n\nVM과 vault가 서로 다른 구독에 있어도 vault에서 VM을 선택해 보호할 수 있습니다. 백업 정책에 설정된 일정에 따라 Azure Backup이 VM 디스크의 스냅샷을 만듭니다. 이후 백업 데이터를 [vault로 옮겨 복구 지점으로 저장합니다](https://learn.microsoft.com/en-us/azure/backup/backup-azure-vms-introduction). 중앙 관리 구독에 vault를 두면 구독별 백업 운영을 한곳에 모을 수 있습니다.\n\n[[F1]]\n\n### 교차 구독 백업은 같은 테넌트·리전에서만 가능\n\n구독이 달라도 VM과 vault는 같은 테넌트와 리전에 있어야 합니다. 모든 Azure 리전에서 교차 구독 [백업을 지원합니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 따라서 Korea Central에 있는 VM은 같은 리전의 vault로 백업할 수 있습니다.\n\nConfidential VM은 이 기능으로 백업할 수 없습니다. 이 기능으로 기존 백업 데이터를 다른 vault로 [옮길 수도 없습니다](https://learn.microsoft.com/en-us/azure/backup/backup-support-matrix-iaas). 대상 VM의 보안 유형과 현재 보호 상태를 살핀 뒤 새 백업 구성을 설계해야 합니다.\n\n[[F2]]",
     "figures": [
       {
         "id": "F1",
         "kind": "scene",
-        "title": "다른 구독의 VM도 한 vault로 백업",
+        "title": "다른 구독의 VM도 한 vault에 백업",
         "caption": "여러 구독의 백업 관리를 중앙화할 수 있지만, VM과 vault는 같은 테넌트와 리전에 있어야 합니다.",
         "image_url": "",
         "image_alt": "",
@@ -82,13 +82,13 @@
               "state": "new"
             }
           ],
-          "limit": "같은 테넌트·리전만 지원"
+          "limit": "같은 테넌트·리전에서만 지원"
         }
       },
       {
         "id": "F2",
         "kind": "scene",
-        "title": "Confidential VM은 교차 구독 백업 제외",
+        "title": "Confidential VM은 교차 구독 백업 대상에서 제외",
         "caption": "이미 백업된 데이터를 다른 vault로 옮기는 기능은 지원하지 않으므로 새 백업 구성을 검토해야 합니다.",
         "image_url": "",
         "image_alt": "",
@@ -122,11 +122,11 @@
               "state": "limited"
             }
           ],
-          "limit": "같은 테넌트·리전만 지원"
+          "limit": "같은 테넌트·리전에서만 지원"
         }
       }
     ],
-    "environment": "한빛의 Recovery Services vault는 hanbit-prod에 있고, ERP VM 3대와 개발 점프 VM 1대는 hanbit-prod·hanbit-dev에 있습니다. 모두 Korea Central이므로 구독·리전 조건은 맞습니다. 보호 여부와 Confidential VM 여부는 확인되지 않았습니다. Backup center의 보호 항목과 VM 보안 유형을 확인한 뒤, 조건을 충족하면 rsv-erp-prod를 중앙 vault로 활용하는 방안을 검토할 수 있습니다.",
+    "environment": "한빛의 Recovery Services vault는 hanbit-prod에 있고, ERP VM 3대와 개발 점프 VM 1대는 hanbit-prod와 hanbit-dev 구독에 나뉘어 있습니다. 모두 Korea Central에 있으므로 구독과 리전 조건을 충족합니다. VM의 현재 보호 상태와 Confidential VM 해당 여부는 아직 확인되지 않았습니다. Backup center에서 보호 항목과 VM 보안 유형을 확인한 뒤, 조건을 충족하면 rsv-erp-prod를 중앙 vault로 활용하는 방안을 검토할 수 있습니다.",
     "actions": [],
     "open_questions": [],
     "references": [

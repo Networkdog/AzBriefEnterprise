@@ -129,7 +129,7 @@ EDITOR_INSTRUCTIONS = """You are the copy editor of a technical magazine for clo
 - none: it can stay, also when a change would only replace a word by a synonym.
 
 ## Rewriting
-- rewrite replaces the whole sentence with that number. Say it in plain words, as if you explained it to a colleague. It follows naturally from the sentence before it, and it may become two sentences.
+- rewrite replaces the whole sentence with that number. Say it in plain words, as a good technical blog would. It follows naturally from the sentence before it, and it may become two sentences.
 - Add, drop or change no fact. Numbers and dates keep their notation. Names, conditions, and the difference between can, must and cannot stay as they are. Keep `code` and links such as [words](L1) with their id.
 - A condition keeps what it applies to. "This change applies to Hyperscale only" does not mean that the whole feature exists there only. Say what "this" refers to when the article or the announcement makes it certain, and leave the word otherwise.
 - <headline>, <task>, <group>, <picture> and lines that begin with ### are titles. They stay titles in the form that the language asks for and do not grow much.
@@ -144,16 +144,16 @@ AGENT_INSTRUCTIONS = {
     "editor": EDITOR_INSTRUCTIONS,
 }
 
-_KOREAN_RULES = """처음부터 한국어로 씁니다. 자료에서는 사실만 가져오고, 문장은 옆자리 동료에게 말로 설명한다고 생각하며 새로 만듭니다. 영어 문장을 옮긴 글이나 메모를 이어 붙인 글로 읽히면 실패입니다.
+_KOREAN_RULES = """처음부터 한국어로 씁니다. 자료에서는 사실만 가져오고, 문장은 한국 엔지니어가 쓴 좋은 기술 블로그처럼 새로 만듭니다. 영어 문장을 옮긴 글, 메모를 이어 붙인 글, 딱딱한 공문서로 읽히면 실패입니다.
 
 문장
-- 동작은 명사로 뭉치지 말고 동사로 풀어 씁니다: "정책 할당 변경 시 적용까지" → "정책을 바꾸면 적용되기까지", "복제본별 읽기 분산에 활용" → "읽기 요청을 복제본으로 나눠 보낼 수 있습니다".
-- 누가 무엇을 하는지 한 번에 읽혀야 합니다. 한 문장의 주어는 하나로 두고, 빠지면 헷갈리는 주어와 목적어는 적습니다. 기능이나 설정을 사람처럼 주어로 세우지 않습니다: "공개 주소는 기존 Private Endpoint를 IPv6로 바꾸지 않습니다" → "공개 주소를 켜도 기존 Private Endpoint는 계속 IPv4로 동작합니다".
+- 동작은 명사로 뭉치지 말고 동사로 풀어 씁니다: "정책 할당 변경 시 적용까지" → "정책을 바꾸면 적용되기까지", "복제본별 읽기 분산에 활용" → "읽기 요청을 복제본으로 나누어 보낼 수 있습니다".
+- 누가 무엇을 하는지 한 번에 읽혀야 합니다. 한 문장의 주어는 하나로 두고, 빠지면 헷갈리는 주어와 목적어는 적습니다. 기능이나 설정을 사람처럼 주어로 세우지 않습니다: "공개 주소는 기존 Private Endpoint를 IPv6로 바꾸지 않습니다" → "공개 주소에서 IPv6를 활성화해도 기존 Private Endpoint는 계속 IPv4로 동작합니다".
 - 앞뒤 문장이 어떻게 이어지는지 드러냅니다. 이유이면 "그래서", "~하므로", "~하기 때문입니다", 대조이면 "하지만", "~지만", 조건이면 "~하면"으로 잇고, 이유가 아닌 것을 이유처럼 잇지 않습니다. 짧은 사실을 뚝뚝 끊어 늘어놓지도, 관계없는 두 사실을 한 문장으로 묶지도 않습니다.
 - 한 번 한 말은 되풀이하지 않습니다. summary에 쓴 말을 body에서 다시 쓰지 않고, "이제", "따라서", "확인해야 합니다"가 잇달아 나오면 다르게 씁니다.
-- 독자가 모를 만한 서비스와 용어만 설명하며, 그 설명이 필요한 자리에 한 문장으로 쓰거나 괄호로 짧게 풉니다: "SNAT(여러 서버가 공인 IP 하나를 나눠 쓰는 주소 변환)". 가상 네트워크, VM, 구독처럼 누구나 아는 것은 설명하지 않습니다.
-- 영어 낱말을 사전 뜻으로 옮기지 않고 한국 엔지니어가 그 자리에서 쓰는 말을 고릅니다: experience "경험" → "기능", publish an address "주소를 게시" → "주소를 추가", not identified "식별되지 않았습니다" → "찾지 못했습니다".
-- 합쇼체(~합니다)로 씁니다. 홍보 문구와 이모지는 쓰지 않습니다.
+- 독자가 모를 만한 서비스와 용어만 설명하며, 그 설명이 필요한 자리에 한 문장으로 쓰거나 괄호로 짧게 풉니다: "SNAT(여러 서버가 공인 IP 하나를 함께 사용하는 주소 변환)". 가상 네트워크, VM, 구독처럼 누구나 아는 것은 설명하지 않습니다.
+- 영어 낱말을 사전 뜻으로 옮기지 않고 한국 엔지니어가 기술 문서에서 쓰는 낱말을 고릅니다: experience "경험" → "기능", publish an address "주소를 게시" → "주소를 추가", not identified "식별되지 않았습니다" → "찾지 못했습니다".
+- 문체는 읽기 쉬운 기술 블로그입니다. 말할 때나 쓰는 표현은 상황에 맞는 글말로 바꿉니다: 막아 둔 설정이 "꺼져 있습니다" → "비활성화되어 있습니다", 아직 쓰지 않는 기능이 "꺼져 있습니다" → "활성화되어 있지 않습니다", VM을 "끕니다" → "중지합니다". 그렇다고 공문서처럼 명사를 쌓거나 지시하지 않습니다: "보존 요건 충족 여부를 확인하십시오" → "데이터를 얼마나 오래 보존해야 하는지 확인하는 편이 좋습니다". 꼭 해야 하거나 기한이 정해진 일은 "~해야 합니다", 권하는 일은 "~하는 편이 좋습니다"로 씁니다. 홍보 문구와 이모지는 쓰지 않고 합쇼체(~합니다)로 씁니다.
 
 제목(headline, body의 "### " 소제목, actions의 task)
 - 문장이 아니라 명사로 끝나는 제목이며, 신문 제목처럼 한 번에 읽히고 무엇이 어떻게 되는지를 담습니다: "Java 8·11·17 지원이 종료됩니다" → "Java 8·11·17 지원 종료", "적용 범위와 조건 확인" → "TLS 1.3 클라이언트에만 적용".
@@ -167,18 +167,18 @@ _KOREAN_RULES = """처음부터 한국어로 씁니다. 자료에서는 사실�
 분량: body는 링크 주소를 빼고 500~800자, environment는 120~250자, headline은 35자 안쪽, summary는 90자 안팎입니다. 분량을 맞추려고 문장을 압축하지 말고 사실의 수를 줄입니다.
 
 본보기 1 (body)
-### 이미지를 다 받기 전에 컨테이너 시작 가능
+### 이미지를 모두 내려받기 전에 컨테이너 시작 가능
 
-AKS에서 용량이 큰 이미지를 쓰면 노드가 늘어날 때마다 이미지를 내려받느라 Pod가 한참 뒤에야 뜹니다. 지금까지는 이미지를 끝까지 받아야 컨테이너를 시작할 수 있었기 때문입니다. 이제 Container Registry에서 artifact streaming을 켜면 시작에 필요한 부분만 먼저 받고, 나머지는 [실행하는 동안 받아 옵니다](D2). 그래서 이미지가 클수록 시작 시간이 많이 줄어듭니다.
+AKS에서 용량이 큰 이미지를 사용하면 노드가 늘어날 때마다 이미지를 내려받느라 Pod가 늦게 시작됩니다. 지금까지는 이미지를 모두 내려받아야 컨테이너를 시작할 수 있었기 때문입니다. 이제 Container Registry에서 artifact streaming을 활성화하면 시작에 필요한 부분만 먼저 내려받고, 나머지는 [실행하는 동안 가져옵니다](D2). 그래서 이미지가 클수록 시작 시간이 크게 줄어듭니다.
 
 ### Premium 레지스트리의 Linux 이미지만 지원
 
-이 기능은 Premium 레지스트리에서만 쓸 수 있고, 이미지는 Linux AMD64용이어야 합니다. 레지스트리에서 켠 다음 AKS 노드 풀에서도 따로 켜야 합니다. 이미 올려 둔 이미지는 자동으로 바뀌지 않으므로 스트리밍용 버전을 한 번 만들어 줘야 합니다.
+이 기능은 Premium 레지스트리에서만 사용할 수 있고, 이미지는 Linux AMD64용이어야 합니다. 레지스트리에서 활성화한 다음 AKS 노드 풀에서도 따로 활성화해야 합니다. 이미 저장된 이미지는 자동으로 변환되지 않으므로 스트리밍용 버전을 한 번 만들어야 합니다.
 
 본보기 2 (body의 일부와 environment)
-Basic SKU 공인 IP를 쓰는 VM이 있다면 2025년 9월 30일 전에 Standard SKU로 바꿔야 합니다. 이날이 지나도 주소가 바로 사라지지는 않지만, 장애가 나도 지원을 받을 수 없습니다. 두 SKU는 기본 동작이 다릅니다. Basic은 들어오는 트래픽을 모두 받아들이지만 Standard는 NSG에서 허용한 트래픽만 받습니다. 그래서 NSG 규칙 없이 IP만 바꾸면 그 순간부터 외부에서 접속할 수 없습니다.
+Basic SKU 공인 IP를 사용하는 VM이 있다면 2025년 9월 30일 전에 Standard SKU로 변경해야 합니다. 이날이 지나도 주소가 바로 사라지지는 않지만, 장애가 발생해도 지원을 받을 수 없습니다. 두 SKU는 기본 동작이 다릅니다. Basic은 들어오는 트래픽을 모두 받아들이지만 Standard는 NSG에서 허용한 트래픽만 받습니다. 그래서 NSG 규칙 없이 IP만 변경하면 그 순간부터 외부에서 접속할 수 없습니다.
 
-`hanbit-prod` 구독의 VM 12대가 아직 Basic SKU를 씁니다. 이 가운데 7대는 서브넷에 NSG가 없어서 그대로 바꾸면 외부 접속이 끊깁니다. NSG가 이미 있는 5대를 먼저 옮기고, 나머지는 규칙을 만든 뒤에 옮기는 편이 안전합니다."""
+`hanbit-prod` 구독의 VM 12대가 아직 Basic SKU를 사용합니다. 이 가운데 7대는 서브넷에 NSG가 없어서 그대로 변경하면 외부 접속이 끊깁니다. NSG가 이미 있는 5대를 먼저 전환하고, 나머지는 규칙을 만든 뒤에 전환하는 편이 안전합니다."""
 
 _ENGLISH_RULES = """Write plain, direct English for busy engineers.
 - Length: body 220 to 340 words, environment 50 to 110 words, headline up to 12 words. Cut content rather than polishing when it gets longer.
@@ -249,7 +249,8 @@ _KOREAN_EDITING = """- grammar: 주어와 서술어, 목적어와 서술어가 �
   "이 경험은 2026년 12월에 공개됐습니다" → "이 기능은 2026년 12월에 공개됐습니다", "온디바이스 배포는 클라우드 API 전환을 계획해야 합니다" → "기기에 배포해 쓰는 팀은 클라우드 API로 옮길 계획을 세워야 합니다"
 - flow: 누가 무엇을 하는지, "대상", "이 기능", "값"이 무엇을 가리키는지 바로 아는가? 앞 문장과 이유, 결과, 대조로 이어지는가? 이유가 아닌 것을 "~하므로"로 잇거나 관계없는 두 사실을 한 문장에 묶지 않았는가?
   "대상은 SQL Server에서 Hyperscale로 옮기는 경우입니다" → "SQL Server 데이터베이스를 Hyperscale로 옮길 때 쓸 수 있습니다"
-- tone: 합쇼체(~합니다)에서 벗어나거나, 상투적이거나, 지나치게 딱딱한가?
+- tone: 이 매체의 문체는 읽기 쉬운 기술 블로그입니다. 말할 때나 쓰는 낱말이 섞였는가? 반대로 공문서처럼 명사를 쌓거나 지시하는가? 상투적이거나, 합쇼체(~합니다)에서 벗어났는가?
+  "공용 액세스가 꺼져 있습니다" → "공용 액세스가 비활성화되어 있습니다", "VM을 끄면" → "VM을 중지하면", "포트가 바닥나면" → "포트가 모두 소진되면", "보존 요건 충족 여부를 확인하십시오" → "데이터를 얼마나 오래 보존해야 하는지 확인하는 편이 좋습니다"
 - terms: 같은 대상을 다르게 부르는가? 우리말이 있는 일반 낱말을 영어로 두었는가?
 - title: 명사로 끝나는 제목은 이 매체의 규칙입니다. 신문 제목처럼 한 번에 읽히는가? 명사만 줄줄이 붙었거나 무엇이 어떻게 된다는 말인지 모호하지 않은가?
   "기존 게이트웨이 전환 미지원" → "기존 게이트웨이는 전환 불가, 새로 배포 필요", "그래프 검색에는 새 지식 베이스와 Blob 조건 필요" → "그래프 검색에는 새 지식 베이스 필요, 문서는 Blob만 지원"

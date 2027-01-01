@@ -51,13 +51,22 @@ _KOREAN_NUMERAL = re.compile(rf"(?<![가-힣])({'|'.join(_KOREAN_NUMERALS)}) ")
 _OWN_SCRIPT = re.compile(r"[가-힣ぁ-ヿ一-鿿]")
 _NEGATION = {
     "ko": re.compile(
-        r"않|없|못|(?<!뿐 )(?<!뿐만 )아니|아닌|아닙|아님|안 [되돼됩됨된]|불가|미지원|비권장"
+        r"않|없|못|(?<!뿐 )(?<!뿐만 )아니|아닌|아닙|아님|안 [되돼됩됨된]|불가|어긋|"
+        r"(?<![가-힣])[비미](?:지원|권장|준수|호환|적용|사용|설정|충족)"
     ),
     "ja": re.compile(r"ない|ません|なく|なし|ず|不可|未対応|非対応"),
     "": re.compile(
         r"\b(?:not|no|none|never|cannot|without|nor|neither|un\w+able)\b|n['’]t\b", re.I
     ),
 }
+# What is on or off: 꺼져 있다, 비활성화되어 있다, and 활성화되어 있지 않다 say the same.
+_SWITCH = re.compile(
+    r"(?:(?P<off>비활성화?|(?<![가-힣])(?:꺼(?![내리려])|끄(?![덕집])|끈(?= )|끌(?= )|끕|끔))"
+    r"|활성화|(?<![가-힣])[켜켠켤켭켬])"
+    r"(?P<undone>[가-힣]{0,3}(?: 있)?지(?:는|도)? (?:않|못))?"
+)
+_STOPPED = re.compile(r"중지|정지|차단|해제|제거|숨[기긴김겨]")  # other words for off
+_WRITTEN = "말할 때 쓰는 낱말입니다. 활성화·비활성화, 시작·중지, 사용 가운데 맞는 글말로 씁니다"
 _SENTENCE_END = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[^\s\d][.!?])\s+(?=\S)|(?<=。)(?=\S)")
 # What stands in front of the words of a line: heading, list item, quotation.
 _LEAD = re.compile(r"\s*(?:#+ |[-*+] |\d+[.)] |> )?")
@@ -155,12 +164,22 @@ class CopyDesk:
             heading = "### " if kind == "body" and sentence.title else ""
             lines.append(f"[{number}] {heading}{sentence.words}")
         language = self.report.language
-        return (
-            f"## Announcement\n{self.report.update_title}\n\n"
-            f"## Language\n{get_language(language).english_name}\n\n"
-            f"## What to ask of every sentence\n{editing_criteria(language)}\n\n"
-            "## Article\n" + "\n".join(lines)
-        )
+        certain = [
+            f"[{number}] {issue}"
+            for number, sentence in enumerate(self._sentences, start=1)
+            for issue in _weak_spots(sentence.words, language)
+        ]
+        sections = [
+            ("Announcement", self.report.update_title),
+            ("Language", get_language(language).english_name),
+            ("What to ask of every sentence", editing_criteria(language)),
+            (
+                "Found by a program",
+                "\n".join(["These sentences are never none.", *certain]) if certain else "",
+            ),
+            ("Article", "\n".join(lines)),
+        ]
+        return "\n\n".join(f"## {title}\n{text}" for title, text in sections if text)
 
     def read(self, answer: str) -> LanguageReview:
         """Score the report by the verdicts of the editor.
@@ -290,8 +309,7 @@ class CopyDesk:
             return "number"
         if missing_names(old, new) or missing_names(new, self._known):
             return "name"
-        negation = _NEGATION.get(language, _NEGATION[""])
-        if bool(negation.search(old)) != bool(negation.search(new)):
+        if _turned(old, new, language):
             return "negation"
         kind = self._texts[sentence.text][0]
         prose = not sentence.title and kind not in _PHRASES
@@ -299,7 +317,7 @@ class CopyDesk:
             return "length"
 
         def weak(text: str) -> bool:
-            issues = phrase_issues(text, language)
+            issues = _weak_spots(text, language)
             if sentence.title:
                 issues += title_issues([as_title(text, language)], language)
                 issues += heading_issues(f"### {text}", language) if kind == "body" else []
@@ -346,6 +364,38 @@ def _sentences(index: int, kind: str, text: str) -> list[_Sentence]:
                 opens = False
             begin = following
     return found
+
+
+def _weak_spots(text: str, language: str) -> list[str]:
+    """What code recognizes as weak for certain, with the way out."""
+    issues = phrase_issues(text, language)
+    if language == "ko":
+        spoken = [f'"{word[0]}"' for word in _SWITCH.finditer(text) if "활성" not in word[0]]
+        issues += [f"{_WRITTEN}: {', '.join(spoken)}"] if spoken else []
+    return issues
+
+
+def _turned(old: str, new: str, language: str) -> bool:
+    """Whether a rewrite denies what the sentence says, or switches on what is off."""
+    if language != "ko":
+        negation = _NEGATION.get(language, _NEGATION[""])
+        return bool(negation.search(old)) != bool(negation.search(new))
+    (off, denied), (now_off, now_denied) = _stance(old), _stance(new)
+    changed = denied != now_denied
+    if len(off) == len(now_off) == 1:
+        # 켜지는 것은 아니다 became 활성화되지 않는다: with both changed, the meaning is the same.
+        return (off != now_off) != changed
+    if (True in off) != (True in now_off):
+        # Only one of them says "off" with a word for it, the other one as in 해제하다 or 쓰지 않다.
+        other, denies = (new, now_denied) if True in off else (old, denied)
+        return changed if _STOPPED.search(other) else not denies
+    return changed
+
+
+def _stance(text: str) -> tuple[set[bool], bool]:
+    """Whether a Korean sentence says that something is off, and whether it denies the rest."""
+    off = {bool(word["off"]) != bool(word["undone"]) for word in _SWITCH.finditer(text)}
+    return off, bool(_NEGATION["ko"].search(_SWITCH.sub("", text)))
 
 
 def _numbers(text: str, spelled_out: bool = False) -> list[str]:

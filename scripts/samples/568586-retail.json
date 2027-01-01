@@ -40,7 +40,7 @@
     "impact_level": "high",
     "relevance": "relevant",
     "effective_date": "2027-09-01",
-    "body": "### Java 8·11·17 앱, 지원 종료 뒤에도 실행되지만 패치는 중단\n\nJava 8·11·17을 쓰는 Function App은 2027년 9월 1일 이후에도 실행될 수 있지만, 보안 업데이트와 Microsoft 고객 [지원을 받지 못합니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy). Azure Functions는 HTTP 요청이나 타이머처럼 정해 둔 트리거가 발생할 때 코드를 실행하는 서비스입니다. 지원이 끝난 런타임으로 업무 코드를 계속 돌리면 보안 취약점에 대응할 패치와 장애 지원이 끊기므로, 마감 전에 Java 25로 올려야 합니다.\n\n[[F1]]\n\n### Java 25는 정식 출시, Java 21은 2028년 9월까지 지원\n\n지금까지는 Java 8·11·17도 Azure Functions에서 지원했지만, 이 버전들은 모두 2027년 9월에 지원이 끝납니다. Java 21은 2028년 9월까지, Java 25는 [2029년 5월까지 지원됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages). 앱 코드에 설정한 Java 버전은 `pom.xml`과 Azure의 Java 설정에서 일치해야 합니다. 먼저 [Java 프로젝트 설정](https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-java), 패키지 의존성, 바인딩 확장이 Java 25와 호환되는지 확인한 뒤 로컬에서 테스트해야 합니다. 코드를 배포한 뒤 Windows 앱의 Java 버전을 바꾸면 앱이 재시작됩니다. 따라서 [운영체제와 호스팅 플랜에 맞는 절차](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions)에 따라 변경을 계획해야 합니다.\n\n[[F2]]",
+    "body": "### Java 8·11·17 앱, 지원 종료 뒤에도 실행되지만 보안 업데이트는 중단\n\nJava 8·11·17을 쓰는 Function App은 2027년 9월 1일 이후에도 실행될 수 있지만, 보안 업데이트와 Microsoft 고객 [지원을 받지 못합니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy). Azure Functions는 HTTP 요청이나 타이머처럼 정해 둔 트리거가 발생할 때 코드를 실행하는 서비스입니다. 지원이 끝난 런타임으로 업무 코드를 계속 돌리면 보안 취약점에 대응할 패치와 장애 지원이 끊기므로, 마감 전에 Java 25로 올려야 합니다.\n\n[[F1]]\n\n### Java 25는 정식 출시, Java 21은 2028년 9월까지 지원\n\n지금까지는 Java 8·11·17도 Azure Functions에서 지원했지만, 이 버전들은 모두 2027년 9월에 지원이 끝납니다. Java 21은 2028년 9월까지, Java 25는 [2029년 5월까지 지원됩니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages). 앱에 지정한 Java 버전은 `pom.xml`의 설정 및 Azure의 Java 설정과 일치해야 합니다. 먼저 [Java 프로젝트 설정](https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-java), 패키지 의존성, 바인딩 확장이 Java 25와 호환되는지 확인한 뒤 로컬에서 테스트해야 합니다. 코드를 배포한 뒤 Windows 앱의 Java 버전을 바꾸면 앱이 재시작됩니다. 따라서 [운영체제와 호스팅 플랜에 맞는 절차](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions)를 확인해 변경을 계획해야 합니다.\n\n[[F2]]",
     "figures": [
       {
         "id": "F1",
@@ -100,7 +100,7 @@
         "scene": null
       }
     ],
-    "environment": "확인된 대상은 Korea Central의 Function App 3개입니다. `hanbit-prod / func-order-api`(Java 11)와 `hanbit-prod / func-settlement`(Java 17)은 주문·결제 프로덕션 환경의 Windows PremiumV3 앱이며, `hanbit-dev / func-dev-poc`은 Java 8을 쓰는 Windows Dynamic 앱입니다. 코드와 의존성이 Java 25와 호환되는지 검증해야 하며, 프로덕션 변경은 수요일 새벽 점검 시간에 맞추는 편이 안전합니다. 나머지 Function App 1개의 런타임은 확인되지 않아 소유 팀이 앱 설정의 `FUNCTIONS_WORKER_RUNTIME` 값을 확인해야 합니다.",
+    "environment": "확인된 대상은 Korea Central의 Function App 3개입니다. `hanbit-prod / func-order-api`(Java 11)와 `hanbit-prod / func-settlement`(Java 17)은 주문·결제 프로덕션 환경의 Windows PremiumV3 앱이며, `hanbit-dev / func-dev-poc`은 Java 8을 쓰는 Windows Dynamic 앱입니다. Java 25와 코드 및 의존성의 호환성을 검증하고, 프로덕션 앱은 수요일 새벽 점검 시간에 변경하는 편이 안전합니다. 나머지 Function App 1개의 런타임은 확인되지 않아 소유 팀이 앱 설정의 `FUNCTIONS_WORKER_RUNTIME` 값을 확인해야 합니다.",
     "impact_groups": [
       {
         "id": "G1",

@@ -40,7 +40,7 @@ AzBrief는 Azure Updates 피드를 읽고 공지마다 짧은 해설서를 씁�
 ## 해설서의 구성
 
 Azure 공지는 몇 문장으로 짧고, 독자가 그 서비스를 이미 안다고 가정합니다. AzBrief는 우리 조직을 잘 아는
-Cloud Solution Architect가 동료에게 설명하듯 공지를 다시 씁니다. 독자는 Azure에서 워크로드를 설계하거나
+Cloud Solution Architect가 기술 블로그에 쓰듯 공지를 다시 풀어 씁니다. 독자는 Azure에서 워크로드를 설계하거나
 구축하고 운영하는 담당자입니다.
 
 | 구성 | 내용 |

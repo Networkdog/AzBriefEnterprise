@@ -11,6 +11,7 @@ description: 'Make generated text read as if a native engineer wrote it (ko, en,
 | `EDITOR_INSTRUCTIONS`, `_KOREAN_EDITING`, `_ENGLISH_EDITING`, `_JAPANESE_EDITING` in `instructions.py` | What the editor asks of every sentence of the finished report |
 | [`editing.py`](../../../src/agent/editing.py) | The editing step: verdicts, score, and which rewrites are taken over |
 | `_KOREAN_PHRASES` in [`checks.py`](../../../src/agent/checks.py) | Constructions that send a draft back once and that an edit must not bring in |
+| `_weak_spots()` in `editing.py` | What code points out to the editor by sentence number: those constructions and spoken words such as 켜다 and 끄다 |
 | `tidy_text()` in `checks.py` | Corrections that never change the meaning |
 | [`src/i18n/labels`](../../../src/i18n/labels) | Fixed texts of pages and mails |
 
@@ -60,6 +61,25 @@ texts. The log of a real run has the score of every report before its correction
 6. **Test both ways.** A pattern has to catch the bad sentences and leave the recommended rewrites alone
    (`tests/test_writing.py`). A new check on rewrites goes into `tests/test_editing.py`.
 7. **Write again and compare** as above, also with updates that you did not tune with.
+
+## Register
+
+The product owner wants a technical blog: easy to follow, in written and not in spoken language, and without the
+stiffness of an official report. Both sides need attention, because a correction of one produces the other.
+
+| Too spoken | Written | Too stiff | In a blog |
+|---|---|---|---|
+| 공용 액세스가 꺼져 있습니다 | 비활성화되어 있습니다 | 보존 요건 충족 여부를 확인하십시오 | 얼마나 오래 보존해야 하는지 확인하는 편이 좋습니다 |
+| 아직 쓰지 않는 기능이 꺼져 있습니다 | 활성화되어 있지 않습니다 | 분산 요구가 생기면 | 여러 곳으로 나누어 보내야 한다면 |
+| VM을 끄면, 포트가 바닥나면 | VM을 중지하면, 포트가 모두 소진되면 | 적용 대상을 특정할 수 없습니다 | 어디에 적용되는지 알 수 없습니다 |
+
+What has to be done or has a deadline is "~해야 합니다", advice is "~하는 편이 좋습니다". Measured with the same research
+material before and after this rule: 켜다 or 끄다 in 13 of 39 and then in none of 80 reports, spoken expressions 1.0 and 0.3
+per report, commands (~하십시오) 0.7 and 0.05, at the same language score. A first version of the rule had
+"설정했는지 확인하십시오" as an example, and the commands rose to 1.2.
+
+A rewrite must not turn "off" into "on". `_turned()` compares this by meaning: 꺼져 있다, 비활성화되어 있다, and 활성화되어
+있지 않다 are the same.
 
 ## What did and did not help
 

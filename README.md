@@ -41,8 +41,8 @@ anything. The articles are kept in a searchable Archive and sent as an email dig
 ## What an article contains
 
 Azure announcements are a few sentences long and assume that the reader knows the service. AzBrief
-rewrites them the way a Cloud Solution Architect who knows the organization would explain them to
-a colleague, for people who design, build, or operate workloads on Azure.
+rewrites them as a technical blog post by a Cloud Solution Architect who knows the organization, for
+people who design, build, or operate workloads on Azure.
 
 | Part | Content |
 |---|---|

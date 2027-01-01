@@ -33,14 +33,14 @@
     "update_id": "568586",
     "update_title": "Retirement: Support for Java 8, 11 and 17 in Azure Functions ends on September 1, 2027",
     "language": "ko",
-    "headline": "Azure Functions Java 8·11·17 지원 종료",
+    "headline": "Azure Functions의 Java 8·11·17 지원 종료",
     "summary": "Azure Functions에서 Java 8·11·17 지원이 2027년 9월 1일 끝나므로, 해당 버전을 쓰는 앱은 그 전에 업그레이드해야 합니다.",
     "category": "retirement",
     "importance": "high",
     "impact_level": "high",
     "relevance": "relevant",
     "effective_date": "2027-09-01",
-    "body": "### 지원 종료 뒤에도 앱은 실행되지만 보안 업데이트 중단\n\nJava 8·11·17로 Azure Functions 앱을 운영한다면 2027년 9월 1일 전에 버전을 올려야 합니다. Azure Functions는 요청이나 이벤트에 맞춰 코드를 실행하는 서비스입니다. 종료일 이후에도 앱은 계속 실행될 수 있지만 보안 업데이트는 제공되지 않고, Microsoft 고객 지원도 중단됩니다. 새 기능과 성능 개선도 적용되지 않습니다. 일부 [앱은 확장에 제한이 생길 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy).\n\n[[F1]]\n\n### Java 25로 업그레이드하되 Linux Consumption은 이전 필요\n\nJava 8·11·17은 종료일까지 지원되며, Java 25는 정식 출시되어 2029년 5월까지 지원됩니다. 다만 Linux Consumption에서 지원하는 마지막 버전은 Java 21이므로, Java 25를 쓰려면 [Flex Consumption으로 이전할 계획을 세워야 합니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages).\n\n업그레이드할 때는 `pom.xml`의 Java 버전과 라이브러리·바인딩 확장의 호환성을 확인하고 새 버전으로 로컬 테스트한 뒤 배포합니다. 이후 앱 설정에서 Java 버전을 바꾸고 함수 동작을 검증합니다. OS와 호스팅 플랜마다 변경 절차가 다르며, 스테이징 슬롯에서 테스트하는 것이 권장되지만 [Flex Consumption은 슬롯을 지원하지 않습니다](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions).",
+    "body": "### 지원 종료 뒤에도 앱은 실행, 보안 업데이트는 중단\n\nJava 8·11·17로 Azure Functions 앱을 운영한다면 2027년 9월 1일 전에 Java 버전을 업그레이드해야 합니다. Azure Functions는 요청이나 이벤트에 맞춰 코드를 실행하는 서비스입니다. 종료일 이후에도 앱은 계속 실행될 수 있지만 보안 업데이트는 제공되지 않고, Microsoft 고객 지원도 중단됩니다. 새 기능과 성능 개선도 적용되지 않습니다. 일부 앱은 [확장에 제약이 생길 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-functions/language-support-policy).\n\n[[F1]]\n\n### Java 25로 업그레이드하려면 Linux Consumption에서 이전 필요\n\nJava 8·11·17은 종료일까지 지원되며, Java 25는 정식 출시되어 2029년 5월까지 지원됩니다. 다만 Linux Consumption에서 지원하는 마지막 버전은 Java 21이므로, Java 25를 쓰려면 [Flex Consumption으로 이전할 계획을 세워야 합니다](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages).\n\n`pom.xml`의 Java 버전을 확인하고, 라이브러리와 바인딩 확장이 새 Java 버전과 호환되는지 점검한 뒤 앱을 로컬에서 테스트하고 배포합니다. 이후 앱 설정에서 Java 버전을 바꾸고 함수 동작을 검증합니다. OS와 호스팅 플랜에 따라 변경 절차가 다릅니다. 스테이징 슬롯에서 테스트하는 것이 좋지만, [Flex Consumption은 슬롯을 지원하지 않습니다](https://learn.microsoft.com/en-us/azure/azure-functions/update-language-versions).",
     "figures": [
       {
         "id": "F1",
@@ -65,11 +65,11 @@
           "successor": "Java 25",
           "successor_until": "2029-05",
           "move": "Java 25로 업그레이드",
-          "limit": "Linux Consumption 앱은 Flex Consumption으로 이전 필요"
+          "limit": "Linux Consumption 앱, Flex Consumption으로 이전 필요"
         }
       }
     ],
-    "environment": "Korea Central의 720개 구독에서 Function App 5,971개가 영향을 받습니다. 이 가운데 Java 17 Linux Elastic Premium 앱은 3,331개, Java 11 Linux Consumption 앱은 2,022개, Java 8 Windows Consumption 앱은 618개입니다. Linux Consumption 앱을 운영하는 팀은 Flex Consumption 이전까지 계획에 반영해야 합니다. 모든 팀은 앱 코드와 종속성을 테스트한 뒤 업그레이드하십시오.",
+    "environment": "Korea Central의 720개 구독에서 Function App 5,971개가 영향을 받습니다. 이 가운데 Java 17 Linux Elastic Premium 앱은 3,331개, Java 11 Linux Consumption 앱은 2,022개, Java 8 Windows Consumption 앱은 618개입니다. Linux Consumption 앱을 운영하는 팀은 Flex Consumption으로 이전하는 계획을 세워야 합니다. 모든 팀은 앱 코드와 종속성을 테스트한 뒤 업그레이드해야 합니다.",
     "impact_groups": [
       {
         "id": "G1",
@@ -78,7 +78,7 @@
       },
       {
         "id": "G2",
-        "label": "Java 11 Linux Consumption: 지원 종료 전 업그레이드 필요, Flex Consumption 이전 검토",
+        "label": "Java 11 Linux Consumption: 지원 종료 전 업그레이드 필요, Flex Consumption으로 이전 검토",
         "kql": "Resources | where type =~ 'microsoft.web/sites' and tostring(kind) has 'functionapp' | extend os=iff(tostring(kind) has 'linux','Linux','Windows'), tier=tostring(properties.sku), linuxRuntime=tostring(properties.siteConfig.linuxFxVersion), siteId=tolower(id) | join kind=leftouter (AppServiceResources | where type =~ 'microsoft.web/sites/config' | extend siteId=tolower(tostring(split(id,'/config/')[0])) | project siteId, javaVersion=tostring(properties.JavaVersion)) on siteId | extend runtime=iff(os == 'Linux',linuxRuntime,javaVersion) | where runtime in ('Java|8','Java|11','Java|17','1.8','11','17') | project id,name,type,resourceGroup,subscriptionId,location,os,tier,runtime | order by name asc\n| where tostring(runtime) in~ ('Java|11')"
       },
       {
