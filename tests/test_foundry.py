@@ -100,6 +100,20 @@ async def test_the_first_call_publishes_what_the_project_lacks_and_names_that_ve
     assert client.publish("writer") == ("2", [])
 
 
+def test_the_agents_that_write_can_run_on_another_model(agents) -> None:
+    client, _ = agents()
+    client._settings = client._settings.model_copy(
+        update={"foundry_writing_model_deployment": "larger"}
+    )
+    for role in AGENT_ROLES:
+        client.publish(role)
+    models = {name: versions[-1]["model"] for name, versions in client._project.definitions.items()}
+    assert {name for name, model in models.items() if model == "larger"} == {
+        "azbrief-writer",
+        "azbrief-editor",
+    }
+
+
 def test_a_version_that_another_process_published_meanwhile_is_used(agents, monkeypatch) -> None:
     monkeypatch.setattr("src.agent.foundry.time.sleep", lambda _: None)
     client, _ = agents()

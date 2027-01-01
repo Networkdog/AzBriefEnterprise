@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from structlog import get_logger
 
-from src.agent.definitions import agent_definition, agent_name, differences
+from src.agent.definitions import agent_definition, agent_name, differences, model_deployment
 from src.agent.telemetry import traced_span
 from src.config import Settings, get_azure_credential
 
@@ -98,7 +98,7 @@ class FoundryAgents:
 
         project = self._open()
         name = agent_name(role)
-        expected = agent_definition(role, self._settings.foundry_model_deployment)
+        expected = agent_definition(role, model_deployment(role, self._settings))
         for attempt in range(1, MAX_PUBLISH_ATTEMPTS + 1):
             try:
                 latest = project.agents.get(name).versions.latest

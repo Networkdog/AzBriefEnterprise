@@ -9,7 +9,7 @@ import re
 from collections import Counter
 from datetime import date
 from enum import Enum
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Any, Callable, Iterable, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -192,6 +192,23 @@ class ImpactGroup(_Model):
         return []
 
 
+def count_affected(groups: Sequence[ImpactGroup]) -> tuple[int, int]:
+    """Resources and subscriptions of all groups together; one in two groups counts once."""
+    if all(group.complete for group in groups):
+        resources = len(
+            {
+                (resource.id or resource.display_name).casefold()
+                for group in groups
+                for resource in group.resources
+            }
+        )
+    else:
+        resources = sum(group.resource_count for group in groups)
+    return resources, len(
+        {share.id.casefold() for group in groups for share in group.subscriptions}
+    )
+
+
 class Reference(_Model):
     """An official document used for the article."""
 
@@ -222,6 +239,53 @@ class UpdateReport(_Model):
     references: list[Reference] = Field(default_factory=list)
     trace_id: str = ""
 
+    def map_prose(self, change: Callable[[str, str], str]) -> UpdateReport:
+        """The same report with every text that was written for the reader changed.
+
+        Args:
+            change: Gets the kind of a text, such as ``headline`` or ``step``, and the text. The
+                order is that of the article, with the pictures at the end.
+        """
+
+        def optional(kind: str, text: str) -> str:
+            return change(kind, text) if text.strip() else text
+
+        def action(item: ActionItem) -> ActionItem:
+            return item.model_copy(
+                update={
+                    "task": change("task", item.task),
+                    "why": optional("why", item.why),
+                    "steps": [change("step", step) for step in item.steps],
+                    "caution": optional("caution", item.caution),
+                    "rollback": optional("rollback", item.rollback),
+                }
+            )
+
+        def figure(item: Figure) -> Figure:
+            first = ("picture", "caption") if item.caption else ("picture",)
+            kinds = [*first, *["part"] * len(item.texts)]
+            return item.with_texts([change(kind, text) for kind, text in zip(kinds, item.texts)])
+
+        return self.model_copy(
+            update={
+                "headline": change("headline", self.headline),
+                "summary": change("summary", self.summary),
+                "body": change("body", self.body),
+                "environment": optional("environment", self.environment),
+                "actions": [action(item) for item in self.actions],
+                "open_questions": [change("question", item) for item in self.open_questions],
+                "impact_groups": [
+                    group.model_copy(update={"label": change("group", group.label)})
+                    for group in self.impact_groups
+                ],
+                "references": [
+                    item.model_copy(update={"note": optional("reference", item.note)})
+                    for item in self.references
+                ],
+                "figures": [figure(item) for item in self.figures],
+            }
+        )
+
     @property
     def applies(self) -> bool:
         """Whether existing resources are affected by, or can benefit from, the change."""
@@ -230,22 +294,12 @@ class UpdateReport(_Model):
     @property
     def resource_count(self) -> int:
         """Resources concerned by the change; a resource in two groups counts once."""
-        if all(group.complete for group in self.impact_groups):
-            return len(
-                {
-                    (resource.id or resource.display_name).casefold()
-                    for group in self.impact_groups
-                    for resource in group.resources
-                }
-            )
-        return sum(group.resource_count for group in self.impact_groups)
+        return count_affected(self.impact_groups)[0]
 
     @property
     def subscription_count(self) -> int:
         """Subscriptions that hold a resource concerned by the change."""
-        return len(
-            {share.id.casefold() for group in self.impact_groups for share in group.subscriptions}
-        )
+        return count_affected(self.impact_groups)[1]
 
     @property
     def deadline(self) -> str:

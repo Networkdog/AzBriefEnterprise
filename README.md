@@ -70,14 +70,16 @@ App Service (Linux, one site, one managed identity)
     4 check      code        links, dates, numbers, resource names, length; one rewrite if needed
     5 illustrate agent       fills in a scene for each idea that needs a picture; code draws it, and
                              code and the reviewer compare it with the sources
-    6 publish    code        Archive first, then email, then the checkpoint
+    6 edit       agent       judges every sentence and rewrites what a native would not say; code
+                             takes over only rewrites with the same numbers, names, and links
+    7 publish    code        Archive first, then email, then the checkpoint
 
-Microsoft Foundry            four Prompt Agents: researcher, writer, illustrator, reviewer
+Microsoft Foundry            five Prompt Agents: researcher, writer, illustrator, reviewer, editor
 Azure Resource Graph / ARM   read-only, with the app's managed identity
 Blob container azbrief       entries/ (articles)  state/ (checkpoint, Admin settings)
 ```
 
-- **The analysis runs inside App Service.** Foundry hosts only the four Prompt Agents. There is no
+- **The analysis runs inside App Service.** Foundry hosts only the five Prompt Agents. There is no
   second runtime, no agent framework, and no separate deployment for the agents.
 - **The app publishes its own agents.** Model, instructions, tools, and answer schemas belong to an
   agent version in Foundry. The first call of each role publishes the definition of the running app
@@ -92,6 +94,9 @@ Blob container azbrief       entries/ (articles)  state/ (checkpoint, Admin sett
 - **The reviewer** gives a second opinion where code cannot: whether a picture as a whole says what the
   sources say, whether a command is confirmed by the documentation (otherwise it is withheld), and how
   much an update matters to a subscriber's role.
+- **The editor** reads the finished report, pictures included, only for its language. Its findings give a
+  score from 0 to 100 in the log (`language_reviewed`). In a comparison of 20 reports, new writing rules
+  and this step cut the sentences a Korean reader stumbles over from 3.7 to 1.2 per report.
 - **Checks are code, not a second opinion.** A research result goes back once when a group of affected
   resources is empty or covers only part of them. A number, date, link, or resource name that does not
   appear in the sources sends the draft back once; what is still unsupported is removed.
@@ -307,7 +312,7 @@ request ID, and a hint:
 | Group | Checks |
 |---|---|
 | Managed identity | A token for each service |
-| Microsoft Foundry | The four agents match this version (missing or outdated ones are published), and one short model answer |
+| Microsoft Foundry | The five agents match this version (missing or outdated ones are published), and every model deployment gives a short answer |
 | Azure environment | Number of readable subscriptions and visible resources |
 | Storage, Key Vault | Read, write, and list access; every referenced secret |
 | Mail, network | Logic App trigger or `Mail.Send`, and whether pictures can be drawn and passed on; the Azure Updates feed and every public site the app reads |
@@ -363,6 +368,7 @@ changed in the portal is lost.
 | `AZBRIEF_SUBSCRIPTION_IDS` | Comma-separated subscriptions to inspect; empty means every readable one | |
 | `FOUNDRY_PROJECT_ENDPOINT` | `https://<account>.services.ai.azure.com/api/projects/<project>` | |
 | `FOUNDRY_MODEL_DEPLOYMENT` | Model deployment the agents use | `gpt-6-luna` |
+| `FOUNDRY_WRITING_MODEL_DEPLOYMENT` | Another deployment for the writer and the editor only. A larger model such as `gpt-6.1-terra` writes more naturally and made fewer factual errors in our comparison, for about USD 0.05 more per report. It also needs at least 100,000 tokens per minute | |
 | `FOUNDRY_AGENT_TIMEOUT_S` | Timeout of one agent request | `300` |
 | `MAX_CONCURRENT_ANALYSES` | Updates analyzed at the same time; lower it for a small token quota | `3` |
 | `RUN_TIME_BUDGET_S` | Time limit of one run; `0` disables it | `39600` |
@@ -425,7 +431,9 @@ az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azu
 ```
 
 `--judge` lets the reviewer agent score each article for accuracy, understandability for newcomers,
-insight into the environment, pictures, focus, and actions. Read the articles as well; a score is a hint.
+insight into the environment, pictures, focus, and actions, and the editor its language. Read the articles
+as well; a score is a hint. `python -m scripts.test_local language <folder>` scores the language of reports
+written earlier, on request by a larger model (`--judge-model`).
 
 | Directory | Content |
 |---|---|

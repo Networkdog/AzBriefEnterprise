@@ -106,7 +106,7 @@ VM, 컨테이너, 데이터베이스, 공용 Key Vault는 사용하지 않습니
 | **Optional** 일정 | `scheduleCronExpression` | 매일 실행하는 시각(UTC). 기본값은 한국 시각 오전 11시입니다 |
 | **Optional** 접속 | `allowedIpCidrs`, `webAppPublicNetworkAccess`, `enableWebAppPrivateEndpoint` | 접속을 허용할 공인 IP와 Private Endpoint. 공인 IP 허용은 이 구독에서만 쓸 수 있습니다. 사이트가 `403 Ip Forbidden`으로 답하면 응답 헤더 `x-ms-forbidden-ip`의 주소를 추가하십시오 |
 | **Optional** 네트워크 | `vnetIntegrationSubnetId`, `privateEndpointSubnetId`, `vnetRouteAllEnabled` | 비워 둔 VNet 통합 서브넷은 쓰지 않는 `/27`을 고르거나 새로 만듭니다. 이 구독에서는 `vnetRouteAllEnabled`를 항상 `true`로 처리합니다 |
-| **Optional** 그 밖의 설정 | `appSettings` | 앱 설정을 이름과 값으로 지정합니다. 동시에 분석하는 수(`MAX_CONCURRENT_ANALYSES`)나 해설서 언어(`REPORT_LANGUAGE`: `ko`, `en`, `ja`) 같은 값입니다. 배포할 때마다 앱 설정을 새로 쓰므로 Portal에서 바꾼 값은 사라집니다 |
+| **Optional** 그 밖의 설정 | `appSettings` | 앱 설정을 이름과 값으로 지정합니다. 동시에 분석하는 수(`MAX_CONCURRENT_ANALYSES`), 해설서 언어(`REPORT_LANGUAGE`: `ko`, `en`, `ja`), 글을 쓰는 에이전트만 사용할 더 큰 모델의 배포 이름(`FOUNDRY_WRITING_MODEL_DEPLOYMENT`) 같은 값입니다. 배포할 때마다 앱 설정을 새로 쓰므로 Portal에서 바꾼 값은 사라집니다 |
 | **Optional** 로그인 | `authProvider`, `adminUsername`, `adminPasswordHash`, `entraClientId`, `operatorObjectIds` | 기본은 아이디와 비밀번호이며, Microsoft Entra ID로 바꿀 수 있습니다 |
 
 ### 비밀번호 바꾸기

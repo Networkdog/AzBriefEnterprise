@@ -1,6 +1,6 @@
 ---
 name: foundry-agent-architecture
-description: 'Change the agents and the analysis pipeline of AzBrief. Use when: Prompt Agent, researcher, writer, illustrator, reviewer, agent definition, agent version, publish agents, Responses API, research tool, answer schema, model deployment, reasoning effort, tokens per minute, agent loop, multi-agent question, simplify or restructure the pipeline.'
+description: 'Change the agents and the analysis pipeline of AzBrief. Use when: Prompt Agent, researcher, writer, illustrator, reviewer, editor, agent definition, agent version, publish agents, Responses API, research tool, answer schema, model deployment, reasoning effort, tokens per minute, agent loop, multi-agent question, simplify or restructure the pipeline.'
 ---
 
 # Agents and pipeline
@@ -16,6 +16,7 @@ changes.
 | `writer` | once or twice per update, once per further language | `Draft` schema |
 | `illustrator` | one to four times per update, after the article is final | `Illustrations` schema |
 | `reviewer` | to compare pictures with the sources, for commands in an action, for role ratings | JSON described in the request |
+| `editor` | once per update when everything is written and drawn, once per further language | `Verdicts` schema |
 
 The rest is code: collecting documents, counting resources, checking the draft, publishing.
 
@@ -25,6 +26,10 @@ step needs judgement that neither code nor an existing role can provide, and sho
 
 The illustrator is separate from the writer for that reason: twelve scenes need instructions of their own, and unrelated
 rules made the prose worse. It works on the finished article, so a failed picture never costs an article.
+
+The editor is separate from the writer because the same model finds a weak sentence when it only has to read, and from
+the reviewer because that one is told to refuse when unsure. On 20 reports it raised the language score from 80 to 85
+and cut the serious findings from 2.2 to 1.2, at 15 to 45 seconds and some 5,000 tokens per report.
 
 ## Change an agent
 
@@ -64,6 +69,8 @@ rules made the prose worse. It works on the finished article, so a failed pictur
 - The web app and the WebJob can publish at the same time. The service answers one of them with 409 or 412, and
   `publish()` compares again.
 - `store=false` means that the app has to send back every output item of a tool round, including reasoning items.
+- `FOUNDRY_WRITING_MODEL_DEPLOYMENT` moves only the writer and the editor to another deployment. It needs the same minimum
+  of tokens per minute, because the writer sends the longest request. The diagnostics call an agent of each deployment.
 - Changing the model: check the [model retirement dates](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirements)
   and that the model supports function calling, structured outputs, and the configured reasoning effort. The default name
   is in `Settings`, the Bicep template, both deployment scripts, and the example configuration.

@@ -68,14 +68,16 @@ App Service (Linux, 사이트 하나, 관리 ID 하나)
     4 검사    코드           링크, 날짜, 숫자, 리소스 이름, 분량; 필요하면 한 번 다시 작성
     5 그림    에이전트       그림이 필요한 개념마다 장면의 내용을 채움; 그리기는 코드가 하고,
                              코드와 reviewer가 그림을 출처와 대조
-    6 발행    코드           Archive 저장 후 메일 발송, 그다음 체크포인트
+    6 교열    에이전트       모든 문장을 판정하고 어색한 문장을 고쳐 씀; 숫자, 이름, 링크가 그대로인
+                             수정만 코드가 받아들임
+    7 발행    코드           Archive 저장 후 메일 발송, 그다음 체크포인트
 
-Microsoft Foundry            Prompt Agent 4개: researcher, writer, illustrator, reviewer
+Microsoft Foundry            Prompt Agent 5개: researcher, writer, illustrator, reviewer, editor
 Azure Resource Graph / ARM   앱의 관리 ID로 읽기만 수행
 Blob 컨테이너 azbrief        entries/ (해설서)  state/ (체크포인트, Admin 설정)
 ```
 
-- **분석은 App Service 안에서 돕니다.** Foundry에는 Prompt Agent 4개만 둡니다. 별도 런타임이나 에이전트
+- **분석은 App Service 안에서 돕니다.** Foundry에는 Prompt Agent 5개만 둡니다. 별도 런타임이나 에이전트
   프레임워크가 없고, 에이전트를 따로 배포하는 단계도 없습니다.
 - **앱이 자기 에이전트를 직접 게시합니다.** 모델, 지침, 도구, 응답 스키마는 Foundry의 에이전트 버전에
   들어 있습니다. 각 역할을 처음 부를 때 실행 중인 앱 버전의 정의가 프로젝트에 없으면 새로 게시하고, 항상 그
@@ -88,6 +90,9 @@ Blob 컨테이너 azbrief        entries/ (해설서)  state/ (체크포인트, 
   본문과 똑같이 검사하고, 철자가 깨지지 않습니다.
 - **reviewer**는 코드로 판단할 수 없는 것만 봅니다. 그림 전체가 말하는 내용이 출처와 같은지, 할 일의 명령이
   문서로 확인되는지(확인되지 않으면 싣지 않습니다), 업데이트가 구독자의 직무에 얼마나 중요한지 평가합니다.
+- **editor**는 그림까지 완성된 해설서를 읽고 문장만 봅니다. 찾은 결함으로 100점 만점의 언어 점수를 계산해
+  로그(`language_reviewed`)에 남깁니다. 해설서 20편을 비교했을 때, 새 작성 지침과 이 단계를 거치자 한국어
+  독자가 읽다가 멈추는 문장이 한 편에 3.7개에서 1.2개로 줄었습니다.
 - **검사는 또 다른 모델의 의견이 아니라 코드입니다.** 영향받는 리소스 묶음이 비었거나 일부만 담고 있으면 조사
   결과를 한 번 돌려보냅니다. 출처에 없는 숫자, 날짜, 링크, 리소스 이름이 있으면 초안을 한 번 돌려보내고, 그래도
   근거가 없으면 제거합니다.
@@ -288,7 +293,7 @@ Apple SD Gothic Neo만 씁니다(일본어는 Noto Sans JP). 둘 다 없는 Wind
 | 구분 | 확인 내용 |
 |---|---|
 | 관리 ID | 서비스별 토큰 발급 |
-| Microsoft Foundry | 에이전트 4개가 이 버전과 같은지 확인하고(없거나 다르면 게시), 짧은 모델 응답을 받아 봅니다 |
+| Microsoft Foundry | 에이전트 5개가 이 버전과 같은지 확인하고(없거나 다르면 게시), 모델 배포마다 짧은 응답을 받아 봅니다 |
 | Azure 환경 | 읽을 수 있는 구독 수와 보이는 리소스 수 |
 | Storage, Key Vault | 읽기, 쓰기, 목록 권한과 참조하는 모든 비밀 |
 | 메일, 네트워크 | Logic App 트리거 또는 `Mail.Send`, 그림을 그리고 전달할 수 있는지, Azure Updates 피드와 앱이 여는 모든 공개 사이트 |
@@ -342,6 +347,7 @@ Archive에는 모두가 함께 보는 해설서만 저장합니다. 구독자별
 | `AZBRIEF_SUBSCRIPTION_IDS` | 조사할 구독을 쉼표로 나열합니다. 비우면 읽을 수 있는 모든 구독입니다 | |
 | `FOUNDRY_PROJECT_ENDPOINT` | `https://<account>.services.ai.azure.com/api/projects/<project>` | |
 | `FOUNDRY_MODEL_DEPLOYMENT` | 에이전트가 쓰는 모델 배포 | `gpt-6-luna` |
+| `FOUNDRY_WRITING_MODEL_DEPLOYMENT` | writer와 editor만 쓸 다른 모델 배포. `gpt-6.1-terra` 같은 더 큰 모델은 글이 더 자연스럽고, 비교해 보니 사실 오류도 적었습니다. 해설서 한 편에 약 0.05달러가 더 듭니다. 이 배포도 분당 10만 토큰 이상이어야 합니다 | |
 | `FOUNDRY_AGENT_TIMEOUT_S` | 에이전트 요청 하나의 제한 시간 | `300` |
 | `MAX_CONCURRENT_ANALYSES` | 동시에 분석하는 업데이트 수. 토큰 할당량이 작으면 낮춥니다 | `3` |
 | `RUN_TIME_BUDGET_S` | 실행 한 번의 제한 시간. `0`이면 제한하지 않습니다 | `39600` |
@@ -403,8 +409,9 @@ node tests/browser/check_layout.mjs                     # 다섯 가지 폭의 �
 az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azuredeploy.json
 ```
 
-`--judge`는 reviewer 에이전트로 정확성, 처음 읽는 사람의 이해도, 환경에 대한 통찰, 그림, 간결함, 할 일을 채점합니다.
-점수는 참고용이므로 글도 직접 읽으십시오.
+`--judge`는 reviewer 에이전트로 정확성, 처음 읽는 사람의 이해도, 환경에 대한 통찰, 그림, 간결함, 할 일을 채점하고
+editor 에이전트로 언어를 채점합니다. 점수는 참고용이므로 글도 직접 읽으십시오. 이미 만든 해설서의 언어는
+`python -m scripts.test_local language <폴더>`로 채점하며, `--judge-model`로 더 큰 모델을 지정할 수 있습니다.
 
 | 디렉터리 | 내용 |
 |---|---|

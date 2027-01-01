@@ -1,4 +1,4 @@
-"""Definitions of the four Prompt Agents as they are published to Foundry.
+"""Definitions of the five Prompt Agents as they are published to Foundry.
 
 An agent version holds the model, the standing instructions, the function tools, and the output
 schema. ``FoundryAgents`` publishes a definition that differs from the project before calling the
@@ -9,25 +9,42 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from pydantic import BaseModel
+
+from src.agent.editing import Verdicts
 from src.agent.illustrating import Illustrations
 from src.agent.instructions import AGENT_INSTRUCTIONS
 from src.agent.models import strict_schema
 from src.agent.research import RESEARCH_TOOLS, ResearchNotes
 from src.agent.writing import Draft
+from src.config import Settings
 
-AGENT_ROLES = ("researcher", "writer", "illustrator", "reviewer")
+AGENT_ROLES = ("researcher", "writer", "illustrator", "reviewer", "editor")
+WRITING_ROLES = ("writer", "editor")
 REASONING_EFFORT = {
     "researcher": "low",
     "writer": "medium",
     "illustrator": "medium",
     "reviewer": "medium",
+    "editor": "medium",
 }
-ANSWERS = {"researcher": ResearchNotes, "writer": Draft, "illustrator": Illustrations}
+ANSWERS: dict[str, type[BaseModel]] = {
+    "researcher": ResearchNotes,
+    "writer": Draft,
+    "illustrator": Illustrations,
+    "editor": Verdicts,
+}
 
 
 def agent_name(role: str) -> str:
     """Name of a role's agent in the Foundry project."""
     return f"azbrief-{role}"
+
+
+def model_deployment(role: str, settings: Settings) -> str:
+    """Model deployment that an agent runs on."""
+    writing = settings.foundry_writing_model_deployment.strip()
+    return writing if writing and role in WRITING_ROLES else settings.foundry_model_deployment
 
 
 def agent_definition(role: str, model: str) -> dict[str, Any]:

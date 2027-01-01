@@ -11,7 +11,7 @@ actionable hint:
 
 * **Identity** - token acquisition for every audience the run needs.
 * **Foundry** - every Prompt Agent matches this application version (a missing or different
-  one is published, as a run would do), plus one short model answer.
+  one is published, as a run would do), plus one short answer of every model deployment.
 * **Azure environment** - readable subscriptions and a Resource Graph count, the evidence
   source of every report.
 * **Storage** - one write of the fixed ``state/diagnostics-probe.json`` blob (a missing
@@ -47,7 +47,13 @@ import httpx
 from pydantic import BaseModel, Field
 from structlog import get_logger
 
-from src.agent.definitions import AGENT_ROLES, agent_definition, agent_name, differences
+from src.agent.definitions import (
+    AGENT_ROLES,
+    agent_definition,
+    agent_name,
+    differences,
+    model_deployment,
+)
 from src.config import Settings, get_settings
 from src.email.transport import capability_request, passes_on_images, post_logic_app_request
 from src.illustration.models import FitScene, Thing
@@ -643,7 +649,7 @@ class AdminDiagnostics:
             target = f"{host} · agent {agent}"
             url = f"{endpoint}/agents/{quote(agent, safe='')}"
             query = {"api-version": "v1"}
-            expected = agent_definition(role, self.settings.foundry_model_deployment)
+            expected = agent_definition(role, model_deployment(role, self.settings))
             started = time.monotonic()
             response = await client.get(url, params=query, headers=headers)
             published: Optional[dict[str, Any]] = None
@@ -698,7 +704,8 @@ class AdminDiagnostics:
         elif status == 404:
             hint = (
                 "The project or the model deployment was not found. Check "
-                "FOUNDRY_PROJECT_ENDPOINT and FOUNDRY_MODEL_DEPLOYMENT."
+                "FOUNDRY_PROJECT_ENDPOINT, FOUNDRY_MODEL_DEPLOYMENT, and, when it is set, "
+                "FOUNDRY_WRITING_MODEL_DEPLOYMENT."
             )
         elif status == 429:
             hint = (
@@ -722,9 +729,21 @@ class AdminDiagnostics:
         )
 
     async def _probe_roundtrip(self, client: httpx.AsyncClient) -> list[DiagnosticResult]:
+        """Let one agent of every model deployment answer."""
+        probes = [self._ask_agent(client, "reviewer", "foundry_roundtrip", "Model answer")]
+        if model_deployment("editor", self.settings) != self.settings.foundry_model_deployment:
+            probes.append(
+                self._ask_agent(
+                    client, "editor", "foundry_writing_roundtrip", "Model answer (writing)"
+                )
+            )
+        return [result for results in await asyncio.gather(*probes) for result in results]
+
+    async def _ask_agent(
+        self, client: httpx.AsyncClient, role: str, probe_id: str, name: str
+    ) -> list[DiagnosticResult]:
         endpoint = (self.settings.foundry_project_endpoint or "").rstrip("/")
-        probe_id, name = "foundry_roundtrip", "Model answer"
-        agent = agent_name("reviewer")
+        agent = agent_name(role)
         target = f"{urlsplit(endpoint).hostname or ''} · agent {agent}"
         if not endpoint:
             return [_result(probe_id, "foundry", name, "skipped", "Foundry is not configured.")]

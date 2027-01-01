@@ -23,6 +23,7 @@ first.
 | How is the environment inspected? | [`src/agent/research.py`](src/agent/research.py) (tools), [`src/agent/environment.py`](src/agent/environment.py) (profile), [`src/services/resource_graph.py`](src/services/resource_graph.py) |
 | What is checked without a model? | [`src/agent/checks.py`](src/agent/checks.py) |
 | How does an article get its pictures? | [`src/agent/illustrating.py`](src/agent/illustrating.py) (which idea, checks), [`src/illustration/`](src/illustration/README.md) (scenes, drawing, PNG) |
+| Who makes sure that it reads naturally? | [`src/agent/editing.py`](src/agent/editing.py) (sentence by sentence, score), writing rules and criteria in [`instructions.py`](src/agent/instructions.py) |
 | How are agents published and called? | [`src/agent/foundry.py`](src/agent/foundry.py), [`src/agent/definitions.py`](src/agent/definitions.py) |
 | How does a run work? | [`src/orchestrator.py`](src/orchestrator.py), [`src/scheduler.py`](src/scheduler.py), [`src/delivery.py`](src/delivery.py), [`src/services/checkpoint.py`](src/services/checkpoint.py) |
 | How does an article look? | [`src/report_html.py`](src/report_html.py) for web and mail, [`src/email/digest.py`](src/email/digest.py), [`src/archive/page.py`](src/archive/page.py), [`src/ui/`](src/ui/README.md) |

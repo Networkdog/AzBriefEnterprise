@@ -48,9 +48,10 @@ Web app, manual run ─ src/admin/ ───────┴─ src/orchestrator.
                                         src/agent/analyzer.py
    documents.py + environment.py → research.py (agent, read-only tools) → writing.py (agent) → checks.py (code)
                                  → illustrating.py (agent; drawn by src/illustration, compared by code and reviewer)
+                                 → editing.py (agent; its rewrites compared by code)
 ```
 
-One App Service site, one user-assigned managed identity, four Foundry Prompt Agents. Directory READMEs describe each
+One App Service site, one user-assigned managed identity, five Foundry Prompt Agents. Directory READMEs describe each
 part; [`AGENTS.md`](../AGENTS.md) is the map.
 
 ### Pipeline
@@ -64,6 +65,9 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
   reviewer compares it with the sources. What it calls false is left out; what could merely be misread, and a
   quotation that is not exact, costs a correction, not the picture.
 - Pictures are optional. When the step fails, the article is published without them.
+- The language is edited once, at the end and with the pictures. The editor judges every sentence. Code takes over a
+  rewrite only when numbers, names, links, code, and negations are the same, and computes the score of the report. The
+  editor judges language, never facts. When the step fails, the article is published as it was written.
 - `src/agent` knows nothing about FastAPI, HTML, mail, or storage of results. `src/services` is data access only.
   `tests/test_architecture_boundaries.py` enforces both.
 
@@ -72,6 +76,8 @@ part; [`AGENTS.md`](../AGENTS.md) is the map.
 - The app publishes its own agents: the first call of a role compares the latest version in the project with
   `definitions.py` and publishes when it differs; every call names the exact version. There is no provisioning step.
 - Model, instructions, tools, and answer schema belong to the agent version. Requests carry only the material.
+- All agents use `FOUNDRY_MODEL_DEPLOYMENT`. `FOUNDRY_WRITING_MODEL_DEPLOYMENT` gives the writer and the editor another
+  one; `model_deployment()` in `definitions.py` is the only place that decides.
 - `store=false` on every request. No conversation with environment data stays in Foundry.
 - A request to `reviewer` (`json_object`) must contain the word "JSON"; the service answers 400 otherwise.
 - The service rejects a request that is larger than the deployment's tokens per minute, however often it is retried.
@@ -171,6 +177,7 @@ python -m pytest tests/test_writing.py -o "addopts=" -q          # smallest rele
 python -m black --check -l 100 src tests scripts; python -m isort --check-only src tests scripts; python -m flake8 src tests scripts
 python -m scripts.test_local analyze --latest 3 --judge          # real articles, no mail, no Archive
 python -m scripts.test_local analyze --id 568586 --environment enterprise   # 720 subscriptions, 100,000 resources
+python -m scripts.test_local language out/before out/after --judge-model <deployment>   # score the language of reports
 python -m scripts.preview_web                                    # /archive and /admin without Azure
 node tests/browser/check_layout.mjs                              # five widths, needs preview_web
 az bicep build --file infra/appservice/main.bicep --outfile infra/appservice/azuredeploy.json
@@ -187,6 +194,7 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 | `research_tool_failed`, `impact_group_failed` | The KQL or the arguments the agent sent |
 | `draft_revision_requested` | Which checks failed; the same one again and again means the instructions are unclear |
 | `article_illustrated`, `illustration_failed` | `corrected` and `dropped`: what code or reviewer found wrong with a picture |
+| `language_reviewed`, `language_review_failed` | `score` before the correction, findings by category, and why rewrites were `refused` |
 | `analysis_complete` | Duration, tokens, documents, queries |
 | `learn_documentation_fetch_failed`, `learn_search_failed` | Blocked host or a changed service contract |
 | `run_issue`, `delivery_issue`, `orchestrator_run_complete` | Outcome of the run |
@@ -203,6 +211,11 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 - Refine a rule instead of adding one. In a measurement, 1,600 characters of correct but unrelated rules doubled the
   number of awkward Korean phrases. A list of banned phrases moves the defect to the next synonym; name the
   construction and show the rewrite.
+- Bans on form made the Korean worse, and a larger model did not repair it. One fact per sentence, a length limit, and no
+  connectives gave chopped sentences without reasons. Say how sentences connect and show two passages of good prose.
+- A model recognizes weak sentences that it has just written, when reading is its only task. That is why an editor of its
+  own improved the reports more than another rule for the writer. The measurements are in the
+  [`language-naturalness`](skills/language-naturalness/SKILL.md) skill.
 - To change a decision of the model, change the field it has to fill in, not the prose around it.
 - A rule about form has a price in content. Asked for titles that end with a noun, the writer began to name categories
   ("Scope and conditions") and to leave out the service. One example of an empty title and its rewrite brought both back.
@@ -220,6 +233,8 @@ run. Every log event of one analysis carries the same `trace_id`, every event of
 **Evidence**
 
 - When results differ between runs, compare the evidence first. The cause used to be a cut-off query result.
+- An odd sentence can be a gap in the material. "416~713개 구독에 분포합니다" was the attempt to state a total that the
+  instructions ask for and nobody had given to the writer; other runs stated a wrong one. Code adds up, the writer quotes.
 - An instruction did not keep the researcher from reporting only the Windows apps of a retirement, whose runtime is in
   another table than that of Linux apps. A note in the query result and a check of its answer did. Run the same update
   five times in the `enterprise` environment before trusting a change of the research step.

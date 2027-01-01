@@ -40,7 +40,7 @@ _LENGTHS = {
     "ja": (350, 1_000, 420),
     "": (150, 430, 160),
 }
-MAX_READING_TIME = 2.4  # minutes; readers were promised one to two
+MAX_READING_TIME = 2.3  # minutes; one to two were promised, and editing adds a few percent
 _PROCESS_WORDS = re.compile(
     r"Resource Graph|\bKQL\b|쿼리 결과|조회 결과|조사 결과에|제공된 (?:문서|자료)|query result|"
     r"supplied document|クエリ結果",
@@ -50,6 +50,23 @@ MAX_CHECKED_NAMES = 300
 # 한국어 조사가 이름 바로 뒤에 붙으므로 경계는 ASCII 문자로만 판단한다.
 _BEFORE, _AFTER = r"(?<![A-Za-z0-9_./-])", r"(?![A-Za-z0-9_/-])"
 _LEAKED_ID = re.compile(rf"{_BEFORE}(?:[DVQ]\d{{1,3}}|G[1-6]){_AFTER}")
+# Sentences that only send the reader to a page. A step such as "함수 동작을 확인합니다" may stay.
+_PAGE = r"(?:문서|가이드|안내|지침|페이지|정책|절차|방법|방식)\]\([^)\s]+\)"  # [변경 절차](url)
+_SEE_PAGE = re.compile(
+    "|".join(
+        (
+            r"\[(?:[^\]]*(?:문서|가이드|안내|페이지|링크)[^\]]*확인|"
+            r"[^\]]*(?:방법|방식|절차|범위|예외|목록|조건|제한|차이)[을를] 확인|[^\]]*참[고조])"
+            r"(?:합니다|하세요|하십시오|할 수 있습니다)\](?=\()",
+            r"여기(?:에서|서)? (?:확인할|볼) 수 있습니다",
+            r"(?:^|(?<=\. ))\[[^\]\n]+\]\([^)\s]+\)[은는을를도]?(?: 함께| 먼저)? 확인할 수 있습니다",
+            rf"{_PAGE}(?:에서|[을를])(?: 함께| 먼저)? (?:확인|참[고조])(?:하세요|하십시오|할 수 있습니다)",
+            rf"{_PAGE}에 (?:따른 것입니다|(?:명시|정리|설명|안내|나와)[^.\n]{{0,4}} 있습니다)",
+            rf"{_PAGE}에 따라 (?:진행|변경|적용|설정)(?:합니다|하세요|하십시오)",
+        )
+    ),
+    re.MULTILINE,
+)
 _KOREAN_PHRASES = (
     (
         re.compile(r"(?m)^이번 (?:업데이트|발표|공지|변경|GA|preview)"),
@@ -72,21 +89,31 @@ _KOREAN_PHRASES = (
         ),
         "'정식 출시되었습니다/정식으로 지원합니다'로 씁니다",
     ),
-    (
-        # "동작을 확인합니다" 같은 작업 단계는 그대로 두고, 문서를 보라는 말만 찾는다.
-        re.compile(
-            r"\[(?:[^\]]*(?:문서|가이드|안내|페이지|링크)[^\]]*확인|"
-            r"[^\]]*(?:방법|방식|절차|범위|예외|목록|조건|제한|차이)[을를] 확인|[^\]]*참[고조])"
-            r"(?:합니다|하세요|하십시오|할 수 있습니다)\](?=\()"
-        ),
-        "문장 안의 말을 링크로 만들고, 문서를 보라는 문장을 따로 붙이지 않습니다",
-    ),
+    (_SEE_PAGE, "문장 안의 말을 링크로 만들고, 문서를 보라는 문장을 따로 붙이지 않습니다"),
     (re.compile(r"(?:검토|확인)(?:이|가) 필요합니다"), "무엇을 어디에서 확인하는지 직접 씁니다"),
 )
 
-# "…하지 않습니다([출처 이름](url))." → "…[하지 않습니다](url)."
-_LINK_AFTER_SENTENCE = re.compile(
-    r"(?<!\S)((?:[^\s.,\[\]()]+ ){0,4}[^\s.,\[\]()]*(?:니다|시오)) ?\(?\[[^\]\n]+\]\(([^)\s]+)\)\)?\.?"
+# A source belongs to the words that it proves: "…하지 않습니다([출처 이름](url))." → "…[하지
+# 않습니다](url)." The same goes for its name behind the last sentence of a paragraph and for a
+# sentence that only says where to look: "…않습니다. [설정 조건](url)을 확인할 수 있습니다."
+_LAST_WORDS = r"(?<!\S)((?:[^\s.,\[\]()]+ ){0,4}[^\s.,\[\]()]*(?:니다|시오))"
+_ANY_URL, _THE_URL = r"[^)\s]+", r"([^)\s]+)"
+_SOURCE_NAME = r"\(?\[(?![^\]\n]*(?:니다|시오)\.?\])[^\]\n]+\]\({url}\)\)?"
+_SOURCE_NAMES = rf"(?:[ ,·]+{_SOURCE_NAME.format(url=_ANY_URL)})"
+_LOOK_IT_UP = (
+    r"(?:더 )?(?:자세한 )?\[[^\]\n]+\]\({url}\)[은는을를도]?(?: 함께| 먼저)? (?:확인|참고)"
+    r"(?:할 수 있습니다|하십시오|하세요|합니다|하면 됩니다|한 뒤 적용(?:하십시오|합니다))\."
+)
+_MISPLACED_LINK = (
+    re.compile(rf"{_LAST_WORDS} ?\(?\[[^\]\n]+\]\({_THE_URL}\)\)?\.?"),
+    re.compile(
+        rf"(?m){_LAST_WORDS}\. {_SOURCE_NAME.format(url=_THE_URL)}{_SOURCE_NAMES}*\.?[ \t]*$"
+    ),
+    re.compile(rf"{_LAST_WORDS}\. {_LOOK_IT_UP.format(url=_THE_URL)}"),
+)
+# The sentence before it is a link already.
+_SPARE_LINK = re.compile(
+    rf"(?m)(?<=\)\.)(?:{_SOURCE_NAMES}+\.?[ \t]*$| {_LOOK_IT_UP.format(url=_ANY_URL)})"
 )
 _CASUAL_REQUEST = re.compile(r"(?<=[가-힣])세요(?![가-힣])")
 # Literal translations of "retire".
@@ -327,7 +354,8 @@ def _all_text(report: UpdateReport) -> str:
     return "\n".join(parts)
 
 
-def _length(text: str, language: str) -> int:
+def text_length(text: str, language: str) -> int:
+    """Characters, or words in languages that separate them, without markup and addresses."""
     plain = re.sub(r"\]\([^)]*\)|[#*`\[\]]", "", text).strip()
     return len(plain) if language in ("ko", "ja") else len(plain.split())
 
@@ -365,12 +393,17 @@ def text_issues(text: str, sources: str, language: str) -> list[str]:
     leaked = sorted(set(_LEAKED_ID.findall(text)) - product_names)
     if leaked:
         issues.append(f"Ids are not visible to the reader: {', '.join(leaked)}. Name the page.")
-    if language == "ko":
-        for pattern, advice in _KOREAN_PHRASES:
-            hits = list(dict.fromkeys(match[0] for match in pattern.finditer(text)))
-            if hits:
-                quoted = ", ".join(f'"{hit}"' for hit in hits[:4])
-                issues.append(f"{advice}: {quoted}")
+    return issues + phrase_issues(text, language)
+
+
+def phrase_issues(text: str, language: str) -> list[str]:
+    """Constructions that a native reader always stumbles over, with the way out."""
+    issues = []
+    for pattern, advice in _KOREAN_PHRASES if language == "ko" else ():
+        words = (re.sub(r"\]\([^)]*\)|\[", "", match[0]) for match in pattern.finditer(text))
+        hits = [f'"{hit}"' for hit in dict.fromkeys(words)]
+        if hits:
+            issues.append(f"{advice}: {', '.join(hits[:4])}")
     return issues
 
 
@@ -385,7 +418,7 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
     language = report.language
     shortest, longest, environment_limit = _LENGTHS.get(language, _LENGTHS[""])
     unit = "characters" if language in ("ko", "ja") else "words"
-    size = _length(report.body, language)
+    size = text_length(report.body, language)
     if size > longest:
         issues.append(
             f"body has {size} {unit}. Leave out the least important content until it has at most "
@@ -400,7 +433,7 @@ def find_issues(report: UpdateReport, sources: str) -> list[str]:
             "actions with the same steps, shorten steps and body, and use about "
             f"{excess * 100:.0f}% less text."
         )
-    if _length(report.environment, language) > environment_limit:
+    if text_length(report.environment, language) > environment_limit:
         issues.append(f"environment is longer than {environment_limit} {unit}; keep what matters.")
     headings = re.findall(r"(?m)^#+ .+$", report.body)
     if not 1 <= len(headings) <= 4 or any(not item.startswith("### ") for item in headings):
@@ -482,7 +515,9 @@ def command_problem(action: ActionItem, report: UpdateReport) -> str:
 def tidy_text(text: str, language: str) -> str:
     """Correct phrases that have exactly one right form."""
     if language == "ko":
-        text = _LINK_AFTER_SENTENCE.sub(r"[\1](\2).", text)
+        for misplaced in _MISPLACED_LINK:
+            text = misplaced.sub(r"[\1](\2).", text)
+        text = _SPARE_LINK.sub("", text)
         text = _CASUAL_REQUEST.sub("십시오", text)
         for pattern, wording in _RETIRED:
             text = pattern.sub(wording, text)
@@ -519,30 +554,10 @@ def _tidy(report: UpdateReport) -> UpdateReport:
                 text = re.sub(reversed_name, resource.display_name, text)
         return tidy_text(text, report.language)
 
-    fields = ("task", "why", "caution", "rollback")
-    tidied = report.model_copy(
-        update={
-            "headline": tidy(report.headline),
-            "summary": tidy(report.summary),
-            "body": separate_paragraphs(tidy(report.body)),
-            "environment": tidy(report.environment),
-            "open_questions": [tidy(item) for item in report.open_questions],
-            "impact_groups": [
-                group.model_copy(update={"label": tidy(group.label)})
-                for group in report.impact_groups
-            ],
-            "actions": [
-                action.model_copy(
-                    update={
-                        **{field: tidy(getattr(action, field)) for field in fields},
-                        "steps": [tidy(step) for step in action.steps],
-                    }
-                )
-                for action in report.actions
-            ],
-        }
-    )
-    return settle_titles(tidied)
+    def change(kind: str, text: str) -> str:
+        return separate_paragraphs(tidy(text)) if kind == "body" else tidy(text)
+
+    return settle_titles(report.map_prose(change))
 
 
 def finalize(report: UpdateReport, sources: str, disclosure: str) -> tuple[UpdateReport, list[str]]:

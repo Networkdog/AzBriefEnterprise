@@ -1,6 +1,7 @@
 """Turns one Azure Update into an explainer for this organization.
 
     collect documents -> research (agent + tools) -> write (agent) -> check -> illustrate (agent)
+    -> edit (agent)
 
 The process runs in the web app and the WebJob. Only the model calls leave it, addressed to
 the Prompt Agents of the configured Foundry project.
@@ -22,6 +23,7 @@ from structlog.contextvars import bound_contextvars
 from src.agent.audience import narrow_report
 from src.agent.checks import finalize, find_issues
 from src.agent.documents import Document, DocumentLibrary
+from src.agent.editing import CopyDesk
 from src.agent.environment import describe_environment
 from src.agent.foundry import AgentReply, FoundryAgentError, FoundryAgents
 from src.agent.illustrating import IllustrationDesk, Illustrations
@@ -89,7 +91,7 @@ class UpdateAnalyzer:
         await self._agents.close()
 
     async def analyze_update(self, update: AzureUpdate) -> UpdateReport:
-        """Research, write, check, and illustrate the explainer of one update.
+        """Research, write, check, illustrate, and edit the explainer of one update.
 
         Raises:
             FoundryAgentError: An agent did not deliver a usable answer.
@@ -180,6 +182,8 @@ class UpdateAnalyzer:
             report = report.model_copy(
                 update={"body": illustrated.body, "figures": illustrated.figures}
             )
+            report, read = await self._edit(report, trace_id)
+            replies += read
 
         logger.info(
             "analysis_complete",
@@ -228,7 +232,8 @@ class UpdateAnalyzer:
             trace_id=report.trace_id,
         )
         draft = _parse(Draft, reply, "writer", report.trace_id)
-        return apply_translation(report, draft, language)
+        translated = apply_translation(report, draft, language)
+        return (await self._edit(translated, report.trace_id))[0]
 
     async def narrow(self, report: UpdateReport, scope: AnalysisScope) -> UpdateReport:
         """Restrict a finished report to the resources inside a scope."""
@@ -261,9 +266,11 @@ class UpdateAnalyzer:
                 "reviewer",
                 "## Task\nRate how relevant each update is for the person described below.\n"
                 'Answer with the JSON object {"ratings": [{"id": "0", "level": "high|medium|low", '
-                '"note": "..."}]} and one entry per update. note is one sentence in '
-                f"'{subscriber.language}' that tells this person what the update means for their "
-                "work; leave it empty for low.\n\n"
+                '"note": "..."}]} and one entry per update. note tells this person in one short '
+                f"sentence in {get_language(subscriber.language).english_name} what the update "
+                "means for their work, the way a colleague would say it to them: one thought, a "
+                "verb for what they do or decide, and no strings of nouns. Leave it empty for "
+                "low.\n\n"
                 f"## Person\nResponsibility: {subscriber.role or 'not stated'}\n"
                 f"Services of interest: {', '.join(subscriber.focus_services) or 'not stated'}\n\n"
                 f"## Updates\n{json.dumps(items, ensure_ascii=False)}",
@@ -350,6 +357,35 @@ class UpdateAnalyzer:
             elapsed_s=reply.elapsed_s,
         )
         return report, replies
+
+    async def _edit(
+        self, report: UpdateReport, trace_id: str
+    ) -> tuple[UpdateReport, list[AgentReply]]:
+        """Have an editor judge every sentence and take over the rewrites that change no fact.
+
+        The article is published as it was written when this step fails.
+        """
+        desk = CopyDesk(report)
+        try:
+            reply = await self._agents.invoke("editor", desk.request(), trace_id=trace_id)
+            edited, review = desk.edit(reply.text)
+        except Exception as exc:
+            logger.warning(
+                "language_review_failed", error_type=type(exc).__name__, error=str(exc)[:300]
+            )
+            return report, []
+        logger.info(
+            "language_reviewed",
+            language=report.language,
+            score=review.score,
+            major=review.major,
+            minor=review.minor,
+            categories=review.categories,
+            rewritten=review.rewritten,
+            refused=review.refused,
+            elapsed_s=reply.elapsed_s,
+        )
+        return edited, [reply]
 
     async def _review_commands(
         self, report: UpdateReport, documents: list[Document], trace_id: str

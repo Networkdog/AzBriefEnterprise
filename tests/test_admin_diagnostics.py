@@ -359,6 +359,27 @@ class TestHealthyDeployment:
         assert ("50,000 tokens per minute" in result.message) is (limit == "50000")
         assert ("at least 100,000" in result.hint) is (status == "warning")
 
+    async def test_every_model_deployment_has_to_answer(self):
+        azure = _healthy_azure()
+        for role in ("writer", "editor"):
+            definition = {**agent_definition(role, "larger")}
+            azure.on(
+                "GET",
+                f"https://{FOUNDRY_HOST}{AGENTS_PATH}/azbrief-{role}",
+                json_body=_agent_payload(role, **definition),
+            )
+        _, results = await _run(_settings(foundry_writing_model_deployment="larger"), azure)
+
+        assert "model larger" in results["foundry_editor"].message
+        assert "model gpt-6-luna" in results["foundry_reviewer"].message
+        asked = [
+            json.loads(request.content)["agent_reference"]["name"]
+            for request in azure.requests
+            if request.url.path == RESPONSES_PATH
+        ]
+        assert sorted(asked) == ["azbrief-editor", "azbrief-reviewer"]
+        assert results["foundry_writing_roundtrip"].status == "ok"
+
     async def test_the_model_call_is_short_and_not_stored(self):
         azure = _healthy_azure()
 

@@ -40,6 +40,15 @@ python -m scripts.test_local analyze --from 2026-12-14 --to 2026-12-20 --environ
 문장으로 적습니다. 같은 모델이 채점하고 실행마다 값이 달라지므로, 점수보다 지적한 문장을 원문과 대조하고
 글을 직접 읽어 판단합니다. 지침을 고칠 때는 같은 업데이트 열 건쯤을 앞뒤로 비교합니다.
 
+언어는 따로 100점 만점으로 채점합니다. 문장마다 결함과 무게를 판정하고 1,000자당 벌점을 뺍니다
+([기준](../.github/skills/language-naturalness/SKILL.md)). 이미 만든 해설서는 다음과 같이 비교하며, 문장별 지적은
+각 폴더의 `language.json`에 남습니다. 모델은 자기가 쓴 글의 결함을 덜 찾으므로, 비교할 때는 `--judge-model`로
+더 큰 모델의 배포를 지정하는 편이 좋습니다.
+
+```powershell
+python -m scripts.test_local language out/before out/after --judge-model <배포 이름>
+```
+
 ## 원칙
 
 - 모든 명령은 `.venv`를 활성화한 뒤 실행합니다.

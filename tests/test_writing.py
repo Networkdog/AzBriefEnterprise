@@ -10,6 +10,7 @@ from src.agent.checks import (
     finalize,
     find_issues,
     heading_issues,
+    tidy_text,
     title_issues,
 )
 from src.agent.documents import Document, DocumentLibrary
@@ -19,6 +20,7 @@ from src.agent.writing import (
     Draft,
     apply_translation,
     describe_group,
+    describe_groups,
     linked_words,
     to_report,
     translation_problems,
@@ -164,14 +166,21 @@ def test_a_sound_report_passes_and_each_defect_is_named(factory) -> None:
         ("전환 안내를 참고하십시오", True),
         ("앱 상태와 함수 동작을 확인합니다", False),
         ("예상 비용을 평가 보고서에서 확인합니다", False),
+        ("갱신하는 방식은 여기에서 확인할 수 있습니다", True),
+        ("종료 일정은 [언어 지원 정책](url)에 명시돼 있습니다", True),
+        ("[복제본의 구성과 동작](url)도 함께 확인할 수 있습니다", True),
+        ("설정은 [OS별 변경 절차](url)에 따라 진행합니다", True),
+        ("현재 값은 서버의 [Connectivity 설정](url)에서 확인할 수 있습니다", False),
+        ("[OS별 변경 절차](url)에 따라 런타임을 바꾼 뒤 함수를 시험합니다", False),
     ],
 )
 def test_only_a_link_that_sends_the_reader_away_is_returned(
     factory, sentence, points_to_a_page
 ) -> None:
+    url = f"{BASE}/tls"
+    linked = sentence.replace("(url)", f"({url})") if "](" in sentence else f"[{sentence}]({url})"
     report = factory.report(
-        body=f"{BODY}\n\n[{sentence}]({BASE}/tls).",
-        references=[Reference(title="TLS", url=f"{BASE}/tls")],
+        body=f"{BODY}\n\n{linked}.", references=[Reference(title="TLS", url=url)]
     )
     assert bool(find_issues(report, SOURCES)) == points_to_a_page
 
@@ -307,6 +316,30 @@ def test_form_is_settled_without_asking_the_writer_again(factory) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "tidy"),
+    [
+        (  # the name of a source behind the last sentence, also more than one
+            "배포 준비도 끝내야 합니다. [설정 절차](u1) [지원 리전](u2)",
+            "[배포 준비도 끝내야 합니다](u1).",
+        ),
+        (  # a sentence that only says where to look
+            "앱은 계속 실행됩니다. [달라지는 점](u1)을 확인할 수 있습니다. 다음은 시험입니다.",
+            "[앱은 계속 실행됩니다](u1). 다음은 시험입니다.",
+        ),
+        (
+            "정책도 [설정해야 합니다](u1). 자세한 [절차](u2)를 참고하십시오.",
+            "정책도 [설정해야 합니다](u1).",
+        ),
+        ("정책을 켭니다. [Java 25는 2029년까지 지원됩니다](u1).", None),
+        ("정책을 켭니다. [Java 25](u1)는 2029년까지 지원됩니다.", None),
+        ("[지원 리전](u1)을 확인하십시오.", None),
+    ],
+)
+def test_a_source_is_linked_from_the_words_it_proves(text, tidy) -> None:
+    assert tidy_text(text, "ko") == (tidy or text)
+
+
+@pytest.mark.parametrize(
     ("command", "problem"),
     [
         ("az storage account update -n stlegacy -g rg-prod-order --min-tls-version TLS1_2", ""),
@@ -344,6 +377,16 @@ def test_the_writer_sees_size_distribution_and_owners_of_a_large_group(factory) 
     assert "prd 15, dev 5" in text
     assert "and 12 more subscriptions" in text
     assert "sub-dev-app00 / st0 (minimumTls=TLS1_0)" in text
+
+
+def test_the_writer_gets_totals_that_count_shared_subscriptions_once(factory) -> None:
+    java11 = factory.group([factory.resource("a", "prod"), factory.resource("b", "dev")])
+    java17 = factory.group([factory.resource("c", "prod"), factory.resource("d", "test")], "G2")
+
+    assert "All groups together: 4 resource(s) in 3 subscription(s)" in describe_groups(
+        [java11, java17]
+    )
+    assert "together" not in describe_groups([java11])
 
 
 SCENE = {

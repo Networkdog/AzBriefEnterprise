@@ -29,20 +29,20 @@
     "update_id": "582195",
     "update_title": "[Launched] Generally Available: Support for Up to Four Geo-Replicas with Hyperscale",
     "language": "ko",
-    "headline": "Azure SQL Hyperscale 복제본 최대 4개",
-    "summary": "Azure SQL Database Hyperscale 사용자는 주 데이터베이스마다 geo-replica를 최대 4개까지 구성해 지역별 읽기 확장과 재해 복구 선택지를 넓힐 수 있습니다.",
+    "headline": "Azure SQL Database Hyperscale, 지역 복제본 최대 4개 지원",
+    "summary": "Azure SQL Database Hyperscale에서 지역 복제본을 최대 4개까지 구성할 수 있어, 운영 팀이 재해 복구와 읽기 확장 설계를 넓힐 수 있습니다.",
     "category": "feature_change",
     "importance": "medium",
     "impact_level": "low",
     "relevance": "not_relevant",
     "effective_date": "2026-11",
-    "body": "### geo-replica 상한 확대, 읽기·복구 선택지 증가\n\n지역 장애 대비와 읽기 부하 분산을 함께 설계할 때 복제본 수가 선택 폭을 좌우합니다. Azure SQL Database Hyperscale은 읽기 전용 사본인 geo-replica로 읽기 요청을 나누고 복구 대상을 둡니다. 이제 주 데이터베이스 하나에 [geo-replica를 최대 4개까지](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale-replicas?view=azuresql) 구성할 수 있습니다. 늘어난 상한으로 읽기 분산용과 복구용 복제본을 함께 설계하기 쉬워집니다.\n\n[[F1]]\n\n각 geo-replica는 주 데이터베이스의 변경 기록(트랜잭션 로그)을 비동기로 받아 사본을 갱신합니다. 복제 지연이 생기면 주 데이터베이스의 최신 변경 사항이 즉시 보이지 않을 수 있습니다. 복제본은 주 데이터베이스와 다른 논리 서버에 만들어야 합니다. 같은 Azure 리전이나 다른 리전 중 하나를 선택할 수 있습니다.\n\n### Hyperscale 전용, 복제 지연과 비용 고려\n\n적용 대상은 Azure SQL Database의 Hyperscale 계층입니다. 프로비저닝 컴퓨팅에서는 [복제본별로 컴퓨팅 비용이 발생](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale?view=azuresql)하므로 복제본 수에 맞춰 비용을 산정해야 합니다.\n\n지역 장애 복구가 목적이라면 주 데이터베이스와 다른 리전에 복제본을 둡니다. 같은 지역의 복제본은 읽기 확장에는 쓸 수 있지만 지역 전체 장애를 막지 못합니다. 비동기 복제이므로 장애 조치 시 아직 복제되지 않은 트랜잭션이 유실될 수 있습니다. 지역 장애 시 복제본을 승격하는 방식과 [데이터 손실 가능성](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql)을 고려해 복구 목표를 정해야 합니다.",
+    "body": "### Hyperscale의 지역 복제본, 최대 4개까지\n\nAzure SQL Database Hyperscale을 쓰는 팀은 주 데이터베이스에 geo-replica(지역 복제본)를 최대 4개까지 만들 수 있습니다. 지역 복제본은 주 데이터베이스의 읽기 전용 사본으로, 읽기 요청을 분산하거나 장애 발생 시 주 데이터베이스로 승격할 수 있습니다. 지역 복제본은 Hyperscale에서 최대 4개까지 [구성할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale-replicas?view=azuresql).\n\n[[F1]]\n\n### 비동기 복제와 별도 서버 구성\n\n복제본은 주 데이터베이스의 변경 내용을 비동기식으로 받아옵니다. 그래서 복제 지연이 생길 수 있고, 장애가 난 시점에 따라 최근 변경 내용이 복제본에 아직 반영되지 않았을 수 있습니다. 지역 복제본은 지역 장애 복구와 지역 간 읽기 확장에 [활용할 수 있습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql).\n\n각 복제본은 주 데이터베이스와 다른 논리 서버에 만들어야 하며, 같은 리전이나 다른 리전에 둘 수 있습니다. 하지만 같은 리전에 둔 복제본은 리전 전체 장애에 대비한 복구 수단이 아닙니다. 지역 장애 복구가 목적이면 다른 리전을 선택하고, 읽기 확장이 목적이면 복제 지연을 고려해 쿼리를 분산하십시오. Hyperscale은 Azure SQL Database에서 제공되며, Azure SQL Managed Instance에서는 [지원되지 않습니다](https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale?view=azuresql).",
     "figures": [
       {
         "id": "F1",
         "kind": "scene",
-        "title": "Hyperscale 주 데이터베이스당 geo-replica 최대 4개",
-        "caption": "비동기 복제라 장애 조치 때 아직 전달되지 않은 변경은 유실될 수 있습니다.",
+        "title": "Hyperscale 지역 복제본 최대 4개",
+        "caption": "같은 리전의 복제본은 읽기 확장에는 쓸 수 있지만, 리전 전체 장애의 복구 대상으로는 적합하지 않습니다.",
         "image_url": "",
         "image_alt": "",
         "source_title": "",
@@ -62,37 +62,37 @@
           },
           "copies": [
             {
-              "name": "geo-replica",
-              "note": "같은/다른 리전",
+              "name": "지역 복제본",
+              "note": "",
               "object": "database",
               "state": "new"
             },
             {
-              "name": "geo-replica",
-              "note": "같은/다른 리전",
+              "name": "지역 복제본",
+              "note": "",
               "object": "database",
               "state": "new"
             },
             {
-              "name": "geo-replica",
-              "note": "같은/다른 리전",
+              "name": "지역 복제본",
+              "note": "",
               "object": "database",
               "state": "new"
             },
             {
-              "name": "geo-replica",
-              "note": "같은/다른 리전",
+              "name": "지역 복제본",
+              "note": "",
               "object": "database",
               "state": "new"
             }
           ],
-          "how": "비동기 복제",
-          "failure": "장애 조치 시 미복제 변경 유실 가능",
-          "limit": "같은 리전은 지역 장애 보호 안 됨"
+          "how": "비동기식 복제",
+          "failure": "",
+          "limit": "같은 리전 복제본은 리전 장애 복구 불가"
         }
       }
     ],
-    "environment": "전체 구독에서 확인한 Azure SQL Database 1,364개는 모두 GP_Gen5이며 Hyperscale은 없습니다. 현재 DB에는 이번 변경의 직접 영향이 없어 조치는 없습니다. Hyperscale 도입이나 전환을 계획할 때는 읽기 분산과 지역 복구 요구를 따져 보고, 복제본별 비용과 비동기 복제의 데이터 손실 위험을 함께 고려하는 편이 좋습니다.",
+    "environment": "확인한 Azure SQL Database 1,364개는 모두 Korea Central의 General Purpose였고, Hyperscale 데이터베이스는 찾지 못했습니다. 따라서 현재 확인한 범위에서는 이번 기능을 직접 적용할 데이터베이스가 없습니다. 애플리케이션이 별도 데이터베이스에 의존하는지, 목록에 나타나지 않는 데이터베이스가 사용 중인지는 확인하지 못했습니다. Hyperscale 도입이나 마이그레이션을 검토할 때는 지역 복제본을 재해 복구와 읽기 확장 중 어떤 용도로 쓸지 설계 단계에서 정하십시오.",
     "impact_groups": [],
     "actions": [],
     "open_questions": [],
@@ -100,17 +100,17 @@
       {
         "title": "Hyperscale secondary replicas",
         "url": "https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale-replicas?view=azuresql",
-        "note": "Hyperscale 복제본 유형과 geo-replica 제한"
+        "note": "Hyperscale 복제본 종류와 지역 복제본 구성 조건"
       },
       {
         "title": "Hyperscale service tier",
         "url": "https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale?view=azuresql",
-        "note": "Hyperscale 계층과 복제본별 컴퓨팅 비용"
+        "note": "Hyperscale 제공 범위와 서비스 계층"
       },
       {
         "title": "Active geo-replication",
         "url": "https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql",
-        "note": "지역 복제와 장애 조치 시 데이터 손실"
+        "note": "지역 복제, 비동기 복제와 장애 복구 동작"
       }
     ],
     "trace_id": ""

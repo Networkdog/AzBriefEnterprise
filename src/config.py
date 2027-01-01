@@ -262,6 +262,14 @@ class Settings(BaseSettings):
         default="gpt-6-luna",
         description="Name of the model deployment the published agents use.",
     )
+    foundry_writing_model_deployment: str = Field(
+        default="",
+        description=(
+            "Another model deployment for the agents that write the text of a report, the writer "
+            "and the editor. A larger model phrases better; the research does not need it. Empty "
+            "uses foundry_model_deployment for all agents."
+        ),
+    )
     foundry_agent_timeout_s: int = Field(
         default=300,
         ge=30,

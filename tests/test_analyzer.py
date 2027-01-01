@@ -148,7 +148,8 @@ async def test_documents_and_environment_reach_the_writer_and_become_a_report(
     analyzer, agents = build(researcher=[_notes()], writer=[_draft()])
     report = await analyzer.analyze_update(factory.update())
 
-    assert [role for role, _ in agents.prompts] == ["researcher", "writer", "illustrator"]
+    roles = [role for role, _ in agents.prompts]
+    assert roles == ["researcher", "writer", "illustrator", "editor"]
     assert agents.corrections == [""]
     research_prompt, writing_prompt = (prompt for _, prompt in agents.prompts[:2])
     assert "TLS 1.0 support ends on February 1, 2027." in research_prompt
@@ -176,7 +177,7 @@ async def test_a_draft_with_problems_is_corrected_once(build, factory) -> None:
     analyzer, agents = build(researcher=[_notes()], writer=[wrong, wrong])
     report = await analyzer.analyze_update(factory.update())
     roles = [role for role, _ in agents.prompts]
-    assert roles == ["researcher", "writer", "writer", "illustrator"]
+    assert roles == ["researcher", "writer", "writer", "illustrator", "editor"]
     assert "2029-09" in report.open_questions[-1]
 
 
@@ -242,6 +243,26 @@ async def test_a_command_is_shown_only_after_an_independent_approval(
     analyzer, _ = build(researcher=[_notes()], writer=[_draft(COMMAND)], reviewer=[verdict])
     action = (await analyzer.analyze_update(factory.update())).actions[0]
     assert (action.command, action.command_withheld) == (command, withheld)
+
+
+@pytest.mark.asyncio
+async def test_the_editor_has_the_last_word_on_the_language_but_not_on_the_facts(
+    build, factory
+) -> None:
+    def verdict(number: int, rewrite: str) -> dict:
+        kind = {"severity": "minor", "category": "wording", "problem": "", "rewrite": rewrite}
+        return {"n": number, **kind}
+
+    edits = [
+        verdict(1, "Storage, TLS 1.0 연결 중단"),
+        verdict(2, "2027년 3월 1일부터 TLS 1.0 클라이언트는 접속하지 못합니다."),
+    ]
+    analyzer, _ = build(
+        researcher=[_notes()], writer=[_draft()], editor=[json.dumps({"sentences": edits})]
+    )
+    report = await analyzer.analyze_update(factory.update())
+    assert report.headline == "Storage, TLS 1.0 연결 중단"
+    assert report.summary.startswith("2027년 2월 1일부터")
 
 
 @pytest.mark.asyncio

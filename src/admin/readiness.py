@@ -305,6 +305,7 @@ class AdminReadinessCollector:
             ),
         )
 
+        writing_model = settings.foundry_writing_model_deployment.strip()
         sections = [
             _section(
                 "foundry",
@@ -324,7 +325,10 @@ class AdminReadinessCollector:
                         True,
                         "Used by the agents this app publishes; run diagnostics to verify it",
                         "",
-                        settings.foundry_model_deployment,
+                        _join(
+                            settings.foundry_model_deployment,
+                            f"writer and editor: {writing_model}" if writing_model else "",
+                        ),
                     ),
                     _check(
                         "orchestrator_runtime",

@@ -31,7 +31,11 @@ Without `--environment` your own tenant is used. Read every article like a colle
 Open `digest.html` in the output directory and look at the pictures; the judge only reads their content.
 
 `--judge` scores the same points from 1 to 5. The judge is a model of the same family: use its remarks as a list of
-places to look at, not as a verdict. It has marked correct dates as errors.
+places to look at, not as a verdict. It has marked correct dates as errors. The language has a score of its own, from 0
+to 100, which [`language-naturalness`](../language-naturalness/SKILL.md) explains.
+
+To see whether a change cost accuracy, have a larger model compare each article with the material of the writer and count
+the statements that are wrong or not supported. Scores from 1 to 5 are too coarse for that.
 
 ## Find the place to fix
 
@@ -44,7 +48,7 @@ places to look at, not as a verdict. It has marked correct dates as errors.
 | A picture says something untrue | a field in `src/illustration/models.py` for the difference, then `scenes.py` |
 | The wrong scene, or a picture nobody needs | `ILLUSTRATOR_INSTRUCTIONS`, the docstring of the scene |
 | Always the same small form error | `_tidy()` in `checks.py` |
-| It reads like a translation | writing rules of the language in `instructions.py` |
+| It reads like a translation | writing rules of the language in `instructions.py`; what an editor sees and a writer forgets: the editing criteria there |
 
 ## Change and compare
 

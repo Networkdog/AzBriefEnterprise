@@ -24,6 +24,7 @@ from src.agent.models import (
     Reference,
     UpdateCategory,
     UpdateReport,
+    count_affected,
 )
 from src.agent.research import ResearchNotes, ResearchSession, render_query
 from src.rss.parser import AzureUpdate
@@ -150,12 +151,23 @@ def writing_material(
         ("Azure Update", announcement),
         ("Documents", library.writer_text(documents) or "No document could be read."),
         ("Relation to the environment", notes.relevance.value),
-        ("Impact groups", "\n".join(describe_group(group) for group in groups) or "None."),
+        ("Impact groups", describe_groups(groups) or "None."),
         ("Findings in the environment", "\n".join(findings) or "None."),
         ("Environment data behind the findings", "\n\n".join([*rows, *reads])),
         ("Not established", "\n".join(unknowns)),
     ]
     return "\n\n".join(f"## {title}\n{text}" for title, text in sections if text)
+
+
+def describe_groups(groups: list[ImpactGroup]) -> str:
+    """All impact groups; the writer cannot add up subscriptions that are in several of them."""
+    described = [describe_group(group) for group in groups]
+    if len(groups) > 1:
+        resources, subscriptions = count_affected(groups)
+        described.append(
+            f"All groups together: {resources} resource(s) in {subscriptions} subscription(s)"
+        )
+    return "\n".join(described)
 
 
 def describe_group(group: ImpactGroup) -> str:
